@@ -47,7 +47,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
-    "terser": "5.51.2",
+    "terser": "5.51.3",
     "typescript": "^5.7.0"
   },
   "engines": {
