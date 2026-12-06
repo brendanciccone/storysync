@@ -30,7 +30,8 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: github-actions
-    directory: /
+    # /action holds the published composite action.
+    directories: ["/", "/action"]
     schedule:
       interval: monthly
       timezone: America/New_York
