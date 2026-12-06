@@ -25,7 +25,7 @@ Setup, scripts, the skills rule and the release process: @CONTRIBUTING.md
 
 ## Owner decisions and settled facts
 
-- `@fontsource-variable/inter` stays at exactly 5.0.18 (Inter 3.19, the Inter Figma sets text in); 5.0.20 and later ship Inter 4, which sets text up to 1% wider or narrower. Renovate leaves it alone. See `cli/fonts.ts`.
+- `@fontsource-variable/inter` stays at exactly 5.0.18 (Inter 3.19, the Inter Figma sets text in); 5.0.20 and later ship Inter 4, which sets text up to 1% wider or narrower. `.github/dependabot.yml` ignores it. See `cli/fonts.ts`.
 - `engines` names only Node (`>=22`), because npm and pnpm check it against every user's install; a test enforces this. CI tests Node 22 and 24, and releases are built on 24.
-- Runtime `dependencies` keep version ranges, since users install them; Renovate pins only dev dependencies.
+- Runtime `dependencies` keep version ranges, since users install them; Dependabot raises a range without pinning it.
 - `@types/node` stays on 22, the oldest Node the package supports, so the type check rejects APIs Node 22 lacks.

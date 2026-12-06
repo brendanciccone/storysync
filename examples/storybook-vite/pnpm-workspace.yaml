@@ -1,7 +1,7 @@
 # The example is its own project with its own lockfile, not a package of the
 # root workspace. This file keeps it that way and holds its pnpm settings.
 
-# Refuse package versions younger than 7 days (10080 minutes), matching Renovate.
+# Refuse package versions younger than 7 days (10080 minutes), matching Dependabot's cooldown.
 minimumReleaseAge: 10080
 
 # GHSA-3924-r96c-gp9w: minimatch 11.0.10 (released 2026-11-30) fixes it, taken a day early with the owner's OK. Remove on or after 2026-12-08, when it is 7 days old.

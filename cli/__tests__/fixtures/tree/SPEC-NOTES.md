@@ -1103,7 +1103,7 @@ T12. **Package size.** The fonts are runtime dependencies, pinned exactly:
     @fontsource-variable/noto-serif 5.3.0 (4.6 MB), about 5.9 MB in all,
     against playwright-core's 13 MB; storysync's own tarball doesn't change.
     Each is under the SIL Open Font License, shipped in the package.
-    renovate.json keeps Inter at 5.0.18, and `fonts.test.ts` fails when an
+    .github/dependabot.yml keeps Inter at 5.0.18, and `fonts.test.ts` fails when an
     installed version is not the one `fixtures/figma-fonts.json` was
     measured from.
 
