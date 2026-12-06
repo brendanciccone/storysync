@@ -1,0 +1,42 @@
+# Dependabot version updates. Grouped minor and patch updates merge
+# themselves through .github/workflows/dependabot-auto-merge.yml; everything
+# else waits for the owner.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/", "/examples/storybook-vite"]
+    schedule:
+      interval: monthly
+      timezone: America/New_York
+    # Wait 7 days after a release, like minimumReleaseAge in pnpm-workspace.yaml.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    versioning-strategy: increase
+    ignore:
+      # @types/node follows the oldest Node the code must run on.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # Inter stays at 5.0.18 (Inter 3.19, the Inter Figma sets text in). See cli/fonts.ts.
+      - dependency-name: "@fontsource-variable/inter"
+    groups:
+      # A dependency joins the first group it matches, so the toolchains are
+      # listed first and never land in the auto-merged group.
+      cloudflare-toolchain:
+        patterns: ["wrangler", "miniflare", "@cloudflare/*"]
+      nextjs-toolchain:
+        patterns: ["next", "eslint-config-next", "@opennextjs/*"]
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    # /action holds the published composite action.
+    directories: ["/", "/action"]
+    schedule:
+      interval: monthly
+      timezone: America/New_York
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

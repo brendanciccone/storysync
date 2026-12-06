@@ -1,4 +1,4 @@
-# Refuse package versions younger than 7 days (10080 minutes), matching Renovate.
+# Refuse package versions younger than 7 days (10080 minutes), matching Dependabot's cooldown.
 minimumReleaseAge: 10080
 
 # Which dependencies may run install scripts. Replaces onlyBuiltDependencies and
