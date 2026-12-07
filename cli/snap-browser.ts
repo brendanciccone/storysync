@@ -3291,9 +3291,11 @@ export async function captureTree(
   { overlay = false, focus }: { overlay?: boolean; focus?: ElementHandle<Element>[] } = {},
 ): Promise<CapturedTree> {
   const started = Date.now();
-  const raw = await target.evaluate(treeReader, {
+  // Typed as `object` for the same reason as in countTree below.
+  const args: object = {
     ...treeInPageArgs("tree"), ...(overlay ? { around: true } : {}), ...(focus ? { focus } : {}),
-  }) as RawTreeCapture | null;
+  };
+  const raw = await target.evaluate(treeReader, args) as RawTreeCapture | null;
   if (!raw?.root) throw new Error("the page returned no tree");
   const built = buildTree(raw);
   const byKey = new Map(built.nodes.map((node) => [node.k, node]));
