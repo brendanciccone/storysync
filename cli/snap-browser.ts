@@ -3357,7 +3357,10 @@ export async function captureTree(
 
 /** How many elements a tree under `target` would hold, for `--root-only`. */
 export async function countTree(target: ElementHandle<Element>): Promise<number> {
-  const raw = await target.evaluate(treeReader, treeInPageArgs("count")) as RawTreeCapture | null;
+  // Typed as `object`, the parameter `treeReader` declares. Handing Playwright the
+  // full TreeInPageArgs type sends its argument inference past TypeScript's depth limit.
+  const args: object = treeInPageArgs("count");
+  const raw = await target.evaluate(treeReader, args) as RawTreeCapture | null;
   if (!raw?.root) throw new Error("the page returned no tree");
   return countInnerElements(raw);
 }
