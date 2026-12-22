@@ -1691,6 +1691,22 @@ export const theme = { extend: { colors: { brand: "#0f62fe" } } };`,
   ));
 });
 
+test("Tailwind: a daisyUI theme named mytheme, or a plugin's own theme option, above the config's theme isn't read as it", () => {
+  // `mytheme: {` ends in `theme: {`, so daisyUI's was read as the config's
+  // theme, and every token of the real one was lost.
+  const theme = `theme: { extend: { colors: { brand: "#123456" } } }`;
+  const daisyui = `daisyui: { themes: [{ mytheme: { primary: "#a991f7" } }] }`;
+  for (const config of [
+    `module.exports = { ${daisyui}, ${theme} };`,
+    `module.exports = { ${daisyui}, "theme": { extend: { colors: { brand: "#123456" } } } };`,
+    `module.exports = withBrand({ ${daisyui}, ${theme} });`,
+    `module.exports = { plugins: [ui({ theme: { colors: { primary: "#a991f7" } } })], ${theme} };`,
+  ]) {
+    const dir = makeProject({ "tailwind.config.js": config });
+    assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", [["brand", "#123456"]]]], config);
+  }
+});
+
 // --- Config warnings ---
 
 test("Tailwind: a plugin's require() doesn't warn that values may be missing, and one elsewhere does", () => {

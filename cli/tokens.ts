@@ -1509,16 +1509,35 @@ interface ThemeBlocks {
 /**
  * A config's theme, and its extend. An ES module config can export its
  * keys one by one, as `export const theme = { ... }`, which Tailwind reads
- * as it does `theme: { ... }`; it was read as no theme at all.
+ * as it does `theme: { ... }`; it was read as no theme at all. Where
+ * `content` is the object itself, its own `theme` key comes first: a
+ * plugin's `theme` option above it is no theme of the config's. Nor is
+ * daisyUI's `mytheme: { ... }`, whose name only ends in it.
  */
 function extractThemeBlocks(content: string): ThemeBlocks {
-  const rootMatch = findBalancedBlock(content, /theme\s*:\s*\{/) ??
+  const rootMatch = ownThemeKey(content) ??
+    findBalancedBlock(content, /(?<![\w$-])theme\s*:\s*\{/) ??
     findBalancedBlock(content, /\bexport\s+(?:const|let|var)\s+theme\s*(?::[^=]+)?=\s*\{/);
   const extendBlock = rootMatch ? findPropertyBlock(rootMatch, "extend") : null;
   return {
     extend: extendBlock ? `{${extendBlock}}` : "",
     root: rootMatch ?? "",
   };
+}
+
+/** The object at the `theme` key of `object`, an object literal's text, or null when it has none at its top. */
+function ownThemeKey(object: string): string | null {
+  if (!object.startsWith("{")) return null;
+  let from = 1;
+  for (const entry of splitTopLevel(object.slice(1, -1), ",")) {
+    const m = /^\s*(['"]?)theme\1\s*:\s*\{/.exec(entry);
+    if (m) {
+      const open = from + m[0].length - 1;
+      return object.slice(open, closingIndex(object, open));
+    }
+    from += entry.length + 1;
+  }
+  return null;
 }
 
 function findBalancedBlock(content: string, startPattern: RegExp): string | null {
