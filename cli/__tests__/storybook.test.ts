@@ -792,6 +792,7 @@ test("StorybookClient: a hand-written block is read to its end, past a helper ty
 
   // And with several props on a line, or a value or a comment that holds a separator.
   assert.deepEqual(await variantsOf(block('type CardProps = { names?: { look: "x" | "y"; id: string }; end?: ";" | ","; /* Its tone; */ tone?: "a" | "b" }')), ["end: ; , = ;?", "tone: a b = a?"]);
+  assert.deepEqual(await variantsOf(block('type CardProps = { format?: "HH:mm;ss:SSS" | "HH:mm"; tone?: "a" | "b" }')), ["format: HH:mm;ss:SSS HH:mm = HH:mm;ss:SSS?", "tone: a b = a?"]);
   assert.deepEqual(await variantsOf(block("type CardProps = {", '  size?: "sm"/* it\'s small */ | "md"; tone?: "a" | "b";// its tone', "}")), ["size: sm md = sm?", "tone: a b = a?"]);
 });
 

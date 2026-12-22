@@ -2459,10 +2459,10 @@ test("Theme files: a string continued on the next line ends where it closes, wit
   // The backslash skipped only the \r of a \r\n, and the \n ended the string.
   // Its closing quote then opened another, and spacing was read as a color.
   for (const nl of ["\n", "\r\n"]) {
-    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00" };${nl}export const spacing = { gap: "4px" };${nl}` });
+    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00", ink: "#111" };${nl}export const spacing = { gap: "4px" };${nl}` });
     assert.deepEqual(
       extractTokens(dir, "theme").collections.map((c) => [c.category, c.tokens.map((t) => t.name)]),
-      [["colors", ["red"]], ["spacing", ["gap"]]],
+      [["colors", ["red", "ink"]], ["spacing", ["gap"]]],
       JSON.stringify(nl),
     );
   }

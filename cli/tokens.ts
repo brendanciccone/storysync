@@ -1316,7 +1316,7 @@ function splitTopLevel(text: string, separator: string): string[] {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === "\\") i++;
+      if (ch === "\\") i += text.startsWith("\r\n", i + 1) ? 2 : 1;
       else if (ch === quote || (ch === "\n" && quote !== "`")) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
@@ -1401,7 +1401,7 @@ function isConditional(atRule: string): boolean {
       .replace(PREFERENCE, (feature, answer?: string) => (/^(?:none|no-preference)$/i.test(answer ?? "") === negated ? feature : ""));
     // `not` of a scheme is the other one, of a preference none, and of anything else a condition.
     if (negated && rest === query) return true;
-    return /[^\s()]/.test(rest.replace(/\b(?:not|only|all|screen|and|or)\b/gi, ""));
+    return rest.split(/[\s()]+/).some((word) => word && !/^(?:not|only|all|screen|and|or)$/i.test(word));
   });
 }
 

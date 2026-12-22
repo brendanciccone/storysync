@@ -887,8 +887,11 @@ function codeOnly(text: string): string {
  */
 function propDeclarations(body: string): PropDeclaration[] {
   const lines = body.replace(COMMENT_OR_QUOTED, (found, comment?: string) => (comment ? "" : found)).split("\n")
-    // A hand-written type may have several members on a line.
-    .flatMap((line) => (line.includes(" = ") ? line : line.split(/(?<=;)\s*(?=[\w$-]+\??:)/)))
+    // A hand-written type may have several members on a line. A `;` in a string starts none.
+    .flatMap((line) => {
+      const starts = line.includes(" = ") ? [] : [...codeOnly(line).matchAll(/(?<=;)\s*(?=[\w$-]+\??:)/g)].map((gap) => gap.index);
+      return [0, ...starts].map((from, i) => line.slice(from, starts[i]));
+    })
     .map((line) => line.trim())
     .filter(Boolean);
   const declarations: PropDeclaration[] = [];
