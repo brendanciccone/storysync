@@ -1322,3 +1322,74 @@ test("the root-only readback reads a variant's shadows back, so verify compares 
     ], path);
   }
 });
+
+/** What an instruction says of the push: a skill above its Audit section, the command whole. */
+const pushSteps = (path: string, text: string) => path === PUSH_COMMAND ? text : text.slice(0, text.indexOf("## Audit"));
+
+test("the push instructions measure every combination", () => {
+  // Sampling a subset is fine for a quick check but leaves holes in a Figma
+  // component set. Every instruction that runs snap for a push must ask for
+  // the full product, or the library ships missing variants.
+  for (const [path, text] of installedPushTexts()) {
+    const runs = [...text.matchAll(/npx storysync snap [^`\n]*/g)].map((m) => m[0]);
+    assert.ok(runs.length > 0, `${path} never runs snap`);
+    for (const run of runs) assert.ok(/--variants all/.test(run), `${path}: "${run}" measures a sample, not every combination`);
+  }
+});
+
+test("the push instructions say what snap's args records mean, and name them in the summary", () => {
+  // snap records values a story's argTypes refused (arg_rejected, or
+  // appliedVia "preview" when it set them another way), variants whose
+  // args it couldn't check (argsChecked: false), and choices a story
+  // declares that the docs don't (argsNotInDocs). An agent told nothing
+  // of them builds the set as though all were well, and the user never
+  // hears of the story change or the props Figma won't have.
+  for (const [path, text] of installedPushTexts()) {
+    const steps = pushSteps(path, text);
+    for (const [what, pattern] of [
+      ["says what an arg_rejected variant is", /An `arg_rejected` variant is/],
+      ["says a variant set through the preview was measured", /`appliedVia: "preview"`|`appliedVia` is `"preview"`/],
+      ["says to measure a variant marked argsChecked: false again", /marked `argsChecked: false`[^.]*measure those components again with `--components <their IDs> --merge`/],
+      ["says what argsNotInDocs lists", /`argsNotInDocs` lists choices its story's argTypes declare/],
+      ["says what excludedProps lists", /`excludedProps`[^.]*`reason`/],
+      ["names them in the summary", /any variant snap marked `argsChecked: false`, each component's `argsNotInDocs` and `excludedProps`,/],
+    ] as const) assert.ok(pattern.test(steps), `${path}: the push never ${what}`);
+  }
+});
+
+test("the audit instructions leave out the push's excluded props, and map only a scope's components", () => {
+  // The audit ran a plain map of every component: 11.5 minutes on a
+  // shadcn registry for an audit of ten, with every prop the push left out
+  // with --exclude-props reported missing from Figma.
+  for (const [path, text] of installedAuditTexts()) {
+    const audit = path === DIFF_COMMAND ? text : text.slice(text.indexOf("## Audit"), text.indexOf("\n## ", text.indexOf("## Audit") + 1));
+    assert.ok(/npx storysync map /.test(audit), `${path}: the audit never runs map`);
+    for (const [what, pattern] of [
+      ["passes the push's --exclude-props", /--exclude-props/],
+      ["says where snap records them", /`excludedProps`[^.]*`\.storysync\/snaps\/styles\.json`/],
+      ["passes a scope with --components", /--components/],
+      ["lists every component to pair a scope with", /npx storysync list --storybook \S+ --json/],
+      ["pairs by the Storybook ID the push stored", /getSharedPluginData\('storysync', 'id'\)|storybookId/],
+      ["reports a set Figma flags as errored", /errored in Figma \(can't read its properties\)/],
+      ["finds an errored set by its node id", /`nodeId`/],
+      // map exits 1 on a name Storybook lacks, which a scope naming a
+      // Figma-only component has.
+      ["lists the components before it maps a scope", /first run `npx storysync list/],
+      ["maps only the scope's names that list has", /only the (?:scope's names|names in the scope) that list has/],
+      ["skips map when list has none of the scope", /If list has none of them, skip map/],
+      // Base UI's Button paired by ID left Radix's alone in the name, and
+      // paired with any set of it, a designer's on another page included.
+      ["still pairs a shared name's copies by page when IDs paired some", /counting those an ID paired/],
+      // An icon library's components aren't drift.
+      ["counts components outside any set not from the push, without listing them", /don't list it as Figma only, but count it/],
+      ["lets those components leave the audit in sync", /components outside any set not from the push don't count against it/],
+    ] as const) assert.ok(pattern.test(audit), `${path}: the audit never ${what}`);
+  }
+  // The audit finds the props a push left out in styles.json, which a snap
+  // run without --exclude-props, a re-run included, rewrites without them.
+  for (const [path, text] of installedPushTexts()) {
+    const steps = pushSteps(path, text);
+    assert.ok(/pass the same list to every `snap` you run for this push, re-runs included, and name those props in the summary/.test(steps),
+      `${path}: the push never keeps the props --exclude-props left out across snap runs`);
+  }
+});

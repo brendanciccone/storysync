@@ -856,17 +856,26 @@ test("variables: bound again in a frame set to Dark, a paint keeps what it is gi
 const SKILL = readFileSync(`${ROOT}skills/claude-code.md`, "utf8");
 
 /** Every use_figma code block in the shipped skill, as scripts/acceptance.mjs extracts them. */
-function skillBlocks(): { code: string; description: string }[] {
-  const blocks: { code: string; description: string }[] = [];
+function skillBlocks(): { code: string; description: string; start: number }[] {
+  const blocks: { code: string; description: string; start: number }[] = [];
   let at = 0;
   while ((at = SKILL.indexOf("code: `", at)) >= 0) {
     const start = at + "code: `".length;
     const end = SKILL.indexOf("`,", start);
-    blocks.push({ code: SKILL.slice(start, end), description: /description: "([^"]*)"/.exec(SKILL.slice(end, end + 400))?.[1] ?? "" });
+    blocks.push({ code: SKILL.slice(start, end), description: /description: "([^"]*)"/.exec(SKILL.slice(end, end + 400))?.[1] ?? "", start });
     at = end;
   }
   return blocks;
 }
+
+test("every use_figma code example in the skill parses", () => {
+  const AsyncFunction = (async () => {}).constructor as FunctionConstructor;
+  const blocks = skillBlocks();
+  for (const { code, start } of blocks) {
+    assert.doesNotThrow(() => new AsyncFunction("figma", code), `example at character ${start}`);
+  }
+  assert.ok(blocks.length > 0, "found no use_figma examples");
+});
 
 const constant = (name: string) => new RegExp(`const ${name} = [^;\\n]*;`);
 function withConstants(code: string, values: Record<string, unknown>): string {
