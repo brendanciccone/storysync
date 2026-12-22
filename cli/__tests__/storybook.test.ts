@@ -604,6 +604,61 @@ test("StorybookClient: a line of a prop's description is not a prop", async () =
   assert.deepEqual(props, [["tone", '"neutral" | "success" | "danger"'], ["dot", "boolean"], ["label", "string"]]);
 });
 
+/** A docs-show response whose generated Props block holds `lines`. */
+const propsDoc = (...lines: string[]) => ["# Card", "", "ID: x-card", "", "## Props", "", "```", "export type Props = {", ...lines, "}", "```"].join("\n");
+
+test("StorybookClient: a type or default on several lines is read whole, and its own members are not props", async () => {
+  // react-docgen keeps a type's source as written, so one Prettier wrapped
+  // arrives on several lines. Read a line at a time, size was "sm" alone and
+  // tone a variant property the component doesn't have.
+  const client = await connectToFakeAddon(ADDON_MCP_10_6, EXAMPLE_LIST, {
+    "x-card": propsDoc(
+      "  /**", "    The card's size; don't use {lg} on phones.", "  */",
+      '  size?: | "sm"', '  // the default; it\'s "md"', '  | "md"', "  /** For heroes { */", '  | "lg" = "md";',
+      "  classNames?: {", "    root?: string;", '    tone: "a" | "b";', "  };",
+      "  onPick?: (", "    value: string,", "  ) => void = (value) => {", "    const align = value.length < 3;", "    return align;", "  };",
+      '  items: Array<{', '    kind: "x" | "y";', "  }>;",
+      '  shape?: "round" | "square" = "round";',
+    ),
+  });
+  try {
+    const component = await client.getComponent("x-card", "Card");
+    assert.deepEqual(component.props.map((p) => [p.name, p.type.raw ?? p.type.name, p.defaultValue, p.required]), [
+      ["size", '| "sm" | "md" | "lg"', "md", false],
+      ["classNames", '{ root?: string; tone: "a" | "b"; }', undefined, false],
+      ["onPick", "( value: string, ) => void", "(value) => { const align = value.length < 3; return align; }", false],
+      ["items", 'Array<{ kind: "x" | "y"; }>', undefined, true],
+      ["shape", '"round" | "square"', "round", false],
+    ]);
+    assert.deepEqual(mapComponent(component).variantProperties, [
+      { name: "size", type: "VARIANT", values: ["md", "sm", "lg"], defaultValue: "md" },
+      { name: "shape", type: "VARIANT", values: ["round", "square"], defaultValue: "round" },
+    ]);
+  } finally {
+    await client.disconnect();
+  }
+});
+
+test("StorybookClient: props without semicolons, or outside a code fence, end where the next one starts", async () => {
+  assert.deepEqual(await propsOf(propsDoc(
+    "  size?:", '    | "sm"', '    | "md"',
+    "  /** Its tone */", '  tone: "a" | "b"',
+    '  "aria-label"?: string', "  onPick(value: string): void", "  label: string",
+  )), [["size", '| "sm" | "md"'], ["tone", '"a" | "b"'], ["label", "string"]]);
+
+  // Unfenced, the type ended at the first `}`, inside classNames.
+  assert.deepEqual(await propsOf([
+    "# Card", "", "export type Props = {", "  classNames?: {", '    tone: "a" | "b";', "  };", '  size?: "sm" | "md";', "}", "", 'Accepts: "x" | "y"',
+  ].join("\n")), [["classNames", '{ tone: "a" | "b"; }'], ["size", '"sm" | "md"']]);
+});
+
+test("StorybookClient: a default that isn't code, with an open bracket or quote, costs no other prop", async () => {
+  // react-docgen-typescript prints a string default without its quotes.
+  assert.deepEqual(await propsOf(propsDoc(
+    "  open?: string = (;", "  text?: string = Don't show;", "  /** Where it links */", "  href?: string = https://example.com;", '  size?: "sm" | "md" = sm;',
+  )), [["open", "string"], ["text", "string"], ["href", "string"], ["size", '"sm" | "md"']]);
+});
+
 test("StorybookClient: a shadcn component's cva variants, printed with `| null`, map to variant properties", async () => {
   // addon-mcp 10.6.1 for shadcn/ui's Radix Button (shadcn-storybook-registry).
   // cva's VariantProps add `| null` to every variant, which once dropped

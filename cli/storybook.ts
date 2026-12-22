@@ -740,9 +740,11 @@ export class StorybookClient {
     }
 
     if (!props.length) {
-      const inline = text.match(/export\s+type\s+Props\s*=\s*\{([\s\S]*?)\}/)
-        ?? text.match(/export\s+interface\s+\w+\s*\{([\s\S]*?)\}/);
-      if (inline) props.push(...this.parsePropsBlock(`export type Props = {${inline[1]}}`));
+      // To the end of the text: propDeclarations stops at the brace that
+      // closes the type, which needn't be the first one.
+      const inline = text.match(/export\s+type\s+Props\s*=\s*\{([\s\S]*\}[\s\S]*)/)
+        ?? text.match(/export\s+interface\s+\w+\s*\{([\s\S]*\}[\s\S]*)/);
+      if (inline) props.push(...this.propsIn(inline[1]));
     }
 
     if (!props.length) {
@@ -756,37 +758,18 @@ export class StorybookClient {
       ?? block.match(/(?:export\s+)?interface\s+\w+(?:\s+extends\s+\w+(?:<[^>]*>)?)?\s*\{([\s\S]*)\}/);
     if (!body) return [];
 
-    const props: StorybookProp[] = [];
-    // addon-mcp prints a prop's description between `/**` and `*/` as written,
-    // without a leading `*`, so a line of it can look like a prop:
-    // `Accepts: "a" | "b"` was read as a variant property named Accepts.
-    let inComment = false;
-    for (const line of body[1].split("\n")) {
-      const t = line.trim();
-      if (inComment) {
-        inComment = !t.endsWith("*/");
-        continue;
-      }
-      if (t.startsWith("/*")) {
-        inComment = !t.slice(2).endsWith("*/");
-        continue;
-      }
-      if (!t || t.startsWith("/") || t.startsWith("*") || t === "}") continue;
+    return this.propsIn(body[1]);
+  }
 
-      const m = t.match(/^(\w+)(\?)?:\s*(.+);?\s*$/);
+  /** The props declared in the body of a Props type. */
+  private propsIn(body: string): StorybookProp[] {
+    const props: StorybookProp[] = [];
+    for (const { text, default: value } of propDeclarations(body)) {
+      const m = text.match(/^(\w+)(\?)?:\s*(\S[\s\S]*)$/);
       if (!m) continue;
 
-      const [, name, opt, rest] = m;
-      const eqIdx = rest.lastIndexOf(" = ");
-      let typeStr: string, defaultValue: string | undefined;
-
-      if (eqIdx !== -1) {
-        typeStr = rest.slice(0, eqIdx).trim();
-        defaultValue = rest.slice(eqIdx + 3).replace(/;$/, "").trim().replace(/^["']|["']$/g, "");
-      } else {
-        typeStr = rest.replace(/;$/, "").trim();
-      }
-
+      const [, name, opt, typeStr] = m;
+      const defaultValue = value?.replace(/^["']|["']$/g, "");
       const type: PropType = typeStr.includes("|") ? { name: "union", raw: typeStr } : { name: typeStr };
       props.push({ name, type, defaultValue, required: !opt });
     }
@@ -837,6 +820,116 @@ export class StorybookClient {
     }
     return props;
   }
+}
+
+/** One member of a Props type: `size?: "sm" | "lg"`, and its default when one is printed after ` = `. */
+interface PropDeclaration {
+  text: string;
+  default?: string;
+}
+
+// How a member of a type starts: its name, or an index signature's bracket.
+const MEMBER_START = /(?:[\w$-]+|"[^"\n]*"|'[^'\n]*')\??[:(]|\[/y;
+
+/**
+ * The members of a Props type's body, each on one line, up to the brace that
+ * closes the type. Storybook prints a type and a default as the source has
+ * them, so either may run over several lines and hold `;`s and comments of
+ * its own. A default isn't always code, as react-docgen-typescript prints a
+ * string without its quotes, so one with a bracket it never closes is taken
+ * to end with its first line.
+ */
+function propDeclarations(body: string): PropDeclaration[] {
+  const declarations: PropDeclaration[] = [];
+  for (let at = 0; at < body.length;) {
+    let read = readDeclaration(body, at);
+    if (!read.closed) {
+      const lineEnd = body.indexOf("\n", read.start);
+      const next = lineEnd < 0 ? body.length : lineEnd + 1;
+      read = { ...readDeclaration(body.slice(0, next), read.start), next };
+    }
+    if (read.text) declarations.push({ text: read.text, default: read.default });
+    at = read.next;
+  }
+  return declarations;
+}
+
+/**
+ * Reads the member of a type at `at` or after: to a `;` outside quotes and
+ * brackets, or without one to the line where the next member starts. `start`
+ * is where it begins, past any comment, `next` where to read on from, and
+ * `closed` is false when the text ended inside a bracket or template literal.
+ */
+function readDeclaration(body: string, at: number): PropDeclaration & { start: number; next: number; closed: boolean } {
+  let text = "";
+  let type: string | null = null; // Set once the default is reached, which `text` then holds.
+  let start = -1;
+  let depth = 0;
+  let quote: string | null = null;
+  let lineStart = true;
+  let i = at;
+  const result = (next: number, closed: boolean) => {
+    const read = text.trim();
+    return {
+      ...(type === null ? { text: read } : { text: type, default: read.replace(/;$/, "") }),
+      start: start < 0 ? next : start,
+      next,
+      closed,
+    };
+  };
+
+  for (; i < body.length; i++) {
+    const c = body[i];
+    if (quote) {
+      text += c;
+      if (c === "\\" && i + 1 < body.length) text += body[++i];
+      else if (c === quote) quote = null;
+      // Only a template literal spans lines: this was an apostrophe.
+      else if (c === "\n" && quote !== "`") {
+        quote = null;
+        lineStart = true;
+      }
+      continue;
+    }
+    if (/\s/.test(c)) {
+      if (c === "\n") lineStart = true;
+      if (text && !text.endsWith(" ")) text += " ";
+      continue;
+    }
+    // In a default, only at the start of a line: `https://` may be unquoted.
+    if (c === "/" && (body[i + 1] === "/" || body[i + 1] === "*") && (type === null || lineStart)) {
+      const line = body[i + 1] === "/";
+      const end = line ? body.indexOf("\n", i) : body.indexOf("*/", i + 2);
+      // Left before the newline, which starts a line, or on the last `/`.
+      i = end < 0 ? body.length : line ? end - 1 : end + 1;
+      continue;
+    }
+    if (lineStart && depth === 0 && text) {
+      MEMBER_START.lastIndex = i;
+      if (MEMBER_START.test(body)) return result(i, true);
+    }
+    lineStart = false;
+    if (start < 0) start = i;
+
+    if (depth === 0) {
+      if (c === ";") return result(i + 1, true);
+      // The end of the type, unless it is a character of an unquoted default.
+      if (c === "}" && (type === null || /^[ \t]*(?:\r?\n|$)/.test(body.slice(i + 1, i + 80)))) return result(body.length, true);
+      if (c === "=" && type === null && text.endsWith(" ") && /\s/.test(body[i + 1] ?? "")) {
+        type = text.trim();
+        text = "";
+        continue;
+      }
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth = Math.max(0, depth - 1);
+    // Type arguments, but in a default a comparison; an arrow's `>` closes nothing.
+    else if (type === null && c === "<") depth++;
+    else if (type === null && c === ">" && body[i - 1] !== "=") depth = Math.max(0, depth - 1);
+    text += c;
+  }
+  return result(body.length, depth === 0 && quote !== "`");
 }
 
 /**
