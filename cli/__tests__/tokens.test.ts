@@ -1950,25 +1950,26 @@ test("Tailwind: a value that names something else is resolved by running the con
   const config = `const colors = require("./palette");
 const brand = "#123456";
 const accent = "#abcdef";
+const _500 = "#6b7280";
 module.exports = { content: [], theme: { extend: {
   colors: {
     primary: colors.indigo,
     danger: colors.red[500],
     brand: brand,
     accent,
-    grey: { ...colors.grey, 900: "#1a1a1a" },
+    grey: { ...colors.grey, 900: "#1a1a1a", 500: _500 },
     ink: "#111111",
     mixed: "#" + colors.hex,
     ring: 'rgb(1 2 3)',
   },
-  spacing: { none: 0, pull: -4, half: .5, tiny: 1e-3, gap: "1rem" },
+  spacing: { none: 0, pull: -4, half: .5, tiny: 1e-3, wide: 1_000, gap: "1rem" },
   boxShadow: { layered: ["0 1px #000000", "0 2px #000000"], drawn: ["0 1px #000000", colors.shadow] },
   fontSize: { ...colors.sizes, hero: "4rem" },
 } } };
 `;
   const palette = `module.exports = { indigo: { 500: "#6366f1", 600: "#4f46e5" }, red: { 500: "#ef4444" }, grey: { 100: "#eeeeee" }, hex: "222222", shadow: "0 3px #000000", sizes: { body: "1rem" } };\n`;
   const literals = [
-    ["spacing", [["none", "0"], ["pull", "-4"], ["half", ".5"], ["tiny", "1e-3"], ["gap", "1rem"]]],
+    ["spacing", [["none", "0"], ["pull", "-4"], ["half", ".5"], ["tiny", "1e-3"], ["wide", "1000"], ["gap", "1rem"]]],
     ["typography", [["hero", "4rem"]]],
     ["shadows", [["layered", `["0 1px #000000", "0 2px #000000"]`]]],
   ];
@@ -1986,6 +1987,7 @@ module.exports = { content: [], theme: { extend: {
       "Skipped dynamic value: colors brand = brand",
       "Skipped dynamic value: colors danger = colors.red[500]",
       "Skipped dynamic value: colors grey = ...colors.grey",
+      "Skipped dynamic value: colors grey/500 = _500",
       "Skipped dynamic value: colors mixed = \"#\" + colors.hex",
       "Skipped dynamic value: colors primary = colors.indigo",
       "Skipped dynamic value: fontSize = ...colors.sizes",
@@ -1999,7 +2001,7 @@ module.exports = { content: [], theme: { extend: {
   assert.equal(loaded.warnings.length, 1, loaded.warnings.join("\n"));
   assert.deepEqual(Object.fromEntries(loaded.collections.find((c) => c.category === "colors")!.tokens.map((t) => [t.name, t.value])), {
     "primary/500": "#6366f1", "primary/600": "#4f46e5", danger: "#ef4444", brand: "#123456", accent: "#abcdef",
-    "grey/100": "#eeeeee", "grey/900": "#1a1a1a", ink: "#111111", mixed: "#222222", ring: "rgb(1 2 3)",
+    "grey/100": "#eeeeee", "grey/500": "#6b7280", "grey/900": "#1a1a1a", ink: "#111111", mixed: "#222222", ring: "rgb(1 2 3)",
   });
   assert.ok(loaded.collections.some((c) => c.tokens.some((t) => t.name === "body" && t.value === "1rem")));
 });

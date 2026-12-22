@@ -1734,6 +1734,13 @@ function replacesToken(by: ReadToken, token: ReadToken): boolean {
 /** A whole string literal, so `"#" + hex + "80"`, which starts and ends as one, isn't. */
 const STRING_LITERAL = /^(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1$/;
 
+/** JavaScript's other numbers, `1e-3`, `0x0000ff` or `1_000`, as text, without the separators CSS has none of; null for anything else. */
+function numberText(src: string): string | null {
+  const text = src.trim();
+  const number = text.replace(/_/g, "");
+  return /^[+-]?\.?\d/.test(text) && !Number.isNaN(Number(number)) ? number : null;
+}
+
 /**
  * A JS string literal's text, '...', "..." or `...` without `${}`, or a
  * bare number, as a weight's `500`; null for anything the config works
@@ -1742,8 +1749,8 @@ const STRING_LITERAL = /^(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1$/;
 function literalValue(src: string): string | null {
   const s = src.trim();
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)[a-z%]*$/i.test(s)) return s;
-  // JavaScript's other numbers: `1e-3`, `0x0000ff`, `1_000`.
-  if (/^[+-]?\.?\d/.test(s) && !Number.isNaN(Number(s.replace(/_/g, "")))) return s;
+  const number = numberText(s);
+  if (number !== null) return number;
   if (!STRING_LITERAL.test(s)) return null;
   const q = s[0];
   if (q === "`") return templateString(s);
@@ -1889,7 +1896,7 @@ function flattenObject(block: string, prefix: string, tokens: ReadToken[], conte
         skip(value);
         continue;
       }
-      const cleaned = literal ?? value.replace(/^['"]|['"]$/g, "").trim();
+      const cleaned = literal ?? numberText(value) ?? value.replace(/^['"]|['"]$/g, "").trim();
       if (cleaned && cleaned !== "...") {
         // Skip dynamic calls like theme() or require(), but allow CSS values that contain parentheses like rgb()
         const isDynamicCall = /(?:theme|require|resolve|fn)\s*\(/.test(cleaned);
