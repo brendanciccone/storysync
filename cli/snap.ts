@@ -2530,7 +2530,14 @@ export function writeScreenshot(
 ): string {
   // By title, or by ID without one: by name, two untitled components of one
   // name wrote over each other's screenshots.
-  const path = join(outDir, componentSlug(entry.name, entry.title ?? entry.id), screenshotName(slug));
+  const title = entry.title ?? entry.id;
+  let dir = componentSlug(entry.name, title);
+  // A slug keeps ASCII letters and digits alone: `部品/ボタン` and `部品/入力`
+  // both came to `component`. Where it drops others, or has none, a hash of
+  // the title tells them apart, from the title alone, so the path is the
+  // same whichever components a run measures.
+  if (/[^\p{ASCII}\P{L}]|[^\p{ASCII}\P{N}]/u.test(title) || !/[a-z0-9]/i.test(title)) dir += `--${createHash("sha1").update(title).digest("hex").slice(0, 10)}`;
+  const path = join(outDir, dir, screenshotName(slug));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, png);
   // Recorded relative to the directory holding styles.json, with posix

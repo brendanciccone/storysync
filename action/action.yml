@@ -833,6 +833,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         COMPONENT_DRIFT: ${{ steps.drift.outputs.result }}
         TOKEN_DRIFT: ${{ steps.token-drift.outputs.result }}
+        WORKING_DIRECTORY: ${{ inputs.working_directory }}
       run: |
         gh label create storysync-drift --description "Storybook-to-Figma mapping drift" --color "d93f0b" 2>/dev/null || true
         # Combine token drift and component drift into one issue body. Each
@@ -849,14 +850,47 @@ runs:
         fi
         echo "$BODY" > storysync-combined-drift.md
 
-        EXISTING=$(gh issue list --label storysync-drift --state open --json number --jq '.[0].number' 2>/dev/null || true)
+        # One issue a project, or a repository that runs this for several
+        # would keep only the last one's report. A comment in the body says
+        # which project's it is, so it is found again after a rename.
+        LEGACY_TITLE="storysync: drift detected"
+        PROJECT=$(node -p 'require(process.env.GITHUB_ACTION_PATH + "/report.cjs").wd')
+        MARKER=$(node -p '"<!-- storysync-drift: " + encodeURI(require(process.env.GITHUB_ACTION_PATH + "/report.cjs").wd) + " -->"')
+        TITLE="$LEGACY_TITLE"
+        if [ "$PROJECT" != . ]; then TITLE="$LEGACY_TITLE in $PROJECT"; fi
+        export LEGACY_TITLE MARKER TITLE
+
+        find_issue() {
+          gh issue list --label storysync-drift --state open --limit 1000 --json number,title,body --jq "$1" 2>/dev/null || true
+        }
+        # The names reach jq through its env, never as part of the filter.
+        EXISTING=$(find_issue '[.[] | select(.body | contains(env.MARKER))][0].number')
+        RETITLE=()
+        if [ -z "$EXISTING" ]; then
+          # One an earlier release opened has no comment, so it is taken over
+          # by the first project to drift, the only one in most repositories.
+          EXISTING=$(find_issue '[.[] | select((.title == env.TITLE or .title == env.LEGACY_TITLE) and (.body | contains("<!-- storysync-drift: ") | not))][0].number')
+          if [ -n "$EXISTING" ]; then
+            RETITLE=(--title "$TITLE")
+          else
+            # Renamed since, it is known by how each release's report starts,
+            # and keeps its name.
+            EXISTING=$(find_issue '[.[] | select(.body | test("^## (Token drift|Storybook to Figma drift detected)\r?\n") and (contains("<!-- storysync-drift: ") | not))][0].number')
+          fi
+        fi
+
+        {
+          if [ "$PROJECT" != . ]; then printf 'Project: `%s`\n\n' "$PROJECT"; fi
+          cat storysync-combined-drift.md
+          printf '\n%s\n' "$MARKER"
+        } > storysync-drift-issue.md
         if [ -n "$EXISTING" ]; then
-          gh issue edit "$EXISTING" --body-file storysync-combined-drift.md
+          gh issue edit "$EXISTING" "${RETITLE[@]}" --body-file storysync-drift-issue.md
           echo "Updated issue #$EXISTING"
         else
           gh issue create \
-            --title "storysync: drift detected" \
-            --body-file storysync-combined-drift.md \
+            --title "$TITLE" \
+            --body-file storysync-drift-issue.md \
             --label storysync-drift
         fi
 

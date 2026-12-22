@@ -173,9 +173,10 @@ export function layersOf(nodes: TreeNode[], rootStyles: Parameters<typeof rootWi
     } else if (n.t === "V") {
       spec.svg = { id: n.svg!, markup: assets.svg[n.svg!] };
     } else {
-      // The background color under the image layers, which CSS lists top first.
+      // The background color under the image layers, which CSS lists top first,
+      // a transparent stop in its own color, as earlier builds left it.
       const gradients = (n.bgi ? splitTopLevel(n.bgi).reverse() : [])
-        .map((layer) => cssLinearGradient(layer, n.box[2], n.box[3]))
+        .map((layer) => cssLinearGradient(layer, n.box[2], n.box[3], true))
         .filter((g): g is string => g !== null)
         .map((g) => linearGradientPaint(g, spec.w, spec.h));
       spec.fills = n.t === "I" ? [] : [...(n.bg ? [solid(n.bg)] : []), ...gradients];

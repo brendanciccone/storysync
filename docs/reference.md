@@ -40,6 +40,8 @@ Options:
 
 It installs the addon-mcp that matches your Storybook: the same version for Storybook 10.6 and later, and `^0.7.0` before that. An installed addon-mcp newer than Storybook won't load, so `init` offers the matching one, and exits 1 if you decline. It uses the nearest package.json `packageManager` field or lockfile, looking up to the repo root. When both are in the same directory, `packageManager` wins. With neither, it uses npm.
 
+If Storybook isn't installed yet and package.json doesn't give its minor version (`^10`, `catalog:`), `init` can't tell which addon-mcp fits: it exits 1 and asks you to install your dependencies first.
+
 If the install fails, `init` exits 1 and prints the command to run by hand. If the package manager isn't installed, it says so and why it chose it. It still offers to register the addon, since that doesn't depend on the install.
 
 ### `storysync setup`
@@ -192,7 +194,7 @@ Options:
   --strict-warnings      Implies --strict, and also fails on warnings
 ```
 
-snap writes `<out>/styles.json` and `<out>/meta.json`. `--screenshots` also saves PNGs under `<out>/<component>/`. A variant slug too long for a file name gets a shortened, hashed screenshot name.
+snap writes `<out>/styles.json` and `<out>/meta.json`. `--screenshots` also saves PNGs under `<out>/<component>/`. A variant slug too long for a file name gets a shortened, hashed screenshot name, and a component whose title has letters outside ASCII, such as `部品/ボタン`, a hash of the title in its directory's name.
 
 ### `storysync figma`
 
@@ -480,7 +482,8 @@ snap warns when all of a component's variants measure the same, or all of one pr
 - **Corner radii** as drawn, so `rounded-full` on a 32px-tall pill is 16, not `3.35544e+07px`. Percentages and `calc()` are resolved. Figma has no elliptical corners, so those keep the smaller radius.
 - **Shadows** without the empty `0 0 #0000` layers Tailwind adds, so each recorded layer is a real Figma effect.
 - **Text** with its `textTransform`, `letterSpacing`, and any opacity above it folded into its color. Where the browser wrapped the text or cut it off, `text.layout` records the width it was laid out in, the lines it drew, and whether it ends in an ellipsis. A text broken by `text-wrap: balance` or `pretty` says which.
-- **Images** once loaded. snap waits up to 5 seconds for images still loading, such as an avatar's photo.
+- **Images** once loaded. snap waits up to 5 seconds for images still loading, such as an avatar's photo. An image whose position or size snap can't read, such as one in `min()`, is kept as a screenshot.
+- **Date and time inputs, and submit and reset inputs with no `value`**, as a frame with a picture of the text the browser draws in them, which is in its own language.
 - **argTypes**: each story's argTypes as `argTypes`, with each arg's type, control, options, `if`, table marks and the story's own value, and the choices a story declares that Storybook's docs don't, such as Button's `disabled`, as `argsNotInDocs`, and the stories' own args as `storyArgs`. It records each prop it left out, and why, as `excludedProps`.
 
 ### Color scheme
@@ -572,11 +575,12 @@ The skill has your agent stop and ask when a choice is yours:
 - A variant the run failed, not the story (a timeout, or a story that never rendered because Storybook was down or busy, which snap records as `rendered: false`), is not built at all, so Figma keeps what it has for it. `figma code` says which, and to measure them again with `--components <id> --merge`.
 - A placeholder never replaces a variant Figma has measured from an earlier push without the user's say. `figma code` finds those in the readback `verify --plan` assembled and in the read results under `--out`, leaves them as they are, and warns; `--replace-measured` builds the placeholders over them.
 - What Figma can't draw is left out and named in `figma code`'s warnings, never approximated silently, and `verify` lists it under coverage. What it draws another way is named as `built as`: borders with a different color on each side as one color, and scaling as the element's own box.
+- A linear gradient is blended in sRGB, the only blend Figma has, whatever color space CSS names (Tailwind v4's `in oklab`). One blended by hue (`in oklch`, `longer hue`) is not built. Where its stops run past the box, it is built with the colors at the box's edges. A transparent stop is built in its neighbor's color, or as two stops between two colors, since Figma would fade `transparent` through gray.
 - A turn is built as the element's own box, unturned, in an auto layout's flow, which Figma lays out by its turned box, unless it is 180 degrees, or 90 on a square, where that box is its own. So is a turn of a layer with children, or inside a turned or scaled layer. Any other turn of a childless layer, such as a tooltip's arrow or a chevron turned 180, is built turned and scored.
 
 ### Variable binding
 
-Colors and corner radii are bound to the variables `tokens` names. A measured value matches a token when it equals the token's `hex` for a color, or its `px` for a radius. A translucent color matches a token of its `#rrggbb` and binds to that token's alpha variable, as Tailwind's `border-destructive/30` is the `destructive` token at 30%, bound to `destructive 30%`. Where a `dark:` class paints the token at another alpha, as shadcn/ui's destructive button's `bg-destructive/10 dark:bg-destructive/20` does, it binds to one that holds each theme's, `destructive 10% dark 20%`. snap keeps a `dark:` class's opacity for this; a snap taken with an earlier version doesn't, and binds `destructive 10%`. Where the `dark:` class names another color, as shadcn/ui's outline button's `bg-background dark:bg-input/30` does, the paint binds to a per-mode variable of the two, `background dark input 30%`, so Dark shows the dark theme's color; a fill only the dark theme paints, an input's `dark:bg-input/30`, is built clear in Light and bound to `input 0% dark 30%`; and a pair of palette colors no token names, AspectRatio's `bg-slate-50 dark:bg-slate-900`, binds to `slate-50 dark slate-900`, its values from the project's Tailwind.
+Colors and corner radii are bound to the variables `tokens` names. A measured value matches a token when it equals the token's `hex` for a color, or its `px` for a radius. A translucent color matches a token of its `#rrggbb` and binds to that token's alpha variable, as Tailwind's `border-destructive/30` is the `destructive` token at 30%, bound to `destructive 30%`. Where a `dark:` class paints the token at another alpha, as shadcn/ui's destructive button's `bg-destructive/10 dark:bg-destructive/20` does, it binds to one that holds each theme's, `destructive 10% dark 20%`. snap keeps a `dark:` class's opacity for this; a snap taken with an earlier version doesn't, and binds `destructive 10%`. Where the `dark:` class names another color, as shadcn/ui's outline button's `bg-background dark:bg-input/30` does, the paint binds to a per-mode variable of the two, `background dark input 30%`, so Dark shows the dark theme's color (a percent is of the color's own alpha, so a translucent `border` painted as it is gives `border dark input`); a fill only the dark theme paints, an input's `dark:bg-input/30`, is built clear in Light and bound to `input 0% dark 30%`; and a pair of palette colors no token names, AspectRatio's `bg-slate-50 dark:bg-slate-900`, binds to `slate-50 dark slate-900`, its values from the project's Tailwind.
 
 Several tokens often share a value: on shadcn/ui, `#171717` is five color tokens. The value alone can't pick one, so Storysync looks at what the source names. The cases below say how.
 
@@ -832,13 +836,13 @@ A value in em or %, or with no unit, like a font weight, has no `px`. A value th
 
 ### Dark mode
 
-Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="dark"]`, `:root.dark` and the like, or a `:root` inside `@media (prefers-color-scheme: dark)`, each token is read again with them. A token whose value differs gets a `dark` value, and `modes` says which modes the tokens fill:
+Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="dark"]`, `:root.dark` and the like, or a `:root` with Tailwind v4's `@variant dark` or inside `@media (prefers-color-scheme: dark)`, each token is read again with them. A token whose value differs gets a `dark` value, and `modes` says which modes the tokens fill:
 
 ```json
 { "name": "background", "value": "oklch(1 0 0)", "hex": "#ffffff", "dark": { "value": "oklch(0.145 0 0)", "hex": "#0a0a0a" } }
 ```
 
-The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only.
+The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only. An `@theme` variable that `.dark` sets itself gets a `dark` value too, but not one in `@theme inline`, whose value Tailwind writes into each utility. In either theme, a value inside a conditional `@media`, such as a breakpoint, is read only for a variable no other rule sets.
 
 ### `var()` references
 
@@ -858,17 +862,19 @@ That resolves to `hsl(0 0% 100%)`. It also handles Tailwind's `<alpha-value>` pl
 
 A `var()` that doesn't resolve stays as written, with a warning starting `Unresolved:` that names the token and says why: the variable is set nowhere Storysync reads (next/font, say, sets a font's at runtime), or only in terms of itself, or in a loop. The skills leave those tokens out of the push.
 
-**Which rules count as the default theme.** Variables are read from every rule whose selector list includes `:root`, such as `:root, .light { }`, inside `@layer base` or another wrapper too, with later declarations winning. A rule for another theme, such as `.dark`, `:root.dark`, `[data-theme="dark"]` or a rule nested in `:root` such as `&.dark { }`, gives `dark` values instead. `html:root { }` is read as `:root`, but an `html { }` rule isn't, since `:root` overrides it whatever their order. Nor is Tailwind v4's compiled theme, the `:root, :host { }` in `@layer theme` that its build output holds. A minified `.min.css` bundles other packages' styles, such as Bootstrap's, so in one a selector list is read only when it ends in `:root`.
+**Which rules count as the default theme.** Variables are read from every rule whose selector list includes `:root`, such as `:root, .light { }`, inside `@layer base` or another wrapper too, with later declarations winning. One inside a conditional `@media`, such as a breakpoint, `print` or `prefers-contrast: more`, or a `@variant` such as `md`, is read only for a variable no other rule sets. A rule for another theme, such as `.dark`, `:root.dark`, `[data-theme="dark"]` or a rule nested in `:root` such as `&.dark { }`, gives `dark` values instead. `html:root { }` is read as `:root`, but an `html { }` rule isn't, since `:root` overrides it whatever their order. Nor is Tailwind v4's compiled theme, the `:root, :host { }` in `@layer theme` that its build output holds. A minified `.min.css` bundles other packages' styles, such as Bootstrap's, so in one a selector list is read only when it ends in `:root`.
 
 ### Tailwind configs
 
 Storysync reads a Tailwind config as text first, which runs none of it:
 
+- A key set in both `theme` and `theme.extend` is read from both, and `extend` wins a name they share.
 - A preset in a relative file, as in `presets: [require("./tailwind.preset.js")]` or an imported `brandPreset` from `"./theme/preset"`, or in an object the config file declares, is read the same way, one level deep. They merge as in Tailwind: a key set in `theme` itself replaces a preset's, one in `theme.extend` adds to it, and the config's own tokens win over a preset's of the same name, as a later preset's do over an earlier one's.
 - A config that re-exports another relative file, or spreads one in at the top of the object it exports, as `{ ...require("./base"), content }` does, is read through it. A `theme` key after the spread replaces the spread's theme, as in JavaScript.
 - Values in template literals are read as strings, so `` `calc(var(--radius) - 2px)` `` works like the quoted form. One that interpolates, like `` `${base}px` ``, is known only when the config runs, so the config is loaded as below; where it can't be, the value is skipped with a warning starting `Skipped dynamic value:`.
+- So is a value that refers to something else, such as `colors.indigo` from `tailwindcss/colors`, a constant, a shorthand key or a spread, or a whole key that does, such as `colors: palette`. A theme file is never run, so there such a value is always skipped with that warning.
 
-Where the text leaves something unread (a preset from a package, a preset built by a function call such as `preset()`, a config passed through a function such as `withMT({ ... })`, a re-export or top-level spread from a package, anything spread in at the top of `theme` or `theme.extend` such as `...buildTheme(tokens)`, or a value that interpolates), Storysync loads the config as Tailwind does, by running it with the project's own `tailwindcss` (3.3 or later, whose `loadConfig` takes TypeScript and ESM configs too) in a separate Node process, as the project's build runs it. Its tokens are then the theme Tailwind resolves, presets and functions included, less each value Tailwind's default theme has the same, and the first warning says the config was loaded this way. A config the text reads whole is never run. Where the project has no such `tailwindcss`, or the config throws, the text's warnings stay, naming what is missing, with a warning that says why it couldn't be loaded. A config with no theme Storysync reads says so too. The CSS variables a theme points at can also be read with `--source css`.
+Where the text leaves something unread (a preset from a package, a preset built by a function call such as `preset()`, a config passed through a function such as `withMT({ ... })`, a re-export or top-level spread from a package, anything spread in at the top of `theme` or `theme.extend` such as `...buildTheme(tokens)`, or a value that interpolates or refers to something else), Storysync loads the config as Tailwind does, by running it with the project's own `tailwindcss` (3.3 or later, whose `loadConfig` takes TypeScript and ESM configs too) in a separate Node process, as the project's build runs it. Its tokens are then what the config, its presets and its plugins give the theme Tailwind resolves, functions included, and the first warning says the config was loaded this way. Tailwind's defaults are left out. So is what the config takes of them by spreading them in, as `...colors` or `...defaultTheme.spacing` does, or by any other copy of a whole key that keeps most of its values, unless the config's text names it, as `gray: colors.gray` does. A color that is a function, such as a `withOpacity("--brand")` helper returns, is called without an opacity, as Tailwind calls it where it has none to give; one that then gives no color, such as `rgb(var(--brand) / undefined)`, is skipped with a warning starting `Skipped dynamic value:`. A config the text reads whole is never run. Where the project has no such `tailwindcss`, or the config throws, the text's warnings stay, naming what is missing, with a warning that says why it couldn't be loaded. A config with no theme Storysync reads says so too. The CSS variables a theme points at can also be read with `--source css`.
 
 ### Tailwind v4 `@theme`
 
@@ -992,7 +998,7 @@ Commit both files. Use the Storysync version the Action runs, which is the `vers
 | `baseline` | `.storysync/baseline.json` | Component baseline from `map --json`. |
 | `token_baseline` | `.storysync/tokens-baseline.json` | Token baseline from `tokens --json`. Set it to `''` to skip tokens. |
 | `fail_on_drift` | `false` | Fail the job on drift, or when a baseline is missing. |
-| `create_issue` | `false` | Open or update a `storysync-drift` issue when drift is found, even if a later step fails, unless the job was canceled. Needs `issues: write`. |
+| `create_issue` | `false` | Open or update a `storysync-drift` issue, one for each `working_directory`, when drift is found, even if a later step fails, unless the job was canceled. Needs `issues: write`. |
 | `node_version` | `22` | Node.js version. |
 
 **Outputs:** `drift` and `token_drift` are `true`, `false` or `new` (no baseline). `token_drift` can also be `none` (no baseline and no tokens) or `skipped` (`token_baseline: ''`). `json` and `tokens_json` hold the `map --json` and `tokens --json` output the Action compared.
@@ -1067,7 +1073,12 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 
 - an earlier version read `storybook-static`, `out` or `coverage`, which now aren't read, so a token found only there is listed as removed;
 - an earlier version didn't read presets, shadcn/ui's radius scale, or a bare `--radius`, `--spacing` or `--shadow`, which are listed as added;
-- an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` or with `@variant dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version didn't read a dark value set on an `@theme` variable itself, which is listed as changed in Dark;
+- an earlier version let a `:root` inside a conditional `@media` override the default value, so those tokens are listed as changed;
+- an earlier version read a key set in both `theme` and `theme.extend` from `extend` alone, so `theme`'s own tokens are listed as added;
+- an earlier version took a reference such as `colors.indigo`, or a call such as `withOpacity("--brand")`, for a value, so its token is listed as changed or removed, and its shades as added;
+- where an earlier version ran the config, it left out a value the project sets that Tailwind's default theme has the same, such as `white: "#fff"`, so it's listed as added. It listed all of Tailwind's shades of a scale the config changes one of, so the others are listed as removed;
 - an earlier version kept a template literal's backticks, so a backticked token is listed as changed, and one that interpolates as removed;
 - a 0.3.0 component baseline listed values in declared order, where `map` now puts the default first. It has no IDs either, so the Action matches it by title, with a warning on every run, until you recreate it.
 

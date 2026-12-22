@@ -10,7 +10,7 @@ import type { MockFont, TreeFixture } from "./mock-figma.js";
 import { READBACK_TEMPLATE, assemble, buildAndRead, buildFixture, fixtureMeasure, linearGradientPaint, newFigma, readBack, reread } from "./tree-harness.js";
 import { readbackChecksum, treeStrictFailures, verify } from "../verify.js";
 import type { ReadbackFile, ReadbackStyles, VerifyResult } from "../verify.js";
-import { SPIKE, cssLinearGradient, scoreTree, svgShapePaints, visibleReorder } from "../verify-tree.js";
+import { SPIKE, cssLinearGradient, sameGradient, scoreTree, svgShapePaints, visibleReorder } from "../verify-tree.js";
 import type { TreeScore } from "../verify-tree.js";
 import type { Box, TreeNode } from "../tree-types.js";
 import type { NormalizedStyles } from "../snap-normalize.js";
@@ -870,6 +870,26 @@ test("linear gradients: CSS angles, sides and corners, and stop positions as the
   assert.equal(cssLinearGradient("linear-gradient(to top right, #000000 10px, #ffffff)", 100, 100), "lin:45:#000000@0.07,#ffffff@1");
   assert.equal(cssLinearGradient("radial-gradient(#000000, #ffffff)", 10, 10), null);
   assert.equal(cssLinearGradient("linear-gradient(90deg, red, blue)", 10, 10), null);
+});
+
+test("linear gradients: stops are expected where and as the build puts them", () => {
+  const css = (args: string) => cssLinearGradient(`linear-gradient(${args})`, 100, 50);
+  assert.equal(css("to right in oklab, #ff0000, #0000ff"), "lin:90:#ff0000@0,#0000ff@1");
+  assert.equal(css("in oklab, #ff0000, #0000ff"), "lin:180:#ff0000@0,#0000ff@1");
+  assert.equal(css("to right in oklch, #ff0000, #0000ff"), null);
+  assert.equal(css("90deg, #ff0000 50%, #00ff00, #0000ff 0px"), "lin:90:#ff0000@0.5,#00ff00@0.5,#0000ff@0.5");
+  assert.equal(css("90deg, #ff0000 -20%, #0000ff 120%"), "lin:90:#db0024@0,#2400db@1");
+  assert.equal(css("90deg, #ff0000, #00000000, #0000ff"), "lin:90:#ff0000@0,#ff000000@0.5,#0000ff00@0.5,#0000ff@1");
+});
+
+test("linear gradients: a transparent stop as an earlier push built it still matches, unsplit or in either neighbor's color, but not two in each other's", () => {
+  const layer = "linear-gradient(90deg, #ff0000, #00000000, #0000ff)";
+  const same = (stops: string) => sameGradient(cssLinearGradient(layer, 100, 50)!, `lin:90:${stops}`, cssLinearGradient(layer, 100, 50, true)!);
+  assert.ok(same("#ff0000@0,#ff000000@0.5,#0000ff00@0.5,#0000ff@1"));
+  for (const clear of ["#00000000", "#ff000000", "#0000ff00"]) assert.ok(same(`#ff0000@0,${clear}@0.5,#0000ff@1`), clear);
+  assert.ok(!same("#ff0000@0,#00ff0000@0.5,#0000ff@1"));
+  assert.ok(!same("#ff0000@0,#0000ff00@0.5,#ff000000@0.5,#0000ff@1"));
+  assert.ok(!same("#ff0000@0,#ff000000@0.5,#0000ff@1".replace("@0.5", "@0.6")));
 });
 
 test("linear gradients: a gradient fill reads back at the angle and stops CSS gave it", async () => {

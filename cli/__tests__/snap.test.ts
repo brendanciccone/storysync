@@ -508,6 +508,20 @@ test("writeScreenshot: an untitled component's screenshots go under its ID, not 
   assert.equal(readFileSync(join(dir, base), "utf8"), "base");
 });
 
+test("writeScreenshot: titles whose letters a file name drops keep their screenshots apart, the same every run", () => {
+  const dir = tempDir();
+  const write = (title: string | undefined, id = "x") => writeScreenshot(dir, { id, name: "Button", title } as never, "default", Buffer.from("png"));
+  const titles = ["部品/ボタン", "部品/入力", "UI/ボタン", "UI/入力", "Формы/Кнопка", "!!!", "???"];
+  const paths = titles.map((title) => write(title));
+  assert.equal(new Set(paths).size, titles.length, paths.join("\n"));
+  for (const path of paths) assert.match(path, /^[a-z]+--[0-9a-f]{10}\/default\.png$/);
+  assert.match(paths[2], /^ui--/);
+  assert.deepEqual(titles.map((title) => write(title)), paths);
+  assert.notEqual(write(undefined, "部品-ボタン"), write(undefined, "部品-入力"));
+  // Nothing a title in ASCII, or one with an emoji beside it, is told apart by is lost.
+  assert.deepEqual([write("Forms/Button"), write("🔥 Forms/Button")], ["forms-button/default.png", "forms-button/default.png"]);
+});
+
 test("writeScreenshot: a slug too long for a file name is shortened, distinctly and the same every run", () => {
   // Every combination of vaul's Drawer is a slug of some 330 characters, past
   // the 255 a file name can have: writing it failed the whole component.

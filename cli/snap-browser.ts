@@ -7,7 +7,7 @@
 
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, Request, Response } from "playwright-core";
+import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, JSHandle, Request, Response } from "playwright-core";
 import {
   CAPTURED_PROPERTIES, TEXT_PROPERTIES, WRAPPER_PROPERTIES, NON_RENDERED_TAGS, OVERLAY_SELECTOR,
   chooseMeasuredElement, componentSlots, contentSlots, describeElement, describeOpenFailure, describeOpenWay, resolveFontFamily,
@@ -23,7 +23,7 @@ import type { ArgRejection, StoryArgsCheck, StoryArgsSnapshot, StoryArgType } fr
 import type { FigmaVariantProperty } from "./mapper.js";
 import type { StoryOwn } from "./snap-stories.js";
 import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements } from "./snap-tree.js";
-import type { PendingImage, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
+import type { PendingImage, PendingRaster, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
 import {
   SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING,
   decodeDataUrl, imageAssetId, imageCrop, pngSize, sniffImageType, thumbnailSize,
@@ -2693,9 +2693,28 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
     return out;
   };
-  const readText = (cs: CSSStyleDeclaration): Record<string, string> => {
+  // The underline or line-through around `el` that the browser draws through
+  // its text too, though no computed style but the element's own says so:
+  // `<a class="underline"><span>` underlines the span's text. The nearest
+  // up the DOM, past the root, until a box decorations stop at: an atomic
+  // inline, a float (in a flex container too) or one out of the flow.
+  const lines = /underline|line-through/;
+  const flatParent = (el: Element): Element | null => el.assignedSlot ?? el.parentElement ?? (el.parentNode as ShadowRoot | null)?.host ?? null;
+  const decorationAround = (el: Element | null, cs: CSSStyleDeclaration): string | null => {
+    let from = cs;
+    for (let at = el; at; at = flatParent(at)) {
+      if (/inline-/.test(from.display) || from.getPropertyValue("float") !== "none" || from.position === "absolute" || from.position === "fixed") return null;
+      from = getComputedStyle(at);
+      const line = from.getPropertyValue("text-decoration-line");
+      if (lines.test(line) && from.display !== "contents" && !clear(from.getPropertyValue("text-decoration-color"))) return line;
+    }
+    return null;
+  };
+  // `around` is the element its text's decoration may come from: its parent, or a pseudo-element's host.
+  const readText = (cs: CSSStyleDeclaration, around: Element | null = null): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const p of args.textProperties) out[p] = cs.getPropertyValue(p);
+    if (!lines.test(out["text-decoration-line"])) out["text-decoration-line"] = decorationAround(around, cs) ?? out["text-decoration-line"];
     if (tree && !(out["font-family"] in fonts)) fonts[out["font-family"]] = probeFonts(cs);
     return out;
   };
@@ -2749,12 +2768,13 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
   };
 
+  // What an SVG draws only by reference, kept as written.
+  const definitions = "defs, clipPath, mask, symbol, pattern, marker";
   const svgOf = (svg: Element): { svg?: RawSvgNode; shapes?: RawBox[]; svgElements?: number } => {
     const count = svg.getElementsByTagName("*").length;
     if (count > args.maxSvgElements) return { svgElements: count };
     if (!tree) return { svg: { tag: "svg", attrs: {}, kids: [] }, shapes: [] };
     const box = svg.getBoundingClientRect();
-    const hidden = "defs, clipPath, mask, symbol, pattern, marker";
     // The transform the browser draws `el` with, where its CSS gives it one
     // its attribute doesn't say, as `matrix()`: a spinner may turn each of
     // its bars with a style's rotate about the icon's center. Its
@@ -2855,9 +2875,34 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       write(el, copy, null);
       return copy.outerHTML;
     };
-    const visit = (el: Element): RawSvgNode | null => {
+    // What isn't displayed or visible is left out: an icon may hold the glyph
+    // of each of its states and hide all but one. `gone` is inside a group
+    // that isn't displayed, which its children's own style doesn't say: what
+    // such a group defines stays, as a gradient. `visibility` is each
+    // element's own, as a child may show in a hidden group; in an icon hidden
+    // whole, its node says so (`vis`).
+    const iconShows = getComputedStyle(svg).visibility === "visible";
+    const DRAWN = [...args.svgShapes, "text", "use", "image", "foreignObject"];
+    let left = 0;
+    const visit = (el: Element, gone = false): RawSvgNode | null => {
       const tag = el.tagName;
       if (args.svgDropped.includes(tag)) return null;
+      const group = ["g", "svg", "a", "switch"].includes(tag);
+      if (group || DRAWN.includes(tag)) {
+        const cs = getComputedStyle(el);
+        const undisplayed = cs.display === "none";
+        if (group && (gone || undisplayed)) {
+          left++;
+          const kids = Array.from(el.children).map((k) => visit(k, true)).filter((k): k is RawSvgNode => k !== null);
+          return kids.length ? { tag: "g", attrs: {}, kids } : null;
+        }
+        if (!group && (gone || undisplayed || (iconShows && cs.visibility !== "visible" && !Array.from(el.querySelectorAll("*")).some((e) => getComputedStyle(e).visibility === "visible")))) {
+          // Not for a shape that isn't displayed itself, whose empty group
+          // stays, as ever: an icon's id is its markup's hash.
+          if (gone || !undisplayed || !args.svgShapes.includes(tag)) left++;
+          return null;
+        }
+      }
       const attrs: Record<string, string> = {};
       for (const a of args.svgGeometry) {
         const v = el.getAttribute(a);
@@ -2872,11 +2917,14 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const cs = getComputedStyle(el);
         const paint: Record<string, string> = {};
         for (const p of args.svgGroup) paint[p] = cs.getPropertyValue(p);
-        return { tag, attrs, paint, kids: Array.from(el.children).map(visit).filter((k): k is RawSvgNode => k !== null) };
+        const before = left;
+        const kids = Array.from(el.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
+        // All it held is hidden: no empty group in its place.
+        if (!kids.length && left > before) return null;
+        return { tag, attrs, paint, kids };
       }
       if (args.svgShapes.includes(tag)) {
         const cs = getComputedStyle(el);
-        if (cs.display === "none") return null;
         const paint: Record<string, string> = {};
         for (const p of args.svgPaint) {
           const v = cs.getPropertyValue(p);
@@ -2884,7 +2932,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         }
         return { tag, attrs, paint };
       }
-      const drawn = (tag === "text" || tag === "use") && !el.closest(hidden);
+      const drawn = (tag === "text" || tag === "use") && !el.closest(definitions);
       return { tag, attrs: {}, raw: (drawn ? presented(el) : el.outerHTML).replace(/>\s+</g, "><") };
     };
     const attrs: Record<string, string> = {};
@@ -2892,10 +2940,11 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       const v = svg.getAttribute(a);
       if (v !== null) attrs[a] = v;
     }
-    const kids = Array.from(svg.children).map(visit).filter((k): k is RawSvgNode => k !== null);
+    const kids = Array.from(svg.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
     const shapes = Array.from(svg.querySelectorAll(args.svgShapes.join(",")))
       .filter((s) => {
-        if (s.closest(hidden)) return false;
+        if (s.closest(definitions)) return false;
+        for (let at = s.parentElement; at && at !== svg; at = at.parentElement) if (getComputedStyle(at).display === "none") return false;
         const cs = getComputedStyle(s);
         return cs.display !== "none" && cs.visibility === "visible" && (cs.fill !== "none" || cs.stroke !== "none");
       })
@@ -2904,6 +2953,65 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         return [r.left - box.left, r.top - box.top, r.width, r.height] as RawBox;
       });
     return { svg: { tag: "svg", attrs, kids }, shapes };
+  };
+  // svgOf, with what each `<use>` of a shape or group draws in its place: a
+  // copy of it, shown or not where it is, in the `<use>`'s paint and color
+  // where it sets none. The markup keeps no id for the `<use>` to name, nor
+  // what is hidden. The copy is in the page while the icon is read, for the
+  // browser to say how it draws it.
+  const svgWithUses = (svg: Element): ReturnType<typeof svgOf> => {
+    const idOf = (use: Element) => (use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? "").replace(/^#/, "");
+    const uses = tree ? Array.from(svg.querySelectorAll("use")) : [];
+    const ids = new Set(uses.map(idOf));
+    const named = new Map<string, Element>();
+    if (uses.length) for (const el of Array.from(svg.getElementsByTagName("*"))) {
+      if (el.id && ids.has(el.id) && !named.has(el.id) && !el.closest(definitions)) named.set(el.id, el.cloneNode(true) as Element);
+    }
+    if (!named.size) return svgOf(svg);
+    const swapped: [copy: Element, use: Element][] = [];
+    try {
+      for (const use of uses) {
+        const id = idOf(use);
+        const from = named.get(id);
+        // Not in what is kept as written, as a clip path or a link is.
+        let at = use.parentElement!;
+        let around = use.id === id;
+        for (; at !== svg && at.tagName === "g"; at = at.parentElement!) around ||= at.id === id;
+        if (at !== svg || !from || ![...args.svgShapes, "g", "text", "use"].includes(from.tagName)) continue;
+        // svgOf then says how many there are.
+        if (svg.getElementsByTagName("*").length > args.maxSvgElements) break;
+        const copy = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        const cs = getComputedStyle(use);
+        // What svgOf reads of a group, and of a shape in one. All of its style took seconds for a page of icons.
+        for (const p of ["color", "display", "visibility", "transform-origin", "transform-box", "translate", "rotate", "scale", ...args.svgPaint]) {
+          copy.style.setProperty(p, cs.getPropertyValue(p));
+        }
+        const { x, y } = use as SVGUseElement;
+        copy.style.setProperty("transform", new DOMMatrix(cs.transform).translate(x.baseVal.value, y.baseVal.value).toString());
+        // A `<use>` inside what it names draws nothing.
+        if (around) copy.style.setProperty("display", "none");
+        else copy.appendChild(from.cloneNode(true));
+        use.replaceWith(copy);
+        swapped.push([copy, use]);
+        uses.push(...Array.from(copy.querySelectorAll("use")));
+      }
+      const read = svgOf(svg);
+      // What a `<use>` still there names, as in a clip path, where the markup lost it.
+      const lost: string[] = [];
+      const has = (node: RawSvgNode, id: string): boolean => node.raw?.includes(` id="${id}"`) || (node.kids ?? []).some((kid) => has(kid, id));
+      const left = read.svg ? Array.from(svg.querySelectorAll("use")) : [];
+      for (const use of left) {
+        const from = named.get(idOf(use));
+        if (!from || has(read.svg!, from.id)) continue;
+        named.delete(from.id);
+        lost.push(from.outerHTML.replace(/>\s+</g, "><"));
+        left.push(...Array.from(from.querySelectorAll("use")));
+      }
+      if (lost.length) read.svg!.kids!.unshift({ tag: "defs", attrs: {}, raw: `<defs>${lost.join("")}</defs>` });
+      return read;
+    } finally {
+      for (const [copy, use] of swapped) copy.replaceWith(use);
+    }
   };
 
   const pseudoOf = (el: Element, which: "before" | "after", elCs: CSSStyleDeclaration, rect: DOMRect): RawTreePseudo | null => {
@@ -2922,7 +3030,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const outline = pcs.outlineStyle !== "none" && parseFloat(pcs.outlineWidth) > 0;
     if (clear(pcs.backgroundColor) && pcs.backgroundImage === "none" && !border && !shadow && !outline && !text.trim()) return null;
     const out: RawTreePseudo = { k: "p", which, cs: readCss(pcs, null), content: text, box: [0, 0, 0, 0], how: "flow" };
-    if (text.trim()) out.text = readText(pcs);
+    if (text.trim()) out.text = readText(pcs, el);
     const px = (v: string) => parseFloat(v) || 0;
     if (pcs.position === "absolute" || pcs.position === "fixed") {
       // A pseudo-element has no rect: placed from its insets and size, in
@@ -2989,7 +3097,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const run: RawTreeText = { k: "t", text: raw, rects };
         // Text in a `display: contents` element is drawn in that element's
         // style, which may not be the one whose child it becomes.
-        if (el !== owner) run.style = readText(getComputedStyle(el));
+        if (el !== owner) run.style = readText(getComputedStyle(el), flatParent(el));
         into.push(run);
         continue;
       }
@@ -3044,11 +3152,12 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     if (tag === "svg") {
       const lucide = classes.find((c) => c.startsWith("lucide-"));
       if (lucide) node.lucide = lucide;
-      return Object.assign(node, svgOf(el));
+      return Object.assign(node, svgWithUses(el));
     }
     if (tag === "img") {
       const img = el as HTMLImageElement;
       node.img = { src: img.currentSrc || img.src, natural: [img.naturalWidth, img.naturalHeight] };
+      if (img.getAttribute("srcset") || img.parentElement?.tagName === "PICTURE") node.img.picked = true;
       return node;
     }
     if (tag === "canvas" || tag === "video") return node;
@@ -3066,10 +3175,25 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
+      const drawsText = tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null));
+      // Not an inert one, which keeps its value: what lies over it, as over a
+      // form while it loads or behind a modal dialog, can't be found and left
+      // out of a picture of its text (uncoverInPage).
+      if (drawsText && !input.closest("[inert]") && !Array.from(document.querySelectorAll(":modal")).some((open) => !open.contains(input))) {
+        // How many times its own size it is drawn, by a zoom or a transform,
+        // its own or around it: as much down as across, or it is turned, and
+        // a part of its picture would be no upright text. It keeps its value
+        // then. offsetWidth and offsetHeight are whole pixels, off by up to 1.
+        const scale = Math.abs(rect.width - input.offsetWidth) < 1 ? 1 : rect.width / input.offsetWidth;
+        if (Math.abs(rect.height / scale - input.offsetHeight) <= 2) {
+          node.input.drawn = true;
+          if (scale !== 1) node.input.scale = scale;
+        }
+      }
       if (!value && placeholder) node.input.placeholderColor = getComputedStyle(el, "::placeholder").color;
       return node;
     }
-    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs);
+    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs, flatParent(el));
     const before = pseudoOf(el, "before", cs, rect);
     if (before) node.kids.push(before);
     childrenOf(el, path, depth, node.kids, el);
@@ -3236,17 +3360,140 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
   return element as ElementHandle<Element> | null;
 }
 
-/** A screenshot of the element at `path`, or null when it has no box to take one of. */
-async function rasterOf(root: ElementHandle<Element>, path: number[], timeoutMs: number): Promise<Buffer | null> {
+/**
+ * Runs in the page: draws `el` with no opacity, filter or blend mode of its
+ * own or of what is around it, until what this returns is called, which puts
+ * their styles back. A picture of it, or of its text, goes in layers that
+ * have them already, and would be faded twice.
+ */
+export function unfadeInPage(el: Element): () => void {
+  // Each as it is where there is none, and what to draw with instead: what is
+  // fixed in an element with a filter is placed by it, so by one that does nothing.
+  const fades = [["opacity", "1", "1"], ["filter", "none", "opacity(1)"], ["mix-blend-mode", "normal", "normal"]];
+  const looks: (() => void)[] = [];
+  const rest: (() => void)[] = [];
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) {
+    const cs = getComputedStyle(at);
+    const faded = fades.filter(([name, none]) => cs.getPropertyValue(name) !== none);
+    const { style } = at as HTMLElement;
+    if (!faded.length || !style) continue;
+    // Inline and important, which only a transition is over. Put back unless the page has set it since.
+    const set = (name: string, value: string) => {
+      const [was, priority] = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+      style.setProperty(name, value, "important");
+      return () => {
+        if (style.getPropertyValue(name) === value && style.getPropertyPriority(name)) style.setProperty(name, was, priority);
+      };
+    };
+    const text = at.getAttribute("style");
+    const transitions = set("transition-property", "none");
+    const still = at.getAttribute("style");
+    // Any of them stacks what the element holds as one, which it goes on doing.
+    looks.push(set("isolation", "isolate"), ...faded.map(([name, , value]) => set(name, value)));
+    rest.push(() => {
+      if (at.getAttribute("style") !== still) transitions();
+      else if (text === null) at.removeAttribute("style");
+      else at.setAttribute("style", text);
+    });
+  }
+  return () => {
+    looks.forEach((put) => put());
+    // Drawn as it was before its transitions are back, or one would run to that from the picture's look.
+    void getComputedStyle(el).opacity;
+    rest.forEach((put) => put());
+  };
+}
+
+/**
+ * Runs in the page: draws nothing of what lies over `el`, until what this
+ * returns is called, which brings it back. It has layers of its own, and a
+ * picture that had a disabled form's see-through cover in it would be under
+ * that cover twice.
+ */
+export function uncoverInPage(el: Element): () => void {
+  const page = el.getRootNode() as Document | ShadowRoot;
+  const around = new Set<Element>();
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) around.add(at);
+  const hidden: Animation[] = [];
+  // Clipped away by an animation that stands still, which changes no markup
+  // and can be a pseudo-element's.
+  const hide = (over: Element, pseudoElement?: string) => {
+    const clipped = over.animate({ clipPath: ["inset(100%)", "inset(100%)"] }, { duration: 1000, pseudoElement });
+    hidden.push(clipped);
+    clipped.pause();
+  };
+  const above = (x: number, y: number) => {
+    const found = page.elementsFromPoint(x, y);
+    return found.slice(0, Math.max(0, found.indexOf(el))).filter((over) => !el.contains(over));
+  };
+  const uncover = (x: number, y: number) => {
+    for (const over of above(x, y)) {
+      if (!around.has(over)) hide(over);
+      // What holds `el` is over it by a pseudo-element, found as the element: one may be over it, and the other under it.
+      else for (const pseudo of ["::after", "::before"]) if (above(x, y).includes(over)) hide(over, pseudo);
+    }
+  };
+  // Only what is on the screen, and takes the pointer, is found at a point.
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const reach = new CSSStyleSheet();
+  reach.replaceSync("*, ::before, ::after { pointer-events: auto !important; }");
+  page.adoptedStyleSheets.push(reach);
+  try {
+    const box = el.getBoundingClientRect();
+    // In the middle of `el`, and of what each box of another element shares with it.
+    for (const other of [el, ...page.querySelectorAll("*")]) {
+      if (other !== el && el.contains(other)) continue;
+      for (const at of other.getClientRects()) {
+        const [left, right] = [Math.max(0, box.left, at.left), Math.min(innerWidth, box.right, at.right)];
+        const [top, bottom] = [Math.max(0, box.top, at.top), Math.min(innerHeight, box.bottom, at.bottom)];
+        if (left < right && top < bottom) uncover((left + right) / 2, (top + bottom) / 2);
+      }
+    }
+  } catch { /* what is still over it stays in the picture */ } finally {
+    page.adoptedStyleSheets.pop();
+  }
+  return () => hidden.forEach((clipped) => clipped.cancel());
+}
+
+/**
+ * A screenshot of the element at `path`, unfaded and with nothing over it
+ * (unfadeInPage, uncoverInPage), or null when it is hidden or has no box to
+ * take one of: of all of it, or of the part `clip` gives, cut from it in
+ * `page` as a PNG, as a JPEG would blur the text it is of.
+ */
+async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
   if (!element) return null;
+  const undo: JSHandle<() => void>[] = [];
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
-    return await element.screenshot({ type: "png", timeout: timeoutMs });
+    // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
+    if (!(await element.isVisible())) return null;
+    for (const bare of [unfadeInPage, uncoverInPage]) undo.unshift(await element.evaluateHandle(bare));
+    // An input with a `clip` has no caret, and hiding one rewrites the style of every input on the page.
+    const png = await element.screenshot({ type: "png", timeout: timeoutMs, ...(clip ? { caret: "initial" as const } : {}) });
+    const size = clip ? pngSize(png) : null;
+    if (!clip || !size) return png;
+    // Playwright takes the whole CSS pixels the element's box touches.
+    const at = await element.boundingBox() ?? box;
+    const [left, top] = [Math.floor(at.x + 1e-3), Math.floor(at.y + 1e-3)];
+    const scale = size[0] / (Math.ceil(at.x + at.width - 1e-3) - left);
+    const [w, h] = [clip[2] * scale, clip[3] * scale];
+    if (!(w >= 1 && h >= 1)) return null;
+    const cut: Parameters<typeof thumbnailInPage>[0] = {
+      url: dataUrl(png, "image/png"), src: [(at.x - left + clip[0]) * scale, (at.y - top + clip[1]) * scale, w, h], dst: [0, 0, 1, 1],
+      size: [Math.round(w), Math.round(h)], encoding: { ...THUMBNAIL_ENCODING, opaque: "image/png" },
+    };
+    const drawn = await page.evaluate(thumbnailInPage, cut);
+    return Buffer.from(drawn.base64, "base64");
   } catch {
     return null;
   } finally {
+    for (const handed of undo) {
+      await handed.evaluate((put) => put()).catch(() => { /* the page went */ });
+      await handed.dispose();
+    }
     await element.dispose();
   }
 }
@@ -3286,9 +3533,9 @@ export async function captureTree(
   const byKey = new Map(built.nodes.map((node) => [node.k, node]));
   const images: Record<string, CapturedImage> = {};
 
-  const raster = async (key: string, path: number[]) => {
+  const raster = async (key: string, path: number[], clip?: PendingRaster["clip"]) => {
     const node = byKey.get(key)!;
-    const png = await rasterOf(target, path, timeoutMs);
+    const png = await rasterOf(page, target, path, timeoutMs, clip);
     const size = png ? pngSize(png) : null;
     if (!png || !size) {
       // Nothing to keep a picture of: a frame its size, saying so.
@@ -3306,16 +3553,24 @@ export async function captureTree(
     images[id] = { bytes: png, mime: "image/png", natural: size, crop, box: [node.box[2], node.box[3]], raster: true };
   };
 
+  const decodedSize = async (source: { bytes: Buffer; mime: string }) => page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime));
   // An image from its source's bytes, or false to keep a screenshot of it.
   const image = async (pending: PendingImage): Promise<boolean> => {
     const node = byKey.get(pending.key)!;
     const source = await imageBytes(page, pending.src, responses, timeoutMs);
     let natural = pending.natural;
     if (source && !(natural[0] > 0 && natural[1] > 0)) {
-      natural = await page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime)).catch(() => [0, 0] as [number, number]);
+      natural = await decodedSize(source).catch(() => [0, 0] as [number, number]);
     }
     if (!source || !(natural[0] > 0 && natural[1] > 0) || !(pending.content[0] > 0 && pending.content[1] > 0)) return false;
-    const crop = imageCrop(natural, pending.content, pending.fit, pending.position);
+    const laidOut = natural;
+    if (pending.picked) {
+      // The page reports a srcset's `2x` candidate at half its file's
+      // pixels, which are what the thumbnail is cut from.
+      const decoded = await decodedSize(source).catch(() => laidOut);
+      if (decoded[0] > 0 && decoded[1] > 0) natural = decoded;
+    }
+    const crop = imageCrop(natural, pending.content, pending.fit, pending.position, laidOut);
     const id = imageAssetId(source.bytes, crop.key);
     node.img = id;
     const known = images[id];
@@ -3330,7 +3585,7 @@ export async function captureTree(
     const kept = await image(pending).catch(() => false);
     if (!kept) await raster(pending.key, pending.path);
   }
-  for (const pending of built.rasters) await raster(pending.key, pending.path);
+  for (const pending of built.rasters) await raster(pending.key, pending.path, pending.clip);
   return {
     nodes: built.nodes,
     ...(built.truncated ? { truncated: built.truncated } : {}),
@@ -3408,7 +3663,7 @@ export async function makeThumbnail(page: Page, image: CapturedImage): Promise<{
  * nearest element around it inside the story's root that does (section 6.1
  * of the design). Draws: a fill, picture, border, shadow or outline of its
  * own, an `<svg>`, `<img>`, `<canvas>` or `<video>`, text, or an input
- * showing a value or placeholder.
+ * showing a value, a placeholder or a text of the browser's own.
  */
 export function drawingElementInPage(el: Element, containers: readonly string[]): Element {
   // rgba() with alpha 0, or the slash syntax's `/ 0`: not rgb(r, g, 0), which is opaque.
@@ -3417,6 +3672,8 @@ export function drawingElementInPage(el: Element, containers: readonly string[])
     const tag = e.tagName.toLowerCase();
     if (["svg", "img", "canvas", "video"].includes(tag)) return true;
     if ((tag === "input" || tag === "textarea") && ((e as HTMLInputElement).value || e.getAttribute("placeholder"))) return true;
+    // A text of the browser's own, as captureTreeInPage's `drawn`.
+    if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test((e as HTMLInputElement).type) || (/^(?:submit|reset)$/.test((e as HTMLInputElement).type) && e.getAttribute("value") === null))) return true;
     if (!clear(cs.backgroundColor) || cs.backgroundImage !== "none") return true;
     if (["Top", "Right", "Bottom", "Left"].some((s) => parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`)) > 0)) return true;
     if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) return true;

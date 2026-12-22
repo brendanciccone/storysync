@@ -35,4 +35,4 @@ const cliError = (command, file) => {
   console.log("::error::storysync " + command + " failed" + (message ? ": " + message : ". Its output is above."));
 };
 
-module.exports = { output, escape, logReport, quote, where, cliError };
+module.exports = { output, escape, logReport, quote, wd, where, cliError };

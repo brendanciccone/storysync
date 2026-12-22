@@ -399,6 +399,54 @@ test("buildTree: a native checkbox is kept as a picture of itself; one restyled 
   assert.equal(buildTree(tree(el("div", [0, 0, 16, 16], {}, [floating]))).nodes[1]?.raster, 1);
 });
 
+test("buildTree: a date input is its frame with a picture of the text the browser draws in it, restyled or the root alike", () => {
+  const date = (value: string, appearance: string) => el("input", [0, 0, 160, 36], { ...BORDER, "padding-left": "12px", appearance }, [], {
+    path: [], text: TEXT, input: { type: "date", value, placeholder: "", advance: 0, drawn: true },
+  });
+  for (const input of [date("2026-01-15", "auto"), date("", "none")]) {
+    const built = buildTree(tree(input));
+    assert.deepEqual(built.nodes.slice(1), [{ k: "#value", t: "I", el: "#value", box: [13, 1, 146, 34], raster: 1 }]);
+    assert.deepEqual(built.rasters, [{ key: "#value", path: [], why: "date", clip: [13, 1, 146, 34] }]);
+  }
+});
+
+/** A date input's node of its text and the picture of it: `box` by the size the page draws it at, 1px of border and 12px of padding at each side. */
+function dateText(size: [number, number], padding: [number, number], text: Record<string, string> = {}, extra: { cs?: Record<string, string>; scale?: number; size?: [number, number] } = {}) {
+  const input = el("input", [0, 0, ...size], {
+    ...BORDER, "padding-top": `${padding[0]}px`, "padding-right": "12px", "padding-bottom": `${padding[1]}px`, "padding-left": "12px", ...extra.cs,
+  }, [], {
+    path: [0], text: { ...TEXT, ...text }, ...(extra.size ? { size: extra.size } : {}),
+    input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true, ...(extra.scale ? { scale: extra.scale } : {}) },
+  });
+  const { nodes, rasters } = buildTree(tree(el("div", [0, 0, 300, 60], {}, [input])));
+  return { box: byKey(nodes).get("input/#value")!.box, clip: rasters[0].clip };
+}
+
+test("buildTree: a date input whose padding leaves its text too little height has a picture of all inside its border, as far as Chromium lets the text out", () => {
+  const normal = { "line-height": "normal" };
+  // 10px for 16px type, none at all for 14px, and 16px for a line of 20.
+  for (const [height, padding, text, inside] of [[36, 12, { ...normal, "font-size": "16px" }, 34], [20, 10, normal, 18], [34, 8, {}, 32]] as const) {
+    const all = { box: [13, 1, 174, inside], clip: [13, 1, 174, inside] };
+    assert.deepEqual(dateText([200, height], [padding, padding], text), all, `${height}px tall`);
+  }
+  // Where a line fits, exactly as in an input as tall as its text, its content box: 20px, a font's own 16px, 14px at line-height 1.
+  for (const [height, padding, text, content] of [[36, 4, {}, 26], [38, 8, {}, 20], [34, 8, normal, 16], [32, 8, { "line-height": "14px" }, 14]] as const) {
+    assert.deepEqual(dateText([200, height], [padding, padding], text).clip, [13, 1 + padding, 174, content], `${height}px tall`);
+  }
+});
+
+test("buildTree: the text of a zoomed or scaled date input is pictured where the page draws it, its padding scaled too", () => {
+  // 200x36 at .8, zoomed or in something scaled: its frame is as the page draws it, and so is its text.
+  const clip = [10.4, 4, 139.2, 20.8];
+  assert.deepEqual(dateText([160, 28.8], [4, 4], {}, { scale: 0.8 }), { box: clip, clip });
+  // Too short for a line by its own size, not by the size it is drawn at.
+  assert.deepEqual(dateText([160, 28.8], [12, 12], {}, { scale: 0.8 }).clip, [10.4, 0.8, 139.2, 27.2]);
+  assert.deepEqual(dateText([160, 28.8], [7, 7], {}, { scale: 0.8 }).clip, [10.4, 6.4, 139.2, 16]);
+  // Scaled by a transform of its own, its frame keeps its own size, and the picture is laid out in that.
+  const own = { cs: { transform: "matrix(0.8, 0, 0, 0.8, 0, 0)" }, size: [200, 36] as [number, number], scale: 0.8 };
+  assert.deepEqual(dateText([160, 28.8], [4, 4], {}, own), { box: [13, 5, 174, 26], clip });
+});
+
 test("buildTree: a select is a picture of itself, or restyled, its chosen option's label; options, which have no box, are never nodes", () => {
   const select = (cs: Record<string, string>) => el("select", [0, 0, 120, 36], { ...BORDER, "padding-left": "12px", ...cs }, [], {
     path: [0], text: TEXT, input: { type: "select", value: "Banana", placeholder: "", advance: 42 },

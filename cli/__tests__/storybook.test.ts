@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -20,6 +22,7 @@ import {
   type DocsTools,
   type StorybookClientOptions,
 } from "../storybook.js";
+import { makeTempDir } from "./temp.js";
 import { mapComponent } from "../mapper.js";
 
 test("deriveCategoryFromId: single-word category", () => {
@@ -181,6 +184,7 @@ async function connectToFakeAddon(
   list = EXAMPLE_LIST,
   docs: Record<string, string> = { "forms-button": EXAMPLE_BUTTON_DOC },
   options: StorybookClientOptions = {},
+  listMs = 0,
 ): Promise<StorybookClient> {
   const server = new Server({ name: "fake-addon-mcp", version: "0.0.0" }, { capabilities: { tools: {} } });
   const names = tools ? [tools.list, tools.show] : ["preview-stories"];
@@ -190,7 +194,10 @@ async function connectToFakeAddon(
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
     if (!names.includes(params.name)) return fail(`Tool ${params.name} not found`);
-    if (params.name === tools?.list) return { content: [{ type: "text" as const, text: list }] };
+    if (params.name === tools?.list) {
+      await new Promise((resolve) => setTimeout(resolve, listMs));
+      return { content: [{ type: "text" as const, text: list }] };
+    }
     const doc = docs[String(params.arguments?.id)];
     if (doc === undefined) return fail(`Component or Docs Entry not found: "${params.arguments?.id}".`);
     return { content: [{ type: "text" as const, text: doc }] };
@@ -362,6 +369,52 @@ test("StorybookClient: an index that doesn't answer is given up soon after the d
   } finally {
     await patient.disconnect();
   }
+});
+
+test("StorybookClient: the docs cache doesn't wait for an index or manifest that doesn't answer", async () => {
+  // The docs cache read the index again, with a whole request's limit, just
+  // after listComponents had given up on it.
+  const manifest = async () => ({ components: { "forms-button": { id: "forms-button" } } });
+  const never = () => new Promise<unknown>(() => {});
+  let reads = 0;
+  const countedIndex = async () => {
+    reads++;
+    return storybookIndex({ "forms-button": "Forms/Button" });
+  };
+  const read = async (options: StorybookClientOptions, list: boolean, listMs = 0) => {
+    const cacheDir = join(makeTempDir("storysync-docs-cache-"), "docs");
+    const client = await connectToFakeAddon(ADDON_MCP_10_6, undefined, undefined, { cacheDir, ...options }, listMs);
+    try {
+      if (list) await client.listComponents();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("still waiting after 2 seconds")), 2_000); });
+      const button = await Promise.race([client.getComponent("forms-button"), late]).finally(() => clearTimeout(timer));
+      assert.equal(button.props.length, 3);
+      return existsSync(cacheDir) && readdirSync(cacheDir).length > 0;
+    } finally {
+      await client.disconnect();
+    }
+  };
+
+  assert.equal(await read({ readIndex: never, readManifest: manifest, indexGraceMs: 20 }, true), false);
+  // Nor when no listing came first, or it is the manifest that hangs.
+  assert.equal(await read({ readIndex: never, readManifest: manifest, requestTimeoutMs: 200 }, false), false);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: never, requestTimeoutMs: 200 }, true), false);
+
+  // Storybook builds the manifest to list its docs too, so one slow to list
+  // them gets longer: past the limit, a large one was never cached.
+  const slowly = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return manifest();
+  };
+  assert.equal(await read({ readIndex: countedIndex, readManifest: slowly, cacheKeysWaitMs: 20 }, true, 150), true);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: slowly, cacheKeysWaitMs: 20 }, true), false);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: never, cacheKeysWaitMs: 20 }, true, 150), false);
+
+  // With both answering, the docs are cached, under the index the listing read.
+  reads = 0;
+  assert.equal(await read({ readIndex: countedIndex, readManifest: manifest }, true), true);
+  assert.equal(reads, 1);
 });
 
 test("indexTitles: each component's title, by the ID its stories share", () => {
@@ -602,6 +655,200 @@ test("StorybookClient: a line of a prop's description is not a prop", async () =
     "}", "```",
   ].join("\n"));
   assert.deepEqual(props, [["tone", '"neutral" | "success" | "danger"'], ["dot", "boolean"], ["label", "string"]]);
+});
+
+/** A docs-show response whose generated Props block holds `lines`. */
+const propsDoc = (...lines: string[]) => ["# Card", "", "ID: x-card", "", "## Props", "", "```", "export type Props = {", ...lines, "}", "```"].join("\n");
+
+test("StorybookClient: a type or default on several lines is read whole, and its own members are not props", async () => {
+  // react-docgen keeps a type's source as written, so one Prettier wrapped
+  // arrives on several lines. Read a line at a time, size was "sm" alone and
+  // tone a variant property the component doesn't have.
+  const client = await connectToFakeAddon(ADDON_MCP_10_6, EXAMPLE_LIST, {
+    "x-card": propsDoc(
+      "  /**", "    The card's size; don't use {lg} on phones.", "  */",
+      '  size?: | "sm"', '  // the default; it\'s "md"', '  | "md"', "  /** For heroes { */", '  | "lg" = "md";',
+      "  classNames?: {", "    root?: string;", '    tone: "a" | "b";', "  };",
+      "  onPick?: (", "    value: string,", "  ) => void = (value) => {", "    const align = value.length < 3;", "    return align;", "  };",
+      '  items: Array<{', '    kind: "x" | "y";', "  }>;",
+      '  shape?: "round" | "square" = "round";',
+    ),
+  });
+  try {
+    const component = await client.getComponent("x-card", "Card");
+    assert.deepEqual(component.props.map((p) => [p.name, p.type.raw ?? p.type.name, p.defaultValue, p.required]), [
+      ["size", '| "sm" | "md" | "lg"', "md", false],
+      ["classNames", '{ root?: string; tone: "a" | "b"; }', undefined, false],
+      ["onPick", "( value: string, ) => void", "(value) => { const align = value.length < 3; return align; }", false],
+      ["items", 'Array<{ kind: "x" | "y"; }>', undefined, true],
+      ["shape", '"round" | "square"', "round", false],
+    ]);
+    assert.deepEqual(mapComponent(component).variantProperties, [
+      { name: "size", type: "VARIANT", values: ["md", "sm", "lg"], defaultValue: "md" },
+      { name: "shape", type: "VARIANT", values: ["round", "square"], defaultValue: "round" },
+    ]);
+  } finally {
+    await client.disconnect();
+  }
+});
+
+test("StorybookClient: props without semicolons, or outside a code fence, end where the next one starts", async () => {
+  assert.deepEqual(await propsOf(propsDoc(
+    "  size?:", '    | "sm"', '    | "md"',
+    "  /** Its tone */", '  tone: "a" | "b"',
+    '  "aria-label"?: string', "  onPick(value: string): void", "  label: string",
+  )), [["size", '| "sm" | "md"'], ["tone", '"a" | "b"'], ["label", "string"]]);
+
+  // Unfenced, the type ended at the first `}`, inside classNames.
+  assert.deepEqual(await propsOf([
+    "# Card", "", "export type Props = {", "  classNames?: {", '    tone: "a" | "b";', "  };", '  size?: "sm" | "md";', "}", "", 'Accepts: "x" | "y"',
+  ].join("\n")), [["classNames", '{ tone: "a" | "b"; }'], ["size", '"sm" | "md"']]);
+});
+
+test("StorybookClient: a default that isn't code, with an open bracket or quote, costs no other prop", async () => {
+  // react-docgen-typescript prints a string default without its quotes.
+  assert.deepEqual(await propsOf(propsDoc(
+    "  open?: string = (;", "  text?: string = Don't show;", "  /** Where it links */", "  href?: string = https://example.com;", '  size?: "sm" | "md" = sm;',
+  )), [["open", "string"], ["text", "string"], ["href", "string"], ["size", '"sm" | "md"']]);
+});
+
+/** The variant properties a docs-show response maps to: each one's name, values and default, "?" after one that is a guess. */
+async function variantsOf(doc: string) {
+  const client = await connectToFakeAddon(ADDON_MCP_10_6, EXAMPLE_LIST, { "x-card": doc });
+  try {
+    return mapComponent(await client.getComponent("x-card", "Card")).variantProperties
+      .map((p) => `${p.name}: ${p.values.join(" ")} = ${p.defaultValue}${p.defaultAssumed ? "?" : ""}`);
+  } finally {
+    await client.disconnect();
+  }
+}
+
+// Two props of a generated block, and what they map to wherever they are read.
+const SIZE = '  size?: "sm" | "md" | "lg" = "md";';
+const TONE = '  tone?: "neutral" | "danger" = "neutral";';
+const SIZE_AND_TONE = ["size: md sm lg = md", "tone: neutral danger = neutral"];
+
+test("StorybookClient: a bracket or quote that isn't code costs no other prop", async () => {
+  // Counted as code, one in a comment or a regular expression left the count
+  // off, and every prop after it was lost.
+  const inCode: Record<string, string[]> = {
+    "a regular expression's quotes": ["  normalize?: (value: string) => string = (value) => {", "    const bare = value.replace(/[\"']/g, \"\");", "    return bare.trim();", "  };"],
+    "a list in comments": ["  compare?: Compare = (a, b) => {", "    const byLength = a.length - b.length; // 1) shortest first", "    return byLength || a.localeCompare(b); // 2) then by name", "  };"],
+    "an open one in a comment": ["  onFilter?: Filter = (rows) => {", "    return rows; // see docs (section 3", "  };"],
+    "a comment that ends lines later": ["  compare?: Compare = (a, b) => { /* 1) by length,", '    size: "x" | "y"; 2) then by name', "    (see docs */", "    return a.length - b.length || a.localeCompare(b);", "  };"],
+    "an object's comments": ["  labels?: Labels = {", '    next: { text: "Next" }, // 1)', '    prev: { text: "Prev" }, // 2)', "  };"],
+    "braces in a regular expression": ["  open?: (value: string) => string = (value) => {", '    return value.replace(/\\{/g, "");', "  };"],
+    "a comparison in a PropTypes validator": ["  count?: (props, propName) => {", "  if (props[propName] > 99) {", '    return new Error("too many");', "  }", "  return null;", "};"],
+    "a regular expression in one": ["  label?: (props, propName) => {", '  if (/^\\{/.test(props[propName])) return new Error("no braces");', "  return null;", "};"],
+  };
+  for (const [what, lines] of Object.entries(inCode)) {
+    assert.deepEqual(await variantsOf(propsDoc(...lines, SIZE, TONE)), SIZE_AND_TONE, what);
+  }
+
+  // react-docgen-typescript prints a string default without its quotes. One
+  // that opens a bracket and a later one that closes it took every prop between.
+  for (const [open, close] of [["(", ")"], ["[", "]"], ["{", "}"], ["{{", "}}"], ["<", ">"], ["`", "`"], ["'", "'"], ["/*", "*/"], ["all /*", "all */"], ["Nothing here :(", "All done :)"], ["/\\(/", "/\\)/"]]) {
+    assert.deepEqual(await variantsOf(propsDoc(`  prefix?: string = ${open};`, SIZE, TONE, `  suffix?: string = ${close};`)), SIZE_AND_TONE, `${open} and ${close}`);
+  }
+  assert.deepEqual(await variantsOf(propsDoc(
+    "  min?: (props, propName) => {", "  if (props[propName] < 1) {", '    return new Error("too few");', "  }", "  return null;", "};", SIZE,
+    "  max?: (props, propName) => {", "  if (props[propName] > 9) {", '    return new Error("too many");', "  }", "  return null;", "};", TONE,
+  )), SIZE_AND_TONE, "a validator's < and another's >");
+
+  // In a type, a comment that starts beside a member may end on a later line.
+  assert.deepEqual(await variantsOf(propsDoc('  size?: "sm" | "md" /* the default,', "    for (most) cards; */", '    | "lg" /* for', '    heroes { */ = "md";', TONE)), SIZE_AND_TONE);
+});
+
+test("StorybookClient: a default whose tag goes on for more lines is its first line", async () => {
+  // react-docgen-typescript prints an `@default` tag as written, and one that
+  // two intersected types both have once for each, on lines of their own.
+  // Read as one, `"md" "md"` was no value of size's, so its default was guessed.
+  const size = '  size?: "sm" | "md" | "lg" = ';
+  for (const lines of [['"md"', '"md";'], ["md", "md;"], ["'md'", "Pick sm on phones; md elsewhere.;"], ["`md`", "`md`;"], ["`md`", "Pick sm on phones.;"], ['"md"', "(sm on phones);"], ['"md";', '"md";;'], ["md;;"]]) {
+    assert.deepEqual(await variantsOf(propsDoc(size + lines[0], ...lines.slice(1), TONE)), SIZE_AND_TONE, lines.join(" / "));
+  }
+  assert.deepEqual(await variantsOf(propsDoc("  rounded?: boolean = true", "true;", "  dot?: boolean = false", "Set it on lists.;")), ["rounded: true false = true", "dot: true false = false"]);
+  assert.deepEqual(await variantsOf(propsDoc('  size?: "small" | "extra large" = extra large', "extra large;", TONE)), ["size: extra large small = extra large", SIZE_AND_TONE[1]]);
+  for (const value of ["2/3", "16:9", "50%"]) {
+    assert.deepEqual(await variantsOf(propsDoc(`  ratio?: "auto" | "${value}" = ${value}`, "As wide as the card is.;", TONE)), [`ratio: ${value} auto = ${value}`, SIZE_AND_TONE[1]]);
+  }
+});
+
+test("StorybookClient: a hand-written block is read to its end, past a helper type or a line that is no prop", async () => {
+  const block = (...lines: string[]) => ["# Card", "", "ID: x-card", "", "```ts", ...lines, "```"].join("\n");
+  assert.deepEqual(await variantsOf(block("interface IconProps {", "  name: string;", "}", "", "interface CardProps {", SIZE, TONE, "}")), SIZE_AND_TONE);
+  assert.deepEqual(await variantsOf(block("type IconProps = {", "  name: string;", "};", "export type CardProps = {", SIZE, "} & {", TONE, "};")), SIZE_AND_TONE);
+
+  // Without semicolons too, where a prop ends at the next line that is no part of it.
+  assert.deepEqual(await variantsOf(block(
+    "export type CardProps = {", SIZE.slice(0, -1), '  readonly look?: "x" | "y"', TONE.slice(0, -1), "  ...", "}",
+  )), SIZE_AND_TONE);
+  for (const other of ['readonly id?: "a" | "b"', "get id(): string", "new (value: string): Card", "pick<T>(value: T): void", "größe?: string", "- and so on"]) {
+    assert.deepEqual(await variantsOf(block("export type CardProps = {", '  look?: "x" | "y"', `  ${other}`, TONE.slice(0, -1), "}")), ["look: x y = x?", SIZE_AND_TONE[1]], other);
+  }
+  assert.deepEqual(await variantsOf(block(
+    "export type CardProps = {", "  prefix?: string = {", SIZE.slice(0, -1), TONE.slice(0, -1), "  suffix?: string = }", "}",
+  )), SIZE_AND_TONE);
+
+  // And with several props on a line, or a value or a comment that holds a separator.
+  assert.deepEqual(await variantsOf(block('type CardProps = { names?: { look: "x" | "y"; id: string }; end?: ";" | ","; /* Its tone; */ tone?: "a" | "b" }')), ["end: ; , = ;?", "tone: a b = a?"]);
+  assert.deepEqual(await variantsOf(block("type CardProps = {", '  size?: "sm"/* it\'s small */ | "md"; tone?: "a" | "b";// its tone', "}")), ["size: sm md = sm?", "tone: a b = a?"]);
+});
+
+test("StorybookClient: a code sample or heading in a prop's description costs no prop after it", async () => {
+  // addon-mcp prints a description as written, and the first fence in one
+  // ended the props: react-datepicker's DatePicker had 32 of its 100.
+  const samples = {
+    "a sample": ["Such as:", "```tsx", '<Card tone="danger" />', "```"],
+    "a sample with a line of its own for the }": ["Such as:", "```ts", "const card = {", '  tone: "danger",', "}", "```"],
+    "a sample of a type": ["Such as:", "```ts", "export type Props = {", '  look: "x" | "y";', "}", "```", "and so on."],
+    "a sample in no language, not closed": ["Such as:", "```"],
+    "a heading": ["Its tone.", "", "## Usage", "", "On cards."],
+  };
+  for (const [what, lines] of Object.entries(samples)) {
+    const described = propsDoc("  /**", "    Its size.", "  */", SIZE, "  names?: { root?: string };", "  /**", `    ${lines.join("\n")}`, "  */", TONE);
+    for (const doc of [described, `${described}\n\n## Stories\n\n### Default\n\nStory ID: x-card--default\n\n\`\`\`\nconst Default = () => <Card />;\n\`\`\``]) {
+      assert.deepEqual(await variantsOf(doc), SIZE_AND_TONE, what);
+      assert.deepEqual(await variantsOf(doc.replace(/\n/g, "\r\n")), SIZE_AND_TONE, `${what}, CRLF`);
+    }
+  }
+
+  // An `@default` tag may hold one too.
+  for (const sample of [["{ columns: 2 }"], ["{", "  columns: 2,", "}"]]) {
+    assert.deepEqual(await variantsOf(propsDoc("  grid?: Grid = ```ts", ...sample, "```;", SIZE, TONE)), SIZE_AND_TONE);
+  }
+
+  // In a hand-written block, however its type is declared, and outside one,
+  // where the sample's `}` closed the type.
+  const sample = ["  /**", "Such as:", "```ts", "const card = {", "}", "```", 'Accepts: "x" | "y"', "  */"];
+  for (const head of ["export type CardProps = {", "type CardProps = {", "  export type CardProps = {", "export interface CardProps {", "interface CardProps extends BaseProps {", "declare interface CardProps {"]) {
+    assert.deepEqual(await variantsOf(["# Card", "", "```ts", head, SIZE, ...sample, TONE, "}", "```"].join("\n")), SIZE_AND_TONE, head);
+    assert.deepEqual(await variantsOf(["# Card", "", "```html", "<Card />", "```", "", "```ts", head, SIZE, ...sample, TONE, "}", "```"].join("\n")), SIZE_AND_TONE, `${head}, under a sample`);
+  }
+  for (const head of ["export type Props = {", "export interface CardProps {"]) {
+    assert.deepEqual(await variantsOf(["# Card", "", head, SIZE, ...sample, TONE, "}", "", 'Accepts: "x" | "y"'].join("\n")), SIZE_AND_TONE, `${head}, with no block`);
+  }
+
+  // Above the type, a line may start with a `/*` that nothing closes.
+  assert.deepEqual(await variantsOf(propsDoc("  /** Its size. */", SIZE, TONE).replace("ID: x-card", "ID: x-card\n\nFor files, by glob:\n/*.png")), SIZE_AND_TONE);
+});
+
+test("StorybookClient: a code sample in a description hides none of the props Storybook 11 prints for Vue, Svelte or web components", async () => {
+  // Their renderers print their own markdown in place of React's Props block.
+  const sample = ["  /**", "   * Its tone:", "   *", "   * ```html", '   * <x-card tone="danger" />', "   * ```", "   */"];
+  const docs = {
+    vue: ["## Props", "", "```", "export type CardProps = {", '  /** @default "md" */', "  size?: 'sm' | 'md' | 'lg';", ...sample, "  tone?: 'neutral' | 'danger';", "}", "```"],
+    svelte: ["## Props", "", "```", "export type CardProps = {", SIZE, "  grid?: Grid = ```ts { columns: 2 } ```;", ...sample, `${TONE} // bind:tone={...}`, "} & HTMLAttributes<HTMLDivElement>", "```"],
+    "web component": ["## Attributes", "", "```", "export type CardAttributes = {", "  /** Its size. */", "  size?: 'sm' | 'md' | 'lg' = 'md'; // property: cardSize", ...sample, "  tone?: 'neutral' | 'danger' = 'neutral';", "}", "```"],
+  };
+  for (const [renderer, lines] of Object.entries(docs)) {
+    const expected = renderer === "vue" ? ["size: sm md lg = sm?", "tone: neutral danger = neutral?"] : SIZE_AND_TONE;
+    assert.deepEqual(await variantsOf(["# Card", "", "ID: x-card", "", ...lines].join("\n")), expected, renderer);
+    // The component's own description is above them, with a sample in any language.
+    for (const described of [["```vue", "<Card />", "```"], ["```tsx live", "<Card />", "```"], ["- ```ts", "  const card = {}", "  ```"], ["Or ```<Card />``` for short."]]) {
+      assert.deepEqual(await variantsOf(["# Card", "", "ID: x-card", "", "A card:", "", ...described, "", ...lines].join("\n")), expected, `${renderer}, described with ${described[0]}`);
+    }
+  }
 });
 
 test("StorybookClient: a shadcn component's cva variants, printed with `| null`, map to variant properties", async () => {

@@ -100,6 +100,19 @@ test("serializeSvg: a group's transform is kept around its shapes; definitions a
   assert.deepEqual(flags, ["paint-server", "defs", "text"]);
 });
 
+test("serializeSvg: markup kept as written is well-formed XML, the xlink namespace declared only where it is used", () => {
+  const icon = (raw: string): RawSvgNode => ({ tag: "svg", attrs: { viewBox: "0 0 8 8" }, kids: [{ tag: "use", attrs: {}, raw }] });
+  assert.equal(serializeSvg(icon('<use xlink:href="#a"></use>'), [0, 0, 8, 8]).markup,
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="8" viewBox="0 0 8 8"><use xlink:href="#a"></use></svg>');
+  // Padding's viewBox still takes the written one's place.
+  assert.match(serializeSvg(icon('<use xlink:href="#a"></use>'), [0, 0, 8, 8], [1, 1, 1, 1]).markup, /xlink" width="8" height="8" viewBox="-1.33/);
+  for (const raw of ['<use href="#a"></use>', "<text>xlink:href</text>", '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a"></use></svg>']) {
+    assert.equal(serializeSvg(icon(raw), [0, 0, 8, 8]).markup, `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">${raw}</svg>`);
+  }
+  // outerHTML's one entity XML doesn't define.
+  assert.match(serializeSvg(icon("<text>a&nbsp;&amp;b</text>"), [0, 0, 8, 8]).markup, /<text>a&#160;&amp;b<\/text>/);
+});
+
 test("imageCrop: what of an image its box shows, the same at any size", () => {
   // The Avatar's square photo covering its circle: package T's crop key.
   const avatar = imageCrop([460, 460], [32, 32], "cover", "50% 50%");
@@ -120,6 +133,29 @@ test("imageCrop: what of an image its box shows, the same at any size", () => {
   assert.deepEqual(imageCrop([400, 200], [100, 100], "100% auto", "50% 50%").dst, [0, 0.25, 1, 0.5]);
   assert.deepEqual(imageCrop([50, 50], [100, 100], "auto", "0% 0%").dst, [0, 0, 0.5, 0.5]);
   assert.equal(fnv1a32(avatar.key).slice(0, 4), "262b");
+});
+
+test("imageCrop: a picture a srcset gives more pixels than it is laid out at is cropped in its own pixels", () => {
+  // An 80px file drawn as a 40px image, as a 2x candidate is: all of it, as without a srcset.
+  assert.deepEqual(imageCrop([80, 80], [40, 40], "cover", "50% 50%", [40, 40]), imageCrop([80, 80], [40, 40], "cover", "50% 50%"));
+  // `none` draws it at the 40px it is laid out at; `scale-down`, in Chromium, at the file's 80px, where they fit.
+  assert.deepEqual(imageCrop([80, 80], [20, 20], "none", "0% 0%", [40, 40]).src, [0, 0, 40, 40]);
+  assert.deepEqual(imageCrop([80, 80], [60, 60], "scale-down", "50% 50%", [40, 40]), { src: [0, 0, 80, 80], dst: [0, 0, 1, 1], key: "0,0,80,80" });
+  // A `w` candidate's density is a fraction, its reported size whole pixels: 100x50 at 1.5 is 67x33.
+  assert.deepEqual(imageCrop([100, 50], [67, 33.5], "none", "0% 0%", [67, 33]).src, [0, 0, 100, 50]);
+});
+
+test("imageCrop: a position or size in calc(), as Chromium computes an offset from the right or bottom edge", () => {
+  // `right 10px top 0/20px 20px` in a 100x40 box.
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "calc(100% - 10px) 0px").dst, [0.7, 0, 0.2, 0.5]);
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "0px calc(-4px + 100%)").dst, [0, 0.4, 0.2, 0.5]);
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "calc(25% + 2.5px) 50%").dst, [0.225, 0.25, 0.2, 0.5]);
+  // The room left over is negative for a picture larger than its box: its right edge 10px in.
+  assert.deepEqual(imageCrop([200, 40], [100, 40], "none", "calc(100% - 10px) 0px").src, [110, 0, 90, 40]);
+  assert.deepEqual(imageCrop([20, 20], [100, 90], "calc(100% - 10px) auto", "0% 0%").dst, [0, 0, 0.9, 1]);
+  // One it can't read is no guess at the middle: captureTree keeps a screenshot of the element.
+  assert.throws(() => imageCrop([20, 20], [100, 40], "20px 20px", "min(10px, 5%) 0px"), /min\(10px, 5%\)/);
+  assert.throws(() => imageCrop([20, 20], [100, 40], "min(100%, 20px) auto", "0% 0%"), /min\(100%, 20px\)/);
 });
 
 test("imageAssetId and imageAssetFile: the source's SHA-256 and the crop's FNV; a file name without the colon, and with the thumbnail's FNV", () => {

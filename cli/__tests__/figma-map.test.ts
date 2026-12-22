@@ -49,6 +49,46 @@ test("linearGradient: anything but a linear gradient of hex stops is not built",
   assert.equal(linearGradient("linear-gradient(90deg, #000)", 10, 10), null);
 });
 
+/** A gradient's stops as built on a 100 by 40 box. */
+const stopsOf = (args: string) => (linearGradient(`linear-gradient(${args})`, 100, 40) as { s: [number, string][] } | null)?.s;
+
+test("linearGradient: a color space after the direction, or alone, is read past, and one blended around the hue wheel is not built", () => {
+  // Tailwind v4's bg-linear-to-r with hex colors, as Chromium computes it.
+  assert.deepEqual(linearGradient("linear-gradient(to right in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(to right, #2563eb, #7c3aed)", 100, 40));
+  assert.deepEqual(linearGradient("linear-gradient(135deg in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(135deg, #2563eb, #7c3aed)", 100, 40));
+  assert.deepEqual(linearGradient("linear-gradient(in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(#2563eb, #7c3aed)", 100, 40));
+  for (const space of ["oklch", "hsl longer hue"]) assert.equal(linearGradient(`linear-gradient(to right in ${space}, #2563eb, #7c3aed)`, 100, 40), null, space);
+});
+
+test("linearGradient: a stop placed before an earlier one moves up to it, before the stops without positions spread", () => {
+  assert.deepEqual(stopsOf("90deg, #ff0000 50%, #0000ff 0px"), [[0.5, "#ff0000ff"], [0.5, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 50%, #00ff00, #0000ff 0px")!.map((s) => s[0]), [0.5, 0.5, 0.5]);
+});
+
+test("linearGradient: past the ends of the line, the end stops take the color the browser shows there", () => {
+  // 20 of 140 of the way from red to blue at 0.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -20%, #0000ff 120%"), [[0, "#db0024ff"], [1, "#2400dbff"]]);
+  assert.deepEqual(stopsOf("90deg, #000000, #ffffff 250px"), [[0, "#000000ff"], [1, "#666666ff"]]);
+  assert.deepEqual(stopsOf("90deg, #000000 50%, #ffffff"), [[0.5, "#000000ff"], [1, "#ffffffff"]]);
+  // Premultiplied: red fading out is still red halfway.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -100%, #0000ff00"), [[0, "#ff000080"], [1, "#ff000000"]]);
+  // Stops at an end stay as they are, and all of them on one side paint one color.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -20%, #00ff00 0%, #0000ff 0%, #ffffff"), [[0, "#00ff00ff"], [0, "#0000ffff"], [1, "#ffffffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 -50%, #0000ff -10%"), [[0, "#0000ffff"], [1, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 110%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 100%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
+});
+
+test("linearGradient: a transparent stop takes its neighbor's color, and is two where its neighbors differ", () => {
+  assert.deepEqual(stopsOf("90deg, #ffffff, #00000000"), [[0, "#ffffffff"], [1, "#ffffff00"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #ffffff80, #00000000"), [[0, "#ffffff00"], [0.5, "#ffffff80"], [1, "#ffffff00"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000, #00000000, #0000ff"), [[0, "#ff0000ff"], [0.5, "#ff000000"], [0.5, "#0000ff00"], [1, "#0000ffff"]]);
+  // A run of them: the first ends one fade and the last begins the next.
+  assert.deepEqual(stopsOf("90deg, #ff0000, #00000000 20%, #00000000 80%, #0000ff"), [[0, "#ff0000ff"], [0.2, "#ff000000"], [0.8, "#0000ff00"], [1, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #00000000, #ffffff"), [[0, "#ffffff00"], [0.5, "#ffffff00"], [1, "#ffffffff"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #ffffff00"), [[0, "#00000000"], [1, "#ffffff00"]]);
+});
+
 test("nodeStyle: a fill keeps its alpha as the paint's opacity, and binds where a class names the token", () => {
   assert.deepEqual(nodeStyle(frame({ bg: "#df22251a" }), ctx()).f, [["#df2225", 0.102]]);
   assert.deepEqual(nodeStyle(frame({ bg: "#171717" }), ctx()).f, ["#171717"]);
@@ -472,6 +512,22 @@ test("nodeStyle: where a dark: class paints another color, the paint binds to a 
   const old: MapContext = { ...ctx(new Binder(SHADCN_TOKENS, palette)), alphas: new Map() };
   assert.deepEqual(nodeStyle(frame({ k: "", bg: "#ffffff", cls: ["bg-background", "dark:bg-input"] }), old).f, [["#ffffff", 1, "background"]]);
   assert.deepEqual(nodeStyle(frame({ k: "input", cls: ["dark:bg-input"] }), old).f, []);
+});
+
+test("nodeStyle: a translucent light color paired with another in Dark keeps its own alpha once, in the variable's name and record alike", () => {
+  // A theme's `--border: rgb(0 0 0 / 10%)`, painted as it is.
+  const tokens = { collections: [{ category: "colors" as const, tokens: [
+    { name: "border", value: "#0000001a", hex: "#0000001a", dark: { value: "#333333", hex: "#333333" } },
+    { name: "input", value: "#e5e5e5", hex: "#e5e5e5", dark: { value: "#444444", hex: "#444444" } },
+  ] }] };
+  const alphas = new Map();
+  const c: MapContext = { ...ctx(new Binder(tokens)), alphas, darkAlpha: true };
+  const fill = (bg: string, cls: string[]) => nodeStyle(frame({ bg, cls }), c).f;
+  assert.deepEqual(fill("#0000001a", ["bg-border", "dark:bg-input/30"]), [["#000000", 0.102, "border dark input 30%", "border"]]);
+  // An arbitrary color the same, whole, and at the half its class gives it.
+  assert.deepEqual(fill("#00000080", ["bg-[#00000080]", "dark:bg-[#ffffff80]"]), [["#000000", 0.502, "[#00000080] dark [#ffffff80]"]]);
+  assert.deepEqual(fill("#00000040", ["bg-[#00000080]", "dark:bg-input"]), [["#000000", 0.251, "[#00000080] 50% dark input"]]);
+  assert.deepEqual([...alphas.values()].map((a) => [a.variable, a.alpha]), [["border dark input 30%", 1], ["[#00000080] dark [#ffffff80]", 1], ["[#00000080] 50% dark input", 0.502]]);
 });
 
 test("nodeStyle: measured dark, a paint binds by the tokens' dark values, at its alpha in both modes", () => {

@@ -116,6 +116,7 @@ export function findStorybookConfig(projectPath: string): StorybookConfigFile | 
 interface ProjectPackageJson {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  workspaces?: unknown;
 }
 
 /**
@@ -224,6 +225,17 @@ export function isStorybookVersionOk(version: string | null): boolean {
   const v = parseStorybookVersion(version);
   if (!v) return false;
   return v.major > MIN_STORYBOOK_MAJOR || (v.major === MIN_STORYBOOK_MAJOR && v.minor >= 1);
+}
+
+/**
+ * Whether `version` is declared but doesn't say if it is new enough: a tag or
+ * protocol (`latest`, `catalog:`), or a major alone, since `^10` can be 10.0.
+ * A major alone under 10 is too old whatever its minor.
+ */
+function isStorybookVersionUnknown(version: string | null): boolean {
+  if (!version || parseStorybookVersion(version)) return false;
+  const major = version.match(/^[\^~>=<\s]*(\d+)/)?.[1];
+  return major === undefined || parseInt(major, 10) >= MIN_STORYBOOK_MAJOR;
 }
 
 /**
@@ -392,13 +404,30 @@ function closeAnswers(): void {
  * hand. A spec with a range in it is quoted: zsh with extendedglob reads
  * `^0.7.0` as a glob and fails with "no matches found". Double quotes, since
  * cmd.exe, which runs it on Windows, keeps single quotes as part of the name.
+ * `atRoot` is for a workspace's root; see refusesRootInstall.
  */
-export function installCommand(pm: PackageManager, spec: string): string {
+export function installCommand(pm: PackageManager, spec: string, atRoot = false): string {
   const arg = /^[\w@/.:+-]+$/.test(spec) ? spec : `"${spec}"`;
-  if (pm === "pnpm") return `pnpm add -D ${arg}`;
-  if (pm === "yarn") return `yarn add -D ${arg}`;
+  if (pm === "pnpm") return `pnpm add -D ${atRoot ? "-w " : ""}${arg}`;
+  if (pm === "yarn") return `yarn add -D ${atRoot ? "-W " : ""}${arg}`;
   if (pm === "bun") return `bun add -d ${arg}`;
   return `npm install -D ${arg}`;
+}
+
+/**
+ * Whether the project is itself the root of a workspace whose package
+ * manager refuses to add a dependency there without being told to: pnpm
+ * without -w, Yarn 1 without -W. Not a package in one, where -w would add to
+ * the root instead, nor Yarn Berry, which has no -W. The packageManager
+ * field says which Yarn runs, over a lockfile left from before a move.
+ */
+export function refusesRootInstall(pm: PackageManager, projectPath: string): boolean {
+  if (pm === "pnpm") return existsSync(join(projectPath, "pnpm-workspace.yaml"));
+  if (pm !== "yarn" || !readProjectPackageJson(projectPath)?.workspaces) return false;
+  const version = declaredPackageManager(projectPath)?.declared.match(/^yarn@(\d+)/)?.[1];
+  if (version) return version === "1";
+  const lockfile = join(projectPath, "yarn.lock");
+  return existsSync(lockfile) && readFileSync(lockfile, "utf8").includes("yarn lockfile v1");
 }
 
 /**
@@ -446,7 +475,7 @@ export function howItEnded(err: unknown): string {
  */
 async function offerInstall(choice: PackageManagerChoice, spec: string, projectPath: string): Promise<"installed" | "skipped" | "failed"> {
   const { pm } = choice;
-  const command = installCommand(pm, spec);
+  const command = installCommand(pm, spec, refusesRootInstall(pm, projectPath));
   if (!(await confirm(`Install ${spec} via ${pm}?`))) {
     console.log(chalk.dim(`  Skipped. Run manually: ${inProject(command, projectPath)}`));
     return "skipped";
@@ -508,6 +537,7 @@ async function checkAndFix(projectInput: string): Promise<void> {
   // well be 10.6 on disk, and the addon has to match what actually runs.
   const sbVersion = getInstalledStorybookVersion(projectPath) ?? getStorybookVersion(projectPath);
   const sbOk = isStorybookVersionOk(sbVersion);
+  const sbUnknown = isStorybookVersionUnknown(sbVersion);
   const hasAddon = hasAddonMcpInPackageJson(projectPath);
   const addonVersion = hasAddon ? getInstalledAddonMcpVersion(projectPath) : null;
   // Installed, but a release for a newer Storybook, so it doesn't load.
@@ -515,13 +545,22 @@ async function checkAndFix(projectInput: string): Promise<void> {
   const inConfig = hasAddonMcpInConfig(config.content);
 
   const addonMark = addonTooNew ? chalk.red("✖") : hasAddon ? chalk.green("✔") : chalk.yellow("✖");
-  console.log(`${sbOk ? chalk.green("✔") : chalk.red("✖")} Storybook 10.1+ ${chalk.dim(sbVersion ? `(found ${sbVersion})` : "(not found)")}`);
+  console.log(`${sbOk ? chalk.green("✔") : sbUnknown ? chalk.yellow("?") : chalk.red("✖")} Storybook 10.1+ ${chalk.dim(sbVersion ? `(found ${sbVersion})` : "(not found)")}`);
   console.log(`${addonMark} @storybook/addon-mcp installed${addonVersion ? ` ${chalk.dim(`(found ${addonVersion})`)}` : ""}`);
   console.log(`${inConfig ? chalk.green("✔") : chalk.yellow("✖")} addon-mcp registered in addons array`);
   console.log("");
 
   if (sbOk && hasAddon && !addonTooNew && inConfig) {
     console.log(chalk.green("Everything looks good. Restart Storybook if it's running."));
+    return;
+  }
+
+  if (sbUnknown) {
+    // Nothing is offered: the addon-mcp to install goes by the version.
+    console.log(chalk.yellow(`Can't tell which version of Storybook this project uses: it isn't in node_modules, and package.json declares it as ${sbVersion}.`));
+    console.log(chalk.dim("  Install the project's dependencies, then run init again."));
+    console.log(chalk.dim("  With Yarn Plug'n'Play, which has no node_modules, declare storybook with its minor version, such as ^10.1.0."));
+    process.exitCode = 1;
     return;
   }
 

@@ -127,9 +127,17 @@ export interface RawTreeElement {
   shapes?: RawBox[];
   /** An `<svg>` too big to read as structure: how many elements it holds. */
   svgElements?: number;
-  img?: { src: string; natural: [number, number] };
-  /** An input's, a textarea's or a select's: its value (a select's chosen option's label), placeholder, and how wide the one shown draws. */
-  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number };
+  /** `picked` where a srcset or a `<picture>` chose the source, whose own pixels `natural` may not be. */
+  img?: { src: string; natural: [number, number]; picked?: true };
+  /**
+   * An input's, a textarea's or a select's: its value (a select's chosen
+   * option's label), placeholder, and how wide the one shown draws. `drawn`
+   * where it shows a text of the browser's own instead, in its language,
+   * which no page can read: a date or time input's fields, or the label of a
+   * submit or reset input with no value. `scale` is how many times its own
+   * size a zoom or a transform draws such an input, where that isn't 1.
+   */
+  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number; drawn?: true; scale?: number };
 }
 
 /** A run of text: its characters as the DOM holds them, and its line rects. */
@@ -201,6 +209,8 @@ export interface PendingImage {
   path: number[];
   src: string;
   natural: [number, number];
+  /** RawTreeElement's `img.picked`. */
+  picked?: true;
   fit: string;
   position: string;
   /** The content box the image is drawn into, in CSS px. */
@@ -212,6 +222,8 @@ export interface PendingRaster {
   key: string;
   path: number[];
   why: string;
+  /** The part of the element it shows, in CSS px from its border box, where that isn't all of it. */
+  clip?: Box;
 }
 
 export interface BuiltTree {
@@ -492,11 +504,11 @@ function elementPaints(el: RawTreeElement): boolean {
  * Whether an input, textarea or select shows its value or placeholder as
  * text: not a native control, which is a picture, nor a checkbox, radio,
  * range, color or file input restyled, whose value (a checkbox's `on`) is
- * never drawn.
+ * never drawn. Or a text of the browser's own (`drawn`), kept as a picture.
  */
 function showsValue(el: RawTreeElement): boolean {
   if (!el.input || isNativeControl(el) || (el.tag === "input" && NATIVE_INPUTS.has(el.input.type))) return false;
-  return el.input.value !== "" || el.input.placeholder !== "";
+  return el.input.drawn === true || el.input.value !== "" || el.input.placeholder !== "";
 }
 
 /**
@@ -633,6 +645,25 @@ function contentBox(el: RawTreeElement): Box {
   const css = reader(el.cs);
   const [t, r, b, l] = SIDES.map((side) => sideWidth(css, side) + px(css(`padding-${side}`)));
   return roundBox([el.box[0] + l, el.box[1] + t, el.box[2] - l - r, el.box[3] - t - b]);
+}
+
+/**
+ * Where an input draws a text of the browser's own, from its border box, at
+ * its own size: its content box or, where that is shorter than a line, all
+ * the height inside its border, which is as far as Chromium lets the text
+ * out of it.
+ */
+function drawnTextBox(el: RawTreeElement): RawBox {
+  const css = reader(el.cs);
+  const [w, h] = [el.box[2], el.box[3]].map((side) => side / (el.input?.scale ?? 1));
+  const border = SIDES.map((side) => sideWidth(css, side));
+  const [t, r, b, l] = SIDES.map((side, i) => border[i] + px(css(`padding-${side}`)));
+  const size = px(el.text?.["font-size"] ?? "");
+  const set = normalizeLineHeight(el.text?.["line-height"]);
+  // A font's own line, `normal`, is 1.1 times its size or more.
+  const line = set === "normal" ? 1.1 * size : Math.max(set, size);
+  const [top, bottom] = h - t - b < line - 0.5 ? [border[0], border[2]] : [t, b];
+  return [l, top, w - l - r, h - top - bottom];
 }
 
 // --- Elements placed against the page -------------------------------------------
@@ -1095,6 +1126,21 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
     const holder = item.css!;
     const text = item.run?.style ?? item.el!.text ?? {};
     let node: TreeNode;
+    if (item.kind === "value" && item.el!.input!.drawn) {
+      // The browser's own text, `01/15/2026` or `Submit`: a picture of the
+      // part it is drawn in, whatever the input's appearance, as restyled it
+      // still draws that text. Not of the whole input, whose frame has its
+      // paint already, and which may be the root, no picture itself.
+      const el = item.el!;
+      const { type, scale = 1 } = el.input!;
+      const box = drawnTextBox(el);
+      const clip = roundBox(box.map((side) => side * scale) as RawBox);
+      // Under a transform of its own its frame keeps its own size (`size`), so its text does.
+      node = { k: key, t: "I", el: "#value", box: el.size ? roundBox(box) : clip, raster: 1 };
+      if (holder("visibility") !== "visible") node.vis = 0;
+      ctx.rasters.push({ key, path: el.path, why: type, clip });
+      return node;
+    }
     if (item.kind === "text") {
       const run = item.run!;
       const ink = inkOf(run.rects);
@@ -1213,7 +1259,7 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
   } else if (el.tag === "img" && el.img) {
     const content = contentBox(el);
     ctx.images.push({
-      key, path: el.path, src: el.img.src, natural: el.img.natural,
+      key, path: el.path, src: el.img.src, natural: el.img.natural, ...(el.img.picked ? { picked: true as const } : {}),
       fit: css("object-fit"), position: css("object-position"), content: [content[2], content[3]],
     });
   } else if (kind === "F" && backgroundLayers(css("background-image")).some((layer) => layerUrl(layer) !== null)) {

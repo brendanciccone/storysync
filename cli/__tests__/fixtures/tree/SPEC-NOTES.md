@@ -694,10 +694,13 @@ C5. **Image paints carry their size**, `img:<fnv>:<scaleMode>:<w>x<h>`, with
    reads as unreadable, and the read goes on. The spike kept the bytes (item
    10), so content is scored by the FNV; the size stays in the record for a
    verify run with `imageBytesKept` off.
-C6. **A gradient's transparent stops are kept** as `#rrggbb00`, as snap
-   writes them. A paint whose own color draws nothing is still left out of
-   `fills`. The RGB of an alpha-0 stop is compared too, since snap records it
-   and B builds it.
+C6. **A gradient's transparent stops are kept** as `#rrggbb00`, as Figma
+   holds them. A paint whose own color draws nothing is still left out of
+   `fills`. B builds each in its neighbor's color, or as two stops between
+   two colors, where snap has `transparent`'s black, which Figma would fade
+   through gray (cli/figma-gradient.ts). The RGB of an alpha-0 stop is
+   compared too: V expects what B builds, and still takes the stop as snap
+   has it, in its own color or a neighbor's, as earlier pushes built it.
 C7. **Owner decision pending: no variable bindings, and no textLayout, in
    element-tree entries.**
    - r3/small's binding report reads `bound` and `unbound` from root-only

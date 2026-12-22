@@ -472,6 +472,82 @@ for (const fonts of ["figma", "browser"] as const) test(`tree e2e: every fixture
   assert.equal(e.measured, 247);
 });
 
+/** The switch fixture with its thumb, 16 by 16 and childless, changed: a paint pushed and read back alone. */
+function thumbWith(fields: Partial<TreeNode>): SnapResult {
+  const snap = asSnap(loadTreeFixture("switch"));
+  const { tree } = snap.components[0] as TreeComponent;
+  tree.darkAlpha = 1;
+  const thumb = tree.base.find((n) => n.k === "switch-thumb")!;
+  delete thumb.bg;
+  Object.assign(thumb, fields);
+  return snap;
+}
+
+test("tree e2e: a translucent token's border with another token in Dark reads back at its own alpha, not at it twice", async () => {
+  const tokens = { collections: [{ category: "colors", tokens: [
+    { name: "border", value: "rgb(0 0 0 / 10%)", hex: "#0000001a", dark: { value: "#333333", hex: "#333333" } },
+    { name: "input", value: "#e5e5e5", hex: "#e5e5e5", dark: { value: "#444444", hex: "#444444" } },
+  ] }], warnings: [] };
+  const p = await push(thumbWith({ bd: { w: 1, s: "solid", c: "#0000001a" }, cls: ["border-border", "dark:border-input"] }), { tokens });
+  assert.deepEqual(p.mock.collections()[0].variables.find((v) => v.name === "border dark input")?.values, { Light: "#0000001a", Dark: "#444444" });
+  const { status, json, text } = await verifyPlan(p, "--strict");
+  assert.equal(status, 0, `${text.stdout}${text.stderr}`);
+  assert.equal(json.elementFidelity, 1);
+});
+
+/**
+ * Pushes the thumb with `bgi` for its background, which verifies whole,
+ * then turns each gradient's last stop green in Figma, which must not.
+ * Returns the stops as built, bottom layer first.
+ */
+async function pushGradients(bgi: string, fields: Partial<TreeNode> = {}): Promise<[number, string][][]> {
+  const p = await push(thumbWith({ bgi, ...fields }));
+  const { status, json, text } = await verifyPlan(p, "--strict");
+  assert.equal(status, 0, `${text.stdout}${text.stderr}`);
+  assert.equal(json.elementFidelity, 1);
+  assert.deepEqual((json.unscorable as { property: string }[]).filter((u) => u.property === "fills"), []);
+  assert.deepEqual(p.warnings.filter((w) => w.includes("gradient")), []);
+  const slug = (json.variants as { slug: string }[])[0].slug;
+  const { id } = layerOf(p.mock, slug, "switch-thumb");
+  type Stop = { position: number; color: { r: number; g: number; b: number; a: number } };
+  const hex = ({ r, g, b, a }: Stop["color"]) => `#${[r, g, b, a].map((n) => Math.round(n * 255).toString(16).padStart(2, "0")).join("")}`;
+  const built = ((p.mock.handle(id) as Record<string, unknown>).fills as { gradientStops: Stop[] }[]).map((f) => f.gradientStops.map((s): [number, string] => [Math.round(s.position * 1000) / 1000, hex(s.color)]));
+  for (const i of built.keys()) {
+    await editInFigma(p.mock, `const n = await figma.getNodeByIdAsync(${JSON.stringify(id)});
+      const was = n.fills;
+      n.fills = was.map((f, at) => (at === ${i} ? { ...f, gradientStops: f.gradientStops.map((s, k, all) => (k === all.length - 1 ? { ...s, color: { r: 0, g: 1, b: 0, a: s.color.a } } : s)) } : f));`);
+    await readAgain(p);
+    const wrong = await verifyPlan(p, "--strict");
+    assert.equal(wrong.status, 1, `layer ${i}`);
+    assert.equal(elementsOf(wrong.json).drifted, 1, `layer ${i}`);
+    await editInFigma(p.mock, `const n = await figma.getNodeByIdAsync(${JSON.stringify(id)});
+      n.fills = n.fills.map((f, at) => (at === ${i} ? { ...f, gradientStops: ${JSON.stringify(built[i])}.map(([position, h]) => ({ position, color: { r: parseInt(h.slice(1, 3), 16) / 255, g: parseInt(h.slice(3, 5), 16) / 255, b: parseInt(h.slice(5, 7), 16) / 255, a: parseInt(h.slice(7), 16) / 255 } })) } : f));`);
+  }
+  return built;
+}
+
+test("tree e2e: a gradient whose color space Chromium keeps, as Tailwind v4's bg-linear-to-r, is built and verifies", async () => {
+  const stops = [[0, "#2563ebff"], [1, "#7c3aedff"]];
+  assert.deepEqual(await pushGradients("linear-gradient(to right in oklab, #2563eb, #7c3aed), linear-gradient(135deg in oklab, #2563eb, #7c3aed), linear-gradient(in oklab, #2563eb, #7c3aed)"), [stops, stops, stops]);
+});
+
+test("tree e2e: a hard-stop gradient, its second stop written at 0, is built and verifies", async () => {
+  assert.deepEqual(await pushGradients("linear-gradient(90deg, #ff0000 50%, #0000ff 0px)"), [[[0.5, "#ff0000ff"], [0.5, "#0000ffff"]]]);
+});
+
+test("tree e2e: a gradient that runs past its box is built with the colors at the box's edges, a border built OUTSIDE left out, and verifies", async () => {
+  assert.deepEqual(await pushGradients("linear-gradient(90deg, #ff0000 -20%, #0000ff 120%)"), [[[0, "#db0024ff"], [1, "#2400dbff"]]]);
+  // 8 by 8 inside its border: 8 of 20px.
+  assert.deepEqual(await pushGradients("linear-gradient(90deg, #000000, #ffffff 20px)", { bd: { w: 4, s: "solid", c: "#00000080" }, bgc: "padding-box" }), [[[0, "#000000ff"], [1, "#666666ff"]]]);
+});
+
+test("tree e2e: a gradient to transparent is built in its neighbor's color, as Figma needs it, and verifies", async () => {
+  assert.deepEqual(await pushGradients("linear-gradient(to right, #ffffff, #00000000), linear-gradient(90deg, #ff0000, #00000000, #0000ff)"), [
+    [[0, "#ff0000ff"], [0.5, "#ff000000"], [0.5, "#0000ff00"], [1, "#0000ffff"]],
+    [[0, "#ffffffff"], [1, "#ffffff00"]],
+  ]);
+});
+
 test("tree e2e: what snap warned is said beside the score, before the drift under it, and in --json, failing nothing", async () => {
   // A third live push's verify printed none of what its snap warned (values
   // that measured alike, values set through the preview) and its --json

@@ -203,7 +203,7 @@ function isBundled(file: string): boolean {
 
 /** Stylesheets with a Tailwind v4 `@theme` block that declares a variable. */
 function findTailwindThemeCSS(projectPath: string): string[] {
-  return findCSS(projectPath, (css) => readThemeBlocks(css).some((block) => readDeclarations(block).length > 0));
+  return findCSS(projectPath, (css) => readThemeBlocks(css).some(({ body }) => readDeclarations(body).length > 0));
 }
 
 /** The project's stylesheets, CSS modules aside, whose text without comments passes `test`. */
@@ -286,7 +286,8 @@ function findThemeFile(projectPath: string): string | null {
  * of colors was read in place of the real ones.
  *
  * Quotes are tracked, so the `/*` in a content glob or the `//` in a URL
- * survives when it is in a string. `lineComments` is false for CSS, which
+ * survives when it is in a string, and a regex is kept whole, whose quote
+ * starts none. `lineComments` is false for CSS, which
  * has only block comments: there `//` can start an unquoted `url(//cdn...)`,
  * and a backslash escapes the character after it, so the `'` in Tailwind's
  * `.after\:content-\[\'\'\]` starts no string that keeps the
@@ -314,10 +315,20 @@ function stripComments(src: string, lineComments = true): string {
       i = end === -1 ? src.length : end + 1;
       out += " ";
     } else {
-      out += ch;
+      const startsRegex = ch === "/" && lineComments && /(?:^|[(,=:[!&|?{};>]|\breturn)\s*$/.test(out.slice(-40));
+      const kept = (startsRegex && regexAt(src, i)) || ch;
+      out += kept;
+      i += kept.length - 1;
     }
   }
   return out;
+}
+
+/** The JavaScript regex literal at `at` in `src`, or "" where none ends on its line. */
+function regexAt(src: string, at: number): string {
+  const regex = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\//y;
+  regex.lastIndex = at;
+  return regex.exec(src)?.[0] ?? "";
 }
 
 /** A stylesheet's text without its comments. */
@@ -649,14 +660,14 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
     if (layer) layers.push(layer);
   }
   const wrapper = reexport ? null : wrapperCall(content, imports);
-  if (wrapper && own.length) {
+  if (wrapper && readCollections(own).length) {
     // As `defineConfig({ theme })`, which may add nothing.
     warnings.push(`${configPath} passes its config through ${wrapper}, which storysync can't read statically: the theme passed to it is read, but any tokens the function adds are missing`);
   } else if (wrapper) {
     warnings.push(`${configPath} builds its config with ${wrapper}, which storysync can't read statically, so the tokens it adds are missing`);
   }
   // The own theme's warnings were given as it was read.
-  let collections = withLayers(layers, own, themeLayer(themeBlocks, []));
+  let collections = readCollections(withLayers(layers, own, themeLayer(themeBlocks, [])));
   const root = projectRoot ?? join(configPath, "..");
   // What the text left unread, a package's preset, a function's config, a
   // value it interpolates, Tailwind knows by running the config, the
@@ -666,10 +677,11 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
   // Whether the theme was read whole, so an empty one is worth saying.
   let whole = warnings.length === unread;
   if (warnings.length > unread || skipped.length) {
-    const loaded = loadTailwindTheme(configPath, root);
+    const named = CATEGORY_KEYS.map(([, key]) => [key, themeKeyBlocks(themeBlocks, key).flatMap(extractKeyValuePairs).map(([name]) => name)]);
+    const loaded = loadTailwindTheme(configPath, root, Object.fromEntries(named));
     if ("theme" in loaded) {
-      const fromRun: string[] = [];
-      collections = themeCollections(extractThemeBlocks(`module.exports = { theme: ${configText(loaded.theme)} }`), fromRun);
+      const fromRun = loaded.skipped.map((skipped) => `Skipped dynamic value: ${skipped}`);
+      collections = readCollections(themeCollections({ root: configText(loaded.theme), extend: "" }, fromRun));
       warnings.length = 0;
       warnings.push(
         `Loaded ${configPath} as Tailwind does, by running it, since reading it as text left some of it unread: its tokens are the theme Tailwind resolves, less Tailwind's defaults`,
@@ -713,37 +725,101 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
 const LOAD_CONFIG_TIMEOUT_MS = 30_000;
 
 /**
- * Runs in a child Node, given the config and the project's own Tailwind
- * loadConfig and resolveConfig: prints, as JSON, the theme Tailwind
- * resolves from the config, presets, plugins' themes and functions
- * included, less each value Tailwind's own default theme has the same.
+ * Runs in a child Node, given the config, the project's own Tailwind
+ * loadConfig and resolveConfig, and, on stdin, the theme keys to read with
+ * the names the config's text has at each: prints, as JSON, what the config,
+ * its presets and its plugins give the theme Tailwind resolves. Each of them
+ * is recorded as Tailwind asks it for a key, so a value of its own is known
+ * from a default of Tailwind's though the two are the same. One that has
+ * every name of Tailwind's default, and most of its values, spreads it in,
+ * as `...colors` does, and gives only what differs from it, or what the text
+ * names.
+ *
+ * JSON holds no function, so a value that is one, as `withOpacity("--primary")`
+ * makes a color, is called as Tailwind calls it where it has no opacity to
+ * give. Many need one, and give `rgb(var(--primary) / undefined)`: `skipped`
+ * says so of each, and of a value that is undefined.
  */
-const LOAD_THEME = `
-const [config, loadPath, resolvePath] = process.argv.slice(1);
+const LOAD_THEME = String.raw`
+const [file, loadPath, resolvePath] = process.argv.slice(1);
+const named = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const pick = (m) => (m && m.__esModule ? m.default : m.default || m);
-const loadConfig = pick(require(loadPath));
 const resolveConfig = pick(require(resolvePath));
-const theme = resolveConfig(loadConfig(config)).theme || {};
-const base = resolveConfig({ content: ["-"] }).theme || {};
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const own = {};
-for (const [key, value] of Object.entries(theme)) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-  const kept = {};
-  for (const [name, v] of Object.entries(value)) if (!same(v, (base[key] || {})[name])) kept[name] = v;
-  if (Object.keys(kept).length) own[key] = kept;
-}
-process.stdout.write(JSON.stringify(own, (k, v) => (typeof v === "function" ? undefined : v)));
+const isObject = (v) => /^\[object (?:Object|Module)\]$/.test(Object.prototype.toString.call(v)) && typeof v.toJSON !== "function";
+const map = (object, to) => Object.fromEntries(Object.entries(object || {}).map(([name, v]) => [name, to(v, name)]));
+
+const given = map(named, () => []);
+const record = (theme) => map(theme, (value, key) => !given[key] ? value : (...args) => {
+  const object = typeof value === "function" ? value(...args) : value;
+  given[key].push(object);
+  return object;
+});
+const layer = (from) => {
+  const config = (typeof from === "function" ? from() : from) || {};
+  const plugins = (config.plugins || []).map((plugin) => (plugin && plugin.__isOptionsFunction ? plugin() : plugin) || {});
+  return {
+    ...config,
+    theme: { ...record(config.theme), extend: record((config.theme || {}).extend) },
+    presets: config.presets && config.presets.map(layer),
+    plugins: plugins.map((plugin) => ({ config: layer(plugin.config) })),
+  };
+};
+const theme = resolveConfig(layer(pick(require(loadPath))(file))).theme || {};
+const defaults = resolveConfig({ content: ["-"] }).theme || {};
+// Tailwind's colors have its scales' old names too, as lightBlue, which its default theme leaves out.
+const { colors } = resolveConfig({ content: ["-"], presets: [], theme: { colors: ({ colors }) => colors } }).theme || {};
+
+// What JavaScript writes for a value there isn't, or an opacity's place left empty.
+const incomplete = /undefined|NaN|\bnull\b|\[object |(?:\/|[^(\s]\s*,)\s*\)/;
+const usable = (v) => (typeof v === "string" ? v.trim() !== "" && !incomplete.test(v.replace(/--[\w-]+/g, "")) : typeof v === "number" || Array.isArray(v));
+const skipped = [];
+const settle = (value, at) => {
+  if (isObject(value)) {
+    const entries = Object.entries(value).map(([name, v]) => [name, settle(v, at + (at.includes(" ") ? "/" : " ") + name)]);
+    return Object.fromEntries(entries.filter(([, v]) => v !== undefined));
+  }
+  if (value === undefined) skipped.push(at + " = undefined");
+  if (typeof value !== "function") return value;
+  let outcome;
+  try {
+    const given = value({});
+    if (usable(given)) return given;
+    outcome = "gives " + (typeof given === "string" && given.trim() ? given : JSON.stringify(given) || String(given));
+  } catch (error) {
+    outcome = "throws " + error;
+  }
+  skipped.push(at + " = a function, which without an opacity " + outcome.replace(/\s+/g, " "));
+};
+const own = (value, layers) => {
+  if (!isObject(value)) return value;
+  const objects = layers.filter(isObject);
+  const names = [...new Set(objects.flatMap((object) => Object.keys(object)))].filter((name) => name in value);
+  return Object.fromEntries(names.map((name) => [name, own(value[name], objects.filter((object) => name in object).map((object) => object[name]))]));
+};
+const project = map(named, (names, key) => {
+  const base = defaults[key] || {};
+  const known = key === "colors" ? { ...colors, ...base } : base;
+  const same = (object, name) => name in known && JSON.stringify(object[name]) === JSON.stringify(known[name]);
+  const spreads = (object) => isObject(object) && Object.keys(base).every((name) => name in object)
+    && Object.keys(object).filter((name) => same(object, name)).length > Object.keys(base).length / 2;
+  // An import * as colors has them all under default once more.
+  const layers = given[key].filter(isObject).map((object) => !spreads(object) ? object
+    : Object.fromEntries(Object.entries(object).filter(([name, v]) => names.includes(name) || !(same(object, name) || spreads(v)))));
+  return isObject(theme[key]) ? settle(own(theme[key], layers), key) : {};
+});
+process.stdout.write("\n" + JSON.stringify({ theme: project, skipped }) + "\n");
 `;
 
 /**
  * Loads the Tailwind config at `configPath` as Tailwind does, with the
  * project's own tailwindcss (3.3 or later has loadConfig, which takes
  * TypeScript and ESM configs too), in a child process, so the user's code
- * runs as their build runs it and never in storysync's own. The theme it
- * resolves, less Tailwind's defaults; or why it couldn't.
+ * runs as their build runs it and never in storysync's own. `named` has the
+ * theme keys tokens are read from, and the names the config's text has at
+ * each: what the config, its presets and its plugins give there, and the
+ * values it had to skip; or why it couldn't.
  */
-export function loadTailwindTheme(configPath: string, projectRoot: string): { theme: Record<string, unknown> } | { error: string } {
+export function loadTailwindTheme(configPath: string, projectRoot: string, named: Record<string, string[]>): { theme: Record<string, unknown>; skipped: string[] } | { error: string } {
   let loadPath: string;
   let resolvePath: string;
   try {
@@ -755,11 +831,10 @@ export function loadTailwindTheme(configPath: string, projectRoot: string): { th
   }
   try {
     const out = execFileSync(process.execPath, ["-e", LOAD_THEME, resolve(configPath), loadPath, resolvePath], {
-      cwd: resolve(projectRoot), encoding: "utf8", timeout: LOAD_CONFIG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      cwd: resolve(projectRoot), input: JSON.stringify(named), encoding: "utf8", timeout: LOAD_CONFIG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"],
     });
-    const theme = JSON.parse(out) as unknown;
-    if (!theme || typeof theme !== "object" || Array.isArray(theme)) return { error: "it resolved no theme" };
-    return { theme: theme as Record<string, unknown> };
+    // The config may print lines of its own.
+    return JSON.parse(out.split("\n").filter((line) => line.startsWith('{"theme":')).pop() ?? "") as { theme: Record<string, unknown>; skipped: string[] };
   } catch (err) {
     const e = err as { stderr?: string; message?: string; code?: string };
     if (e.code === "ETIMEDOUT") return { error: `it took longer than ${LOAD_CONFIG_TIMEOUT_MS / 1000} seconds` };
@@ -772,6 +847,8 @@ export function loadTailwindTheme(configPath: string, projectRoot: string): { th
 /**
  * `value` as a Tailwind config writes it, which the text reader reads: a
  * key bare where it can be, quoted where it can't (`"2xl"`), one per line.
+ * A string JSON would escape, for its lines or its quotes, is a template
+ * literal where it can be, whose text the reader takes as it is.
  */
 export function configText(value: unknown, indent = ""): string {
   if (Array.isArray(value)) return `[${value.map((v) => configText(v, indent)).join(", ")}]`;
@@ -781,7 +858,8 @@ export function configText(value: unknown, indent = ""): string {
       .map(([key, v]) => `${inner}${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${configText(v, inner)},`);
     return entries.length ? `{\n${entries.join("\n")}\n${indent}}` : "{}";
   }
-  return JSON.stringify(value) ?? "null";
+  const json = JSON.stringify(value) ?? "null";
+  return typeof value === "string" && json !== `"${value}"` && !/[`\\]|\$\{/.test(value) ? `\`${value}\`` : json;
 }
 
 function collectionsHaveCssVarRefs(collections: TokenCollection[]): boolean {
@@ -804,7 +882,8 @@ function collectionsHaveCssVarRefs(collections: TokenCollection[]): boolean {
  * as such, and read as its own too, a local preset outranked every other.
  */
 function ownThemeBlocks(content: string, exported: string | null, locals: string[]): ThemeBlocks {
-  const blocks = exported ? extractThemeBlocks(exported) : null;
+  const passed = exported ?? findBalancedBlock(content, new RegExp(`${EXPORTED.source}[\\w$.]+\\(\\s*\\{`));
+  const blocks = passed ? extractThemeBlocks(passed) : null;
   if (blocks?.root) return blocks;
   const first = extractThemeBlocks(content);
   return first.root && locals.some((local) => local.includes(first.root)) ? { root: "", extend: "" } : first;
@@ -818,11 +897,38 @@ function withoutArrays(content: string, keys: string[]): string {
   }, content);
 }
 
-/** A theme's tokens, by category, in the order a Tailwind config's are listed. */
-function themeCollections(themeBlocks: ThemeBlocks, warnings: string[]): TokenCollection[] {
-  const collections: TokenCollection[] = [];
+/**
+ * A token as an object literal's text gives it. One whose value the text
+ * can't give is null until readCollections leaves it out, since it still
+ * replaces what `theme` or a preset has there; a spread's, which may be any
+ * number of them, is named `...`, as `grey/...`. `size` is the fontSize a
+ * line height, weight or letter spacing is part of.
+ */
+interface ReadToken {
+  name: string;
+  value: string | null;
+  group?: string;
+  size?: string;
+}
 
-  const add = (category: TokenCategory, tokens: TokenValue[]) => {
+interface ReadCollection {
+  category: TokenCategory;
+  tokens: ReadToken[];
+}
+
+/** The tokens whose values the text gave, by category. */
+function readCollections(collections: ReadCollection[]): TokenCollection[] {
+  return collections.map(({ category, tokens }) => ({
+    category,
+    tokens: tokens.filter((token) => token.value !== null).map(({ size, ...token }) => token as TokenValue),
+  })).filter((c) => c.tokens.length);
+}
+
+/** A theme's tokens, by category, in the order a Tailwind config's are listed. */
+function themeCollections(themeBlocks: ThemeBlocks, warnings: string[]): ReadCollection[] {
+  const collections: ReadCollection[] = [];
+
+  const add = (category: TokenCategory, tokens: ReadToken[]) => {
     if (tokens.length) collections.push({ category, tokens });
   };
   add("colors", extractTailwindFlat(themeBlocks, "colors", warnings));
@@ -848,20 +954,24 @@ const CATEGORY_KEYS: [TokenCategory, string][] = [
  * categories whose key `theme` itself sets.
  */
 interface ThemeLayer {
-  root: TokenCollection[];
-  extend: TokenCollection[];
+  root: ReadCollection[];
+  extend: ReadCollection[];
   sets: Set<TokenCategory>;
+}
+
+/** A `theme` object's text without its `extend`, and the keys it sets itself. */
+function withoutExtend(theme: string): { root: string; keys: Set<string | undefined> } {
+  const entries = theme ? splitTopLevel(theme.slice(1, -1), ",") : [];
+  const keyOf = (entry: string) => /^\s*(['"]?)([\w$]+)\1\s*(?::|$)/.exec(entry)?.[2];
+  return { root: `{ ${entries.filter((entry) => keyOf(entry) !== "extend").join(",")} }`, keys: new Set(entries.map(keyOf)) };
 }
 
 /** A theme's ThemeLayer, its dynamic values named in `warnings`. */
 function themeLayer(blocks: ThemeBlocks, warnings: string[]): ThemeLayer {
-  const entries = blocks.root ? splitTopLevel(blocks.root.slice(1, -1), ",") : [];
-  const keyOf = (entry: string) => /^\s*(['"]?)([\w$]+)\1\s*(?::|$)/.exec(entry)?.[2];
-  const root = `{ ${entries.filter((entry) => keyOf(entry) !== "extend").join(",")} }`;
-  const keys = new Set(entries.map(keyOf));
+  const { root, keys } = withoutExtend(blocks.root);
   return {
-    root: themeCollections({ root, extend: "" }, warnings),
-    extend: themeCollections({ root: "", extend: blocks.extend }, warnings),
+    root: themeCollections({ root, extend: "", apart: blocks.extend }, warnings),
+    extend: themeCollections({ root: "", extend: blocks.extend, apart: root }, warnings),
     sets: new Set(CATEGORY_KEYS.filter(([, key]) => keys.has(key)).map(([category]) => category)),
   };
 }
@@ -882,7 +992,7 @@ function isDarkThemeSelector(selector: string): boolean {
   return /^(?:html|body|&|\*)?(?::root)*\*?$/i.test(rest);
 }
 
-/** Whether a rule sets the dark theme: one for a dark selector, or a `:root` in `@media (prefers-color-scheme: dark)`. */
+/** Whether a rule sets the dark theme: one for a dark selector, or a `:root` in or around `@variant dark`, or in `@media (prefers-color-scheme: dark)`. */
 function setsDarkTheme(rule: StyleRule): boolean {
   const selectors = splitTopLevel(rule.selector, ",").map((selector) => selector.trim());
   if (rule.atRules.some(isDarkScheme) && selectors.some((selector) => ROOT_SELECTOR.test(selector))) return true;
@@ -894,15 +1004,8 @@ function setsDarkTheme(rule: StyleRule): boolean {
  * written, in order. Tailwind's own `--tw-` variables, which a compiled
  * `dark:` utility sets, are no theme's, and left out.
  */
-function darkDeclarations(css: string): [string, string][] {
-  const declarations: [string, string][] = [];
-  for (const rule of styleRules(css)) {
-    if (!setsDarkTheme(rule)) continue;
-    for (const decl of rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)) {
-      if (!decl[1].startsWith("--tw-")) declarations.push([decl[1].trim(), decl[2].trim()]);
-    }
-  }
-  return declarations;
+function darkDeclarations(css: string): Declaration[] {
+  return styleRules(css).filter(setsDarkTheme).flatMap(customProperties).filter(({ name }) => !name.startsWith("--tw-"));
 }
 
 /** The project's stylesheets that declare a custom property for the dark theme. */
@@ -917,22 +1020,20 @@ function findDarkCSS(projectPath: string): string[] {
  * then each layer's `theme.extend` on top in turn, a later one winning a
  * name: Tailwind applies every extend over the theme. So a config's
  * `theme.colors` replaces a preset's, and its `theme.extend.colors` adds to
- * them. With no layers, `own`, the config's tokens as storysync has always
- * read them, as they are.
+ * them. With no layers, `own`, whose keys are merged as they are read.
  */
-function withLayers(layers: ThemeLayer[], own: TokenCollection[], ownLayer: ThemeLayer): TokenCollection[] {
+function withLayers(layers: ThemeLayer[], own: ReadCollection[], ownLayer: ThemeLayer): ReadCollection[] {
   if (!layers.length) return own;
   const all = [...layers, ownLayer];
-  const tokensIn = (collections: TokenCollection[], category: TokenCategory) =>
+  const tokensIn = (collections: ReadCollection[], category: TokenCategory) =>
     collections.filter((c) => c.category === category).flatMap((c) => c.tokens);
   return CATEGORY_ORDER.map((category) => {
     const top = [...all].reverse().find((layer) => layer.sets.has(category));
-    let tokens = top ? tokensIn(top.root, category) : [];
-    for (const layer of all) {
-      const over = tokensIn(layer.extend, category);
-      const names = new Set(over.map((t) => t.name));
-      tokens = [...tokens.filter((t) => !names.has(t.name)), ...over];
-    }
+    const tokens = extendOver(
+      [top ? tokensIn(top.root, category) : [], ...all.map((layer) => tokensIn(layer.extend, category))],
+      // A typography name's `/` divides kinds, not an object's keys, and a size takes its line height with it.
+      category === "typography" ? (by, token) => by.name === token.name || by.name === token.size : replacesToken,
+    );
     return { category, tokens };
   }).filter((c) => c.tokens.length);
 }
@@ -1192,14 +1293,8 @@ function readConfigRef(ref: ConfigRef, configPath: string, content: string, subj
  * that the config used spread syntax.
  */
 function warnOfSpreads(blocks: ThemeBlocks, path: string, warnings: string[]): void {
-  const spreads: string[] = [];
-  for (const block of [blocks.root, blocks.extend]) {
-    if (!block) continue;
-    for (const entry of splitTopLevel(block.slice(1, -1), ",")) {
-      const m = /^\s*\.\.\.\s*([\s\S]+?)\s*$/.exec(entry);
-      if (m) spreads.push(m[1].replace(/\s+/g, " "));
-    }
-  }
+  const spreads = [blocks.root, blocks.extend].flatMap((block) => extractKeyValuePairs(block.slice(1, -1)))
+    .flatMap(([key, text]) => (key === SPREAD ? oneLine(text.slice(SPREAD.length)) : []));
   if (spreads.length) {
     warnings.push(`The theme in ${path} spreads in ${spreads.join(", ")}, which storysync can't read statically, so the tokens it adds are missing`);
   }
@@ -1210,7 +1305,8 @@ function warnOfSpreads(blocks: ThemeBlocks, path: string, warnings: string[]): v
  * and quotes, so `:is(.a, .b), :root` is two selectors and
  * `require("a"), preset({ b, c })` two presets. A backslash escapes the
  * character after it, so the `\{` in a selector such as `.a\{b, :root`
- * opens nothing, and its `:root` is a selector of its own.
+ * opens nothing, and its `:root` is a selector of its own. A `'` or `"`
+ * string ends at its line's end, as closingIndex has it.
  */
 function splitTopLevel(text: string, separator: string): string[] {
   const parts: string[] = [];
@@ -1221,7 +1317,7 @@ function splitTopLevel(text: string, separator: string): string[] {
     const ch = text[i];
     if (quote) {
       if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
+      else if (ch === quote || (ch === "\n" && quote !== "`")) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
     else if (ch === "(" || ch === "[" || ch === "{") depth++;
@@ -1265,13 +1361,58 @@ function closingIndex(text: string, open: number, css = false): number {
 }
 
 /**
- * Whether an at-rule is `@media` for the dark color scheme. The `:root` in
+ * Whether an at-rule is `@media` for the dark color scheme, or Tailwind v4's
+ * `@variant dark`, whichever way the project has it told. The `:root` in
  * one holds the dark values, as create-next-app's globals.css does: read in
  * order with the rest, it overrode the light ones, so its background was
  * extracted as #0a0a0a. `@media not ...` is light.
  */
 function isDarkScheme(atRule: string): boolean {
+  if (/^@variant\s+dark$/i.test(atRule)) return true;
   return /^@media\b/i.test(atRule) && /prefers-color-scheme\s*:\s*dark/i.test(atRule) && !/\bnot\b/i.test(atRule);
+}
+
+/** Tailwind's variants that apply on any screen until its user sets a preference, and those for a color scheme or for `@supports`. */
+const UNCONDITIONAL_VARIANT = /^(?:(?:not-)?dark|light|supports-.+|motion-safe|not-(?:print|motion-reduce|contrast-(?:more|less)|(?:forced|inverted)-colors))$/i;
+
+/** A media feature a browser answers `none` or `no-preference` until its user sets one, and the answer it asks for. */
+const PREFERENCE = /\(\s*(?:prefers-(?!color-scheme)[\w-]+|(?:forced|inverted)-colors)\s*(?::\s*([\w-]+)\s*)?\)/gi;
+
+/**
+ * Whether an at-rule applies its rules only at times: `@media` for a
+ * width, more contrast or print, and Tailwind's `@variant md` or v3's
+ * `@screen md`. One that names a color scheme, or `screen` or `all`, is
+ * none: isDarkScheme says which theme it is for. Nor is one every screen
+ * meets until its user sets a preference, as `not print` and
+ * `(prefers-contrast: no-preference)`. `@supports` is none either, since it
+ * writes a color again for browsers that show more.
+ */
+function isConditional(atRule: string): boolean {
+  const variant = /^@variant\s+(.*)$/is.exec(atRule);
+  if (variant) return !UNCONDITIONAL_VARIANT.test(variant[1]);
+  if (/^@screen\b/i.test(atRule)) return true;
+  if (!/^@media\b/i.test(atRule)) return false;
+  return splitTopLevel(atRule.slice("@media".length), ",").every((query) => {
+    // `not` negates its whole query, so with a type no screen has, as print, it holds on them all.
+    if (/^\s*not\s+(?!(?:all|screen)\b)[a-z]/i.test(query)) return false;
+    const negated = /\bnot\b/i.test(query);
+    const rest = query
+      .replace(/\(\s*prefers-color-scheme\s*:[^)]*\)/gi, "")
+      .replace(PREFERENCE, (feature, answer?: string) => (/^(?:none|no-preference)$/i.test(answer ?? "") === negated ? feature : ""));
+    // `not` of a scheme is the other one, of a preference none, and of anything else a condition.
+    if (negated && rest === query) return true;
+    return /[^\s()]/.test(rest.replace(/\b(?:not|only|all|screen|and|or)\b/gi, ""));
+  });
+}
+
+/** A custom property a rule declares, as written, and whether only a conditional at-rule does (isConditional). */
+interface Declaration { name: string; value: string; conditional: boolean }
+
+/** A rule's custom property declarations, in order. */
+function customProperties(rule: StyleRule): Declaration[] {
+  const conditional = rule.atRules.some(isConditional);
+  return [...rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)]
+    .map((decl) => ({ name: decl[1].trim(), value: decl[2].trim(), conditional }));
 }
 
 /** A style rule, as styleRules reads it. */
@@ -1385,38 +1526,39 @@ function isCompiledTailwindTheme(rule: StyleRule): boolean {
  * and its one was a scrollbar-color, so none of its 55 colors resolved.
  * `bundled` is isBundled's.
  */
-function rootDeclarations(css: string, bundled = false): [string, string][] {
-  const declarations: [string, string][] = [];
-  for (const rule of styleRules(css)) {
-    if (!setsDefaultTheme(rule, bundled)) continue;
-    for (const decl of rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)) {
-      declarations.push([decl[1].trim(), decl[2].trim()]);
-    }
-  }
-  return declarations;
+function rootDeclarations(css: string, bundled = false): Declaration[] {
+  return styleRules(css).filter((rule) => setsDefaultTheme(rule, bundled)).flatMap(customProperties);
 }
 
 /**
  * The custom properties the stylesheets declare for the default theme, as
  * written, a later declaration winning: those of each rule whose selector
- * list holds `:root`, leaving out the dark color scheme's. A file that
- * can't be read is skipped, and named in `warnings` when there are any.
+ * list holds `:root`, leaving out the dark color scheme's. One in a
+ * conditional at-rule counts only for a variable no other rule sets: read
+ * in turn, a breakpoint's spacing or a print palette was the token. A file
+ * that can't be read is skipped, and named in `warnings` when there are any.
  * With `darkFiles`, the dark theme's declarations in them follow, over
  * the default theme's, as `.dark` on the root overrides `:root` in the
  * browser: the variables the dark theme renders with.
  */
 function readRootDeclarations(files: string[], warnings?: string[], darkFiles?: string[]): Map<string, string> {
   const declared = new Map<string, string>();
+  const settled = new Set<string>();
+  const declare = ({ name, value, conditional }: Declaration) => {
+    if (conditional && settled.has(name)) return;
+    if (!conditional) settled.add(name);
+    declared.set(name, value);
+  };
   for (const file of files) {
     try {
-      for (const [name, value] of rootDeclarations(readCss(file), isBundled(file))) declared.set(name, value);
+      rootDeclarations(readCss(file), isBundled(file)).forEach(declare);
     } catch {
       warnings?.push(`Could not read ${file}`);
     }
   }
   for (const file of darkFiles ?? []) {
     try {
-      for (const [name, value] of darkDeclarations(readCss(file))) declared.set(name, value);
+      darkDeclarations(readCss(file)).forEach(declare);
     } catch { /* read as the light theme was */ }
   }
   return declared;
@@ -1504,21 +1646,43 @@ const MAX_RESOLVED_LENGTH = 10_000;
 interface ThemeBlocks {
   extend: string;
   root: string;
+  /** Where one of the two is read without the other, as a ThemeLayer's are, the other. */
+  apart?: string;
 }
 
 /**
  * A config's theme, and its extend. An ES module config can export its
  * keys one by one, as `export const theme = { ... }`, which Tailwind reads
- * as it does `theme: { ... }`; it was read as no theme at all.
+ * as it does `theme: { ... }`; it was read as no theme at all. Where
+ * `content` is the object itself, its own `theme` key comes first: a
+ * plugin's `theme` option above it is no theme of the config's. Nor is
+ * daisyUI's `mytheme: { ... }`, whose name only ends in it.
  */
 function extractThemeBlocks(content: string): ThemeBlocks {
-  const rootMatch = findBalancedBlock(content, /theme\s*:\s*\{/) ??
+  const rootMatch = ownObject(content, "theme") ??
+    findBalancedBlock(content, /(?<![\w$-])theme\s*:\s*\{/) ??
     findBalancedBlock(content, /\bexport\s+(?:const|let|var)\s+theme\s*(?::[^=]+)?=\s*\{/);
   const extendBlock = rootMatch ? findPropertyBlock(rootMatch, "extend") : null;
   return {
     extend: extendBlock ? `{${extendBlock}}` : "",
     root: rootMatch ?? "",
   };
+}
+
+/**
+ * The object `object`, an object literal's text, has at `key` at its top, or
+ * null when it has none there. What it takes from elsewhere, as `colors:
+ * palette`, a shorthand `colors` or a function gives it, is one that spreads
+ * that in, `{ ...palette }`, which storysync names where it can't read it:
+ * a key like that was left out, with no warning, and the config never run.
+ */
+function ownObject(object: string, key: string): string | null {
+  if (!object.startsWith("{")) return null;
+  const own = new RegExp(`^\\s*(['"]?)${key}\\1\\s*(?=[:(]|$)`);
+  const entry = splitTopLevel(object.slice(1, -1), ",").find((entry) => own.test(entry));
+  if (entry === undefined) return null;
+  const value = entry.replace(own, "").replace(/^:/, "").trim() || key;
+  return value.startsWith("{") ? value.slice(0, closingIndex(value, 0)) : `{ ...${value} }`;
 }
 
 function findBalancedBlock(content: string, startPattern: RegExp): string | null {
@@ -1529,18 +1693,46 @@ function findBalancedBlock(content: string, startPattern: RegExp): string | null
   return content.slice(open, closingIndex(content, open));
 }
 
-function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): TokenValue[] {
-  const tokens: TokenValue[] = [];
-  // Try extend first, then root
-  for (const block of [blocks.extend, blocks.root]) {
-    if (!block) continue;
-    const propBlock = findPropertyBlock(block, key);
-    if (!propBlock) continue;
-    flattenObject(propBlock, "", tokens, key, warnings);
-    if (tokens.length) break;
-  }
-  return tokens;
+function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): ReadToken[] {
+  const read = (block: string): ReadToken[] => {
+    const tokens: ReadToken[] = [];
+    flattenObject(block, "", tokens, key, warnings);
+    return tokens;
+  };
+  return extendOver(themeKeyBlocks(blocks, key).map(read), replacesToken);
 }
+
+/**
+ * The objects a theme sets `key` to, in the order Tailwind merges them:
+ * `theme`'s own, then `theme.extend`'s. Only extend's was read where both
+ * set one, so `colors: { ink }, extend: { colors: { mark } }` gave no ink,
+ * and no warning. Where neither has the key at its top, the first nested
+ * one, as findPropertyBlock finds it.
+ */
+function themeKeyBlocks(blocks: ThemeBlocks, key: string): string[] {
+  const own = [blocks.root, blocks.extend].flatMap((block) => ownObject(block, key)?.slice(1, -1) ?? []);
+  if (own.length || ownObject(blocks.apart ?? "", key)) return own;
+  const nested = findPropertyBlock(blocks.extend, key) ?? findPropertyBlock(blocks.root, key);
+  return nested === null ? [] : [nested];
+}
+
+/** `lists` as one, less each entry that one in a later list `replaces`, as `theme.extend`'s does `theme`'s. */
+function extendOver<T>(lists: T[][], replaces: (by: T, entry: T) => boolean): T[] {
+  return lists.reduce((base, over) => [...base.filter((entry) => !over.some((by) => replaces(by, entry))), ...over], []);
+}
+
+/**
+ * Whether a later token replaces another: one of its name, or one whose
+ * shape it changes, as `brand/500` does `brand` and the other way round.
+ * Tailwind merges two values only where both are objects, so the earlier
+ * one was listed beside it though no theme has the two.
+ */
+function replacesToken(by: ReadToken, token: ReadToken): boolean {
+  return by.name === token.name || by.name.startsWith(`${token.name}/`) || token.name.startsWith(`${by.name}/`);
+}
+
+/** A whole string literal, so `"#" + hex + "80"`, which starts and ends as one, isn't. */
+const STRING_LITERAL = /^(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1$/;
 
 /**
  * A JS string literal's text, '...', "..." or `...` without `${}`, or a
@@ -1550,8 +1742,10 @@ function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[
 function literalValue(src: string): string | null {
   const s = src.trim();
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)[a-z%]*$/i.test(s)) return s;
+  // JavaScript's other numbers: `1e-3`, `0x0000ff`, `1_000`.
+  if (/^[+-]?\.?\d/.test(s) && !Number.isNaN(Number(s.replace(/_/g, "")))) return s;
+  if (!STRING_LITERAL.test(s)) return null;
   const q = s[0];
-  if (s.length < 2 || !(q === "'" || q === '"' || q === "`") || s[s.length - 1] !== q) return null;
   if (q === "`") return templateString(s);
   if (q === '"') {
     try {
@@ -1561,6 +1755,14 @@ function literalValue(src: string): string | null {
     }
   }
   return s.slice(1, -1).replace(/\\(.)/g, "$1").trim();
+}
+
+/** Whether a value is written out whole: a literal, or an array or object of them. */
+function isWrittenOut(value: string): boolean {
+  const v = value.trim();
+  if (!v.startsWith("[") && !v.startsWith("{")) return literalValue(v) !== null;
+  return splitTopLevel(v.slice(1, -1), ",").every((item) =>
+    !item.trim() || isWrittenOut(v.startsWith("[") ? item : item.replace(/^\s*(['"]?)[^'":]+\1\s*:/, "")));
 }
 
 /**
@@ -1588,35 +1790,35 @@ function fontStack(value: string): string | null {
  * tuple, `sm: ["0.875rem", { lineHeight: "1.25rem", fontWeight: "500" }]`
  * or `["0.625rem", "0.875rem"]`, gives `leading/sm`, `font/weight/sm` and
  * `tracking/sm`, unless the theme's own key names one so. Each key is
- * read from `theme.extend`, or from `theme` where extend has none.
+ * read from `theme` and `theme.extend`, extend winning a name, so a size
+ * extend sets anew keeps nothing of the tuple `theme` gave it.
  */
-function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): TokenValue[] {
-  const pairsOf = (key: string): [string, string][] => {
-    for (const block of [blocks.extend, blocks.root]) {
-      const prop = block ? findPropertyBlock(block, key) : null;
-      const pairs = prop ? extractKeyValuePairs(prop) : [];
-      if (pairs.length) return pairs;
-    }
-    return [];
-  };
-  const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${value.trim()}`);
-  const families: TokenValue[] = [];
+function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): ReadToken[] {
+  const pairsOf = (key: string): [string, string][] =>
+    extendOver(themeKeyBlocks(blocks, key).map((block) => extractKeyValuePairs(block).filter(([name, value]) => {
+      if (name === SPREAD) warnings.push(`Skipped dynamic value: ${key} = ${oneLine(value)}`);
+      return name !== SPREAD;
+    })), ([by], [name]) => by === name);
+  const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${oneLine(value)}`);
+  const families: ReadToken[] = [];
   for (const [name, value] of pairsOf("fontFamily")) {
-    const stack = fontStack(value);
-    if (stack) families.push({ name: `font/${name}`, value: stack });
-    else skipped("fontFamily", name, value);
+    const stack = fontStack(value) || null;
+    families.push({ name: `font/${name}`, value: stack });
+    if (!stack) skipped("fontFamily", name, value);
   }
-  const sizes: TokenValue[] = [];
-  const paired: Record<string, TokenValue[]> = { fontWeight: [], lineHeight: [], letterSpacing: [] };
+  const sizes: ReadToken[] = [];
+  const paired: Record<string, ReadToken[]> = { fontWeight: [], lineHeight: [], letterSpacing: [] };
   for (const [name, value] of pairsOf("fontSize")) {
     const v = value.trim();
     const items = v.startsWith("[") ? splitTopLevel(v.slice(1, -1), ",").map((item) => item.trim()).filter(Boolean) : [v];
     const size = items[0] === undefined ? null : literalValue(items[0]);
+    sizes.push({ name, value: size });
     if (size === null) {
       skipped("fontSize", name, value);
+      // What it names may be a tuple.
+      for (const tokens of Object.values(paired)) tokens.push({ name, value: null });
       continue;
     }
-    sizes.push({ name, value: size });
     const second = items[1];
     if (!second) continue;
     // Its line height alone, or an object of line height, weight and letter spacing.
@@ -1624,30 +1826,32 @@ function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): Tok
     for (const [key, option] of options) {
       if (!paired[key]) continue;
       const read = literalValue(option);
+      paired[key].push({ name, value: read });
       if (read === null) skipped(`fontSize ${name}`, key, option);
-      else paired[key].push({ name, value: read });
     }
   }
-  const named = (key: string, prefix: string): TokenValue[] => {
-    const own: TokenValue[] = [];
+  const named = (key: string, prefix: string): ReadToken[] => {
+    const own: ReadToken[] = [];
     for (const [name, value] of pairsOf(key)) {
       const read = literalValue(value);
+      own.push({ name: `${prefix}/${name}`, value: read });
       if (read === null) skipped(key, name, value);
-      else own.push({ name: `${prefix}/${name}`, value: read });
     }
     const names = new Set(own.map((t) => t.name));
-    return [...own, ...paired[key].map((t) => ({ name: `${prefix}/${t.name}`, value: t.value })).filter((t) => !names.has(t.name))];
+    return [...own, ...paired[key].map((t) => ({ name: `${prefix}/${t.name}`, value: t.value, size: t.name })).filter((t) => !names.has(t.name))];
   };
   return [...sizes, ...families, ...named("fontWeight", "font/weight"), ...named("lineHeight", "leading"), ...named("letterSpacing", "tracking")];
 }
 
-function findPropertyBlock(block: string, key: string): string | null {
-  const pattern = new RegExp(`(?:^|[\\s,])${key}\\s*:\\s*\\{`);
-  const match = pattern.exec(block);
-  if (!match) return null;
-
-  const open = match.index + match[0].length - 1;
-  return block.slice(open + 1, closingIndex(block, open) - 1);
+/**
+ * What the object at `key` in `object`, an object literal's text, holds:
+ * the one at its top, or else the first at any depth, as a theme file's
+ * `light: { colors: { ... } }` holds it. A plugin's nested `colors` above
+ * the theme's own was read in its place.
+ */
+function findPropertyBlock(object: string, key: string): string | null {
+  const found = ownObject(object, key) ?? findBalancedBlock(object, new RegExp(`(?:^|[\\s,])${key}\\s*:\\s*\\{`));
+  return found && found.slice(1, -1);
 }
 
 /**
@@ -1661,81 +1865,68 @@ function templateString(literal: string): string | null {
   return text.includes("${") ? null : text.trim();
 }
 
-function flattenObject(block: string, prefix: string, tokens: TokenValue[], context: string, warnings: string[]): void {
-  const pairs = extractKeyValuePairs(block);
-
-  for (const [key, value] of pairs) {
+/**
+ * An object's tokens, a nested one's named `brand/500`. A value that is no
+ * literal, as `colors.indigo` or `brand`, is known only when the file runs:
+ * its text was taken as the token's value, with no warning to say so.
+ */
+function flattenObject(block: string, prefix: string, tokens: ReadToken[], context: string, warnings: string[]): void {
+  for (const [key, value] of extractKeyValuePairs(block)) {
     const name = prefix ? `${prefix}/${key}` : key;
+    const skip = (text: string, at = name) => {
+      warnings.push(`Skipped dynamic value: ${at ? `${context} ${at}` : context} = ${oneLine(text)}`);
+      tokens.push({ name, value: null });
+    };
 
-    if (value.trim().startsWith("{")) {
+    if (key === SPREAD) {
+      skip(value, prefix);
+    } else if (value.trim().startsWith("{")) {
       // Nested object - recurse
       flattenObject(value.slice(1, -1), name, tokens, context, warnings);
     } else {
       const literal = /^`[^`]*`$/.test(value.trim()) ? templateString(value.trim()) : undefined;
       if (literal === null) {
-        warnings.push(`Skipped dynamic value: ${context} ${name} = ${value.trim()}`);
+        skip(value);
         continue;
       }
       const cleaned = literal ?? value.replace(/^['"]|['"]$/g, "").trim();
       if (cleaned && cleaned !== "...") {
         // Skip dynamic calls like theme() or require(), but allow CSS values that contain parentheses like rgb()
         const isDynamicCall = /(?:theme|require|resolve|fn)\s*\(/.test(cleaned);
-        if (isDynamicCall) {
-          warnings.push(`Skipped dynamic value: ${context} ${name} = ${cleaned}`);
-        } else {
-          tokens.push({ name, value: cleaned, group: prefix || undefined });
-        }
+        if (isDynamicCall) skip(cleaned);
+        else if (!isWrittenOut(value)) skip(value);
+        else tokens.push({ name, value: cleaned, group: prefix || undefined });
       }
     }
   }
 }
 
+/** The key extractKeyValuePairs lists a spread under. */
+const SPREAD = "...";
+
+/**
+ * An object's keys and their values, as written, in order. A shorthand key,
+ * as the `brand` in `{ brand, ink: "#111" }`, is its own value, and a
+ * spread is one under SPREAD. An object or a list is without what may
+ * follow it, an `as const` or a `.join(", ")`, unless that changes it.
+ */
 function extractKeyValuePairs(block: string): [string, string][] {
-  const pairs: [string, string][] = [];
-  // Match key: value or 'key': value or "key": value (keys can contain dots like '0.5')
-  const regex = /(?:^|[\s,])['"]?([\w.-]+)['"]?\s*:\s*/g;
-  let m: RegExpExecArray | null;
+  return splitTopLevel(block, ",").flatMap((entry): [string, string][] => {
+    const text = entry.trim();
+    if (text.startsWith(SPREAD)) return [[SPREAD, text]];
+    if (/^[A-Za-z_$][\w$]*$/.test(text)) return [[text, text]];
+    const m = /^(['"]?)([\w.-]+)\1\s*:\s*(?=\S)/.exec(text);
+    if (!m) return [];
+    const value = text.slice(m[0].length);
+    const end = /^[[{]/.test(value) ? closingIndex(value, 0) : value.length;
+    return [[m[2], /^\s*(?:$|(?:as|satisfies)\s|\.join\(\s*(['"`]),\s*\1\s*\)\s*$)/.test(value.slice(end)) ? value.slice(0, end) : value]];
+  });
+}
 
-  while ((m = regex.exec(block)) !== null) {
-    const key = m[1];
-    const valueStart = m.index + m[0].length;
-
-    if (block[valueStart] === "{" || block[valueStart] === "[") {
-      // Nested object, or array value
-      const end = closingIndex(block, valueStart);
-      pairs.push([key, block.slice(valueStart, end)]);
-      regex.lastIndex = end;
-    } else {
-      // Simple value - read until unbalanced comma, newline, or closing brace
-      // Track paren depth so commas inside rgb(), rgba(), etc. are not treated as separators
-      let i = valueStart;
-      let parenDepth = 0;
-      let inQuote: string | null = null;
-      while (i < block.length) {
-        const ch = block[i];
-        if (inQuote) {
-          // An escaped quote, as `"\"Geist Variable\", system-ui"` from a resolved theme, closes nothing.
-          if (ch === "\\") i++;
-          else if (ch === inQuote) inQuote = null;
-        } else if (ch === "'" || ch === '"' || ch === "`") {
-          inQuote = ch;
-        } else if (ch === "(") {
-          parenDepth++;
-        } else if (ch === ")") {
-          parenDepth--;
-        } else if (parenDepth === 0 && (ch === "," || ch === "}" || ch === "\n")) {
-          break;
-        }
-        i++;
-      }
-      const raw = block.slice(valueStart, i).trim();
-      if (raw) {
-        pairs.push([key, raw]);
-        regex.lastIndex = i;
-      }
-    }
-  }
-  return pairs;
+/** `text` on one line, and no longer than a warning can hold. */
+function oneLine(text: string): string {
+  const line = text.trim().replace(/\s+/g, " ");
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
 }
 
 // --- Tailwind v4 @theme extraction ---
@@ -1774,14 +1965,14 @@ function themeToken(varName: string): { category: TokenCategory; name: string } 
   return null;
 }
 
-/** The bodies of a stylesheet's `@theme` blocks, `@theme inline` and the like included. */
-function readThemeBlocks(css: string): string[] {
-  const blocks: string[] = [];
-  const start = /@theme\b[^{;]*\{/g;
+/** The bodies of a stylesheet's `@theme` blocks, `@theme inline` and the like included, and which are `inline`. */
+function readThemeBlocks(css: string): { body: string; inline: boolean }[] {
+  const blocks: { body: string; inline: boolean }[] = [];
+  const start = /@theme\b([^{;]*)\{/g;
   let m: RegExpExecArray | null;
   while ((m = start.exec(css)) !== null) {
     const end = closingIndex(css, start.lastIndex - 1, true);
-    blocks.push(css.slice(start.lastIndex, end - 1));
+    blocks.push({ body: css.slice(start.lastIndex, end - 1), inline: /\binline\b/.test(m[1]) });
     start.lastIndex = end;
   }
   return blocks;
@@ -1819,21 +2010,35 @@ function findTailwindDefaultTheme(projectPath: string): string | null {
  * The variables of a project's `@theme` blocks, in the order they are
  * declared, which is the order their tokens are listed in. Later
  * declarations win, as they do in Tailwind, and `initial` removes one, or
- * with `*` a namespace.
+ * with `*` a namespace. With `darkFiles`, the dark theme's value for one
+ * takes its place, as `.dark { --color-bg: #000 }` overrides it in the
+ * browser; but not for one in `@theme inline`, whose value Tailwind writes
+ * into each utility, where no rule changes it.
  */
-function readThemeDeclarations(files: string[], warnings: string[]): Map<string, string> {
+function readThemeDeclarations(files: string[], warnings: string[], darkFiles?: string[]): Map<string, string> {
   const declared = new Map<string, string>();
+  const inlined = new Set<string>();
   for (const file of files) {
     let css: string;
     try { css = readCss(file); } catch { warnings.push(`Could not read ${file}`); continue; }
-    for (const block of readThemeBlocks(css)) {
-      for (const [name, value] of readDeclarations(block)) {
-        if (value !== "initial") declared.set(name, value);
-        else if (name.endsWith("*")) {
+    for (const { body, inline } of readThemeBlocks(css)) {
+      for (const [name, value] of readDeclarations(body)) {
+        if (value !== "initial") {
+          declared.set(name, value);
+          if (inline) inlined.add(name);
+          else inlined.delete(name);
+        } else if (name.endsWith("*")) {
           for (const key of declared.keys()) if (key.startsWith(name.slice(0, -1))) declared.delete(key);
         } else declared.delete(name);
       }
     }
+  }
+  for (const file of darkFiles ?? []) {
+    try {
+      for (const { name, value, conditional } of darkDeclarations(readCss(file))) {
+        if (declared.has(name) && !inlined.has(name) && !conditional) declared.set(name, value);
+      }
+    } catch { /* read as the light theme was */ }
   }
   return declared;
 }
@@ -1849,8 +2054,8 @@ function themeVars(projectPath: string, root: Map<string, string>, declared: Map
   const defaults = findTailwindDefaultTheme(projectPath);
   if (defaults) {
     try {
-      for (const block of readThemeBlocks(readCss(defaults))) {
-        for (const [name, value] of readDeclarations(block)) vars.set(name, value);
+      for (const { body } of readThemeBlocks(readCss(defaults))) {
+        for (const [name, value] of readDeclarations(body)) vars.set(name, value);
       }
     } catch { /* resolve without them */ }
   }
@@ -1876,7 +2081,7 @@ function isThemeTokenName(varName: string): boolean {
  */
 function extractFromTailwindTheme(files: string[], projectPath: string, darkFiles?: string[]): Extraction {
   const warnings: string[] = [];
-  const declared = readThemeDeclarations(files, warnings);
+  const declared = readThemeDeclarations(files, warnings, darkFiles);
   const root = readRootDeclarations(findCSSWithCustomProperties(projectPath), undefined, darkFiles);
   const vars = themeVars(projectPath, resolveRootVars(root), declared);
   // The same, with :root's as written, to say why a var() didn't resolve.
@@ -1932,17 +2137,22 @@ function refersToRoot(value: string, root: Map<string, string>, declared: Map<st
  * value, as it wins in the browser. The rest of `@theme`'s tokens are named
  * in a warning: those `--source tailwind` would read, and apart, those whose
  * var() it couldn't resolve either. `root` is `:root`'s variables as
- * written.
+ * written. With `darkFiles`, it holds the dark theme's too, and `lightRoot`
+ * is `:root`'s alone: the light theme says which variables are read, as
+ * `.dark` may set an `@theme` one, and the dark theme what they hold.
  */
 function addRootDerivedTheme(
   projectPath: string,
   root: Map<string, string>,
   categorized: Record<TokenCategory, TokenValue[]>,
   warnings: string[],
+  darkFiles?: string[],
+  lightRoot = root,
 ): void {
   const files = findTailwindThemeCSS(projectPath);
   if (!files.length) return;
-  const declared = readThemeDeclarations(files, warnings);
+  const declared = readThemeDeclarations(files, warnings, darkFiles);
+  const light = darkFiles ? readThemeDeclarations(files, []) : declared;
   // :root wins a variable both declare, for what a var() resolves to as for
   // which token is read: Tailwind puts @theme's variables in its theme
   // layer, which a :root unlayered or in the base layer overrides. With
@@ -1958,11 +2168,11 @@ function addRootDerivedTheme(
   const unresolved = new Map<TokenCategory, string[]>();
   const add = (to: Map<TokenCategory, string[]>, category: TokenCategory, entry: string) => to.set(category, [...(to.get(category) ?? []), entry]);
   for (const [varName, value] of declared) {
-    if (!isThemeTokenName(varName) || root.has(varName)) continue;
+    if (!isThemeTokenName(varName) || lightRoot.has(varName)) continue;
     const token = themeToken(varName);
     if (!token) continue;
     const resolved = resolveTailwindCssRefs(value, vars);
-    if (!refersToRoot(value, root, declared)) {
+    if (!refersToRoot(light.get(varName) ?? value, lightRoot, light)) {
       const why = unresolvedRefs(resolved, vars, ":root or @theme");
       if (why) add(unresolved, token.category, `${token.name} (${why})`);
       else add(left, token.category, token.name);
@@ -2010,6 +2220,9 @@ const BARE_SCALES = new Map<string, TokenCategory>([
 function extractFromCSS(files: string[], projectPath: string, darkFiles?: string[]): Extraction {
   const warnings: string[] = [];
   const declared = readRootDeclarations(files, warnings, darkFiles);
+  // Which variables are read is the light theme's to say. One only `.dark`
+  // sets is no token, and may be an `@theme inline` one's, which it can't change.
+  const light = darkFiles ? readRootDeclarations(files) : declared;
 
   if (!declared.size) {
     return { source: "css", sourcePath: files[0] ?? "", collections: [], warnings: [...warnings, "No custom properties found"] };
@@ -2048,6 +2261,7 @@ function extractFromCSS(files: string[], projectPath: string, darkFiles?: string
   ];
 
   for (const [varName, value] of allVars) {
+    if (!light.has(varName)) continue;
     const shortName = varName.replace(/^--/, "").replace(/-/g, "/");
 
     const isSemanticColor = semanticColorNames.has(varName) ||
@@ -2072,7 +2286,7 @@ function extractFromCSS(files: string[], projectPath: string, darkFiles?: string
     }
   }
 
-  addRootDerivedTheme(projectPath, declared, categorized, warnings);
+  addRootDerivedTheme(projectPath, declared, categorized, warnings, darkFiles, light);
 
   const collections: TokenCollection[] = [];
   for (const [category, tokens] of Object.entries(categorized) as [TokenCategory, TokenValue[]][]) {
@@ -2213,6 +2427,11 @@ function extractFromTheme(filePath: string): Extraction {
   const content = stripComments(readFileSync(filePath, "utf8"));
   const warnings: string[] = [];
   const collections: TokenCollection[] = [];
+  const add = (category: TokenCategory, block: string, name: string) => {
+    const tokens: ReadToken[] = [];
+    flattenObject(block, "", tokens, name, warnings);
+    collections.push(...readCollections([{ category, tokens }]));
+  };
 
   // Look for exported objects: export const colors = { ... }
   const exportPattern = /export\s+(?:const|let|var)\s+(\w+)\s*(?::\s*[^=]+)?\s*=\s*\{/g;
@@ -2224,25 +2443,18 @@ function extractFromTheme(filePath: string): Extraction {
     const block = content.slice(open + 1, closingIndex(content, open) - 1);
 
     const category = mapNameToCategory(name);
-    if (category) {
-      const tokens: TokenValue[] = [];
-      flattenObject(block, "", tokens, name, warnings);
-      if (tokens.length) collections.push({ category, tokens });
-    }
+    if (category) add(category, block, name);
   }
 
   // Also try: export default { colors: { ... }, spacing: { ... } }
   if (!collections.length) {
-    const outerBlock = findBalancedBlock(content, /export\s+default\s+\{/)?.slice(1, -1);
+    const outerBlock = findBalancedBlock(content, /export\s+default\s+\{/);
     if (outerBlock) {
       for (const key of ["colors", "colour", "spacing", "space", "borderRadius", "radii", "radius", "fontSize", "fontSizes", "typography", "shadows", "boxShadow"]) {
         const propBlock = findPropertyBlock(outerBlock, key);
         if (!propBlock) continue;
         const category = mapNameToCategory(key);
-        if (!category) continue;
-        const tokens: TokenValue[] = [];
-        flattenObject(propBlock, "", tokens, key, warnings);
-        if (tokens.length) collections.push({ category, tokens });
+        if (category) add(category, propBlock, key);
       }
     }
   }
