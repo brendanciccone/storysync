@@ -61,7 +61,6 @@ const FAKE_DEFAULTS: Record<string, string> = {
   contain: "none", "content-visibility": "visible", "transform-style": "flat",
 };
 
-const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 class FakeRect {

@@ -24,3 +24,25 @@ test("package.json's engines name only what installing the package needs", () =>
   assert.deepEqual(Object.keys(manifest.engines ?? {}), ["node"]);
   assert.match(manifest.packageManager ?? "", /^pnpm@\d+\.\d+\.\d+$/);
 });
+
+test("every runtime dependency runs on the oldest Node package.json's engines promise", () => {
+  // commander 15 asked for Node 22.12 while engines said 22, so npm would have
+  // warned, or failed under engine-strict, for a user on 22.0 to 22.11.
+  const root = new URL("../../../", import.meta.url);
+  const read = (path: string) =>
+    JSON.parse(readFileSync(fileURLToPath(new URL(path, root)), "utf8")) as { engines?: { node?: string }; dependencies?: Record<string, string> };
+  const parse = (version: string) => version.split(".").map(Number).concat(0, 0).slice(0, 3);
+  const minimum = (range: string): number[] => {
+    const m = /^>=\s*(\d+(?:\.\d+){0,2})$/.exec(range.trim());
+    assert.ok(m, `"${range}" isn't a plain ">=" range: teach this test to read it`);
+    return parse(m[1]);
+  };
+  const manifest = read("package.json");
+  const [major, minor, patch] = minimum(manifest.engines?.node ?? "");
+  for (const name of Object.keys(manifest.dependencies ?? {})) {
+    const range = read(`node_modules/${name}/package.json`).engines?.node;
+    if (!range) continue;
+    const [a, b, c] = minimum(range);
+    assert.ok(a < major || (a === major && (b < minor || (b === minor && c <= patch))), `${name} needs Node ${range}, but package.json promises ${manifest.engines?.node}`);
+  }
+});

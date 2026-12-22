@@ -19,6 +19,9 @@ updates:
         update-types: ["version-update:semver-major"]
       # Inter stays at 5.0.18 (Inter 3.19, the Inter Figma sets text in). See cli/fonts.ts.
       - dependency-name: "@fontsource-variable/inter"
+      # commander 15 needs Node 22.12, and package.json's engines promise 22.
+      - dependency-name: "commander"
+        versions: [">=15"]
     groups:
       # A dependency joins the first group it matches, so the toolchains are
       # listed first and never land in the auto-merged group.
