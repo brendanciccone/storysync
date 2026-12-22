@@ -1707,6 +1707,55 @@ test("Tailwind: a daisyUI theme named mytheme, or a plugin's own theme option, a
   }
 });
 
+test("Tailwind: a key set in both theme and theme.extend is read from both, extend winning a name, as Tailwind merges them", () => {
+  // Where extend had a key, theme's own was dropped, with no warning,
+  // though the same theme over a preset was read whole.
+  const dir = makeProject({
+    "tailwind.config.js": `module.exports = { theme: {
+  extend: {
+    colors: { mark: "#ffff00", line: "#222222" },
+    spacing: { gutter: "2rem" },
+    borderRadius: { pill: "999px" },
+    fontSize: { sm: "0.8rem", hero: ["4rem", { lineHeight: "1.1" }] },
+    fontWeight: { heavy: "850" },
+  },
+  colors: { ink: "#111111", line: "#000000" },
+  spacing: { a: "1px" },
+  fontSize: { sm: ["0.875rem", "1.25rem"], base: ["1rem", "1.5rem"] },
+  fontWeight: { base: "450" },
+  boxShadow: { card: "0 1px 2px #000000" },
+} };`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["ink", "#111111"], ["mark", "#ffff00"], ["line", "#222222"]]],
+    ["spacing", [["a", "1px"], ["gutter", "2rem"]]],
+    ["radius", [["pill", "999px"]]],
+    // extend's sm has no line height, and theme's isn't its.
+    ["typography", [
+      ["base", "1rem"], ["sm", "0.8rem"], ["hero", "4rem"],
+      ["font/weight/base", "450"], ["font/weight/heavy", "850"],
+      ["leading/base", "1.5rem"], ["leading/hero", "1.1"],
+    ]],
+    ["shadows", [["card", "0 1px 2px #000000"]]],
+  ]);
+  assert.deepEqual(result.warnings, []);
+
+  // A value of theme's own that the text can't read is named, once.
+  const dynamic = makeProject({
+    "tailwind.config.js": "module.exports = { theme: { extend: { colors: { mark: `${m}` } }, colors: { ink: `${i}`, paper: '#ffffff' } } };",
+  });
+  const read = extractTokens(dynamic);
+  assert.deepEqual(tokenTable(read), [["colors", [["paper", "#ffffff"]]]]);
+  assert.deepEqual(read.warnings.filter((w) => w.startsWith("Skipped")).sort(), ["Skipped dynamic value: colors ink = `${i}`", "Skipped dynamic value: colors mark = `${m}`"]);
+
+  // Another key's nested one of the same name is no theme key.
+  const nested = makeProject({
+    "tailwind.config.js": `module.exports = { theme: { brand: { colors: { no: "#000000" } }, extend: { colors: { mark: "#ffff00" } } } };`,
+  });
+  assert.deepEqual(tokenTable(extractTokens(nested)), [["colors", [["mark", "#ffff00"]]]]);
+});
+
 // --- Config warnings ---
 
 test("Tailwind: a plugin's require() doesn't warn that values may be missing, and one elsewhere does", () => {

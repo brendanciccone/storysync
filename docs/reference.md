@@ -864,6 +864,7 @@ A `var()` that doesn't resolve stays as written, with a warning starting `Unreso
 
 Storysync reads a Tailwind config as text first, which runs none of it:
 
+- A key set in both `theme` and `theme.extend` is read from both, and `extend` wins a name they share.
 - A preset in a relative file, as in `presets: [require("./tailwind.preset.js")]` or an imported `brandPreset` from `"./theme/preset"`, or in an object the config file declares, is read the same way, one level deep. They merge as in Tailwind: a key set in `theme` itself replaces a preset's, one in `theme.extend` adds to it, and the config's own tokens win over a preset's of the same name, as a later preset's do over an earlier one's.
 - A config that re-exports another relative file, or spreads one in at the top of the object it exports, as `{ ...require("./base"), content }` does, is read through it. A `theme` key after the spread replaces the spread's theme, as in JavaScript.
 - Values in template literals are read as strings, so `` `calc(var(--radius) - 2px)` `` works like the quoted form. One that interpolates, like `` `${base}px` ``, is known only when the config runs, so the config is loaded as below; where it can't be, the value is skipped with a warning starting `Skipped dynamic value:`.
@@ -1068,6 +1069,7 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 - an earlier version read `storybook-static`, `out` or `coverage`, which now aren't read, so a token found only there is listed as removed;
 - an earlier version didn't read presets, shadcn/ui's radius scale, or a bare `--radius`, `--spacing` or `--shadow`, which are listed as added;
 - an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version read a key set in both `theme` and `theme.extend` from `extend` alone, so `theme`'s own tokens are listed as added;
 - an earlier version kept a template literal's backticks, so a backticked token is listed as changed, and one that interpolates as removed;
 - a 0.3.0 component baseline listed values in declared order, where `map` now puts the default first. It has no IDs either, so the Action matches it by title, with a warning on every run, until you recreate it.
 

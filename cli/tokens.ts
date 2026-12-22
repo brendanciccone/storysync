@@ -853,12 +853,16 @@ interface ThemeLayer {
   sets: Set<TokenCategory>;
 }
 
+/** A `theme` object's text without its `extend`, and the keys it sets itself. */
+function withoutExtend(theme: string): { root: string; keys: Set<string | undefined> } {
+  const entries = theme ? splitTopLevel(theme.slice(1, -1), ",") : [];
+  const keyOf = (entry: string) => /^\s*(['"]?)([\w$]+)\1\s*(?::|$)/.exec(entry)?.[2];
+  return { root: `{ ${entries.filter((entry) => keyOf(entry) !== "extend").join(",")} }`, keys: new Set(entries.map(keyOf)) };
+}
+
 /** A theme's ThemeLayer, its dynamic values named in `warnings`. */
 function themeLayer(blocks: ThemeBlocks, warnings: string[]): ThemeLayer {
-  const entries = blocks.root ? splitTopLevel(blocks.root.slice(1, -1), ",") : [];
-  const keyOf = (entry: string) => /^\s*(['"]?)([\w$]+)\1\s*(?::|$)/.exec(entry)?.[2];
-  const root = `{ ${entries.filter((entry) => keyOf(entry) !== "extend").join(",")} }`;
-  const keys = new Set(entries.map(keyOf));
+  const { root, keys } = withoutExtend(blocks.root);
   return {
     root: themeCollections({ root, extend: "" }, warnings),
     extend: themeCollections({ root: "", extend: blocks.extend }, warnings),
@@ -917,8 +921,7 @@ function findDarkCSS(projectPath: string): string[] {
  * then each layer's `theme.extend` on top in turn, a later one winning a
  * name: Tailwind applies every extend over the theme. So a config's
  * `theme.colors` replaces a preset's, and its `theme.extend.colors` adds to
- * them. With no layers, `own`, the config's tokens as storysync has always
- * read them, as they are.
+ * them. With no layers, `own`, whose keys are merged as they are read.
  */
 function withLayers(layers: ThemeLayer[], own: TokenCollection[], ownLayer: ThemeLayer): TokenCollection[] {
   if (!layers.length) return own;
@@ -928,11 +931,7 @@ function withLayers(layers: ThemeLayer[], own: TokenCollection[], ownLayer: Them
   return CATEGORY_ORDER.map((category) => {
     const top = [...all].reverse().find((layer) => layer.sets.has(category));
     let tokens = top ? tokensIn(top.root, category) : [];
-    for (const layer of all) {
-      const over = tokensIn(layer.extend, category);
-      const names = new Set(over.map((t) => t.name));
-      tokens = [...tokens.filter((t) => !names.has(t.name)), ...over];
-    }
+    for (const layer of all) tokens = extendOver([tokens, tokensIn(layer.extend, category)], (token) => token.name);
     return { category, tokens };
   }).filter((c) => c.tokens.length);
 }
@@ -1549,16 +1548,34 @@ function findBalancedBlock(content: string, startPattern: RegExp): string | null
 }
 
 function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): TokenValue[] {
-  const tokens: TokenValue[] = [];
-  // Try extend first, then root
-  for (const block of [blocks.extend, blocks.root]) {
-    if (!block) continue;
-    const propBlock = findPropertyBlock(block, key);
-    if (!propBlock) continue;
-    flattenObject(propBlock, "", tokens, key, warnings);
-    if (tokens.length) break;
-  }
-  return tokens;
+  const read = (block: string): TokenValue[] => {
+    const tokens: TokenValue[] = [];
+    flattenObject(block, "", tokens, key, warnings);
+    return tokens;
+  };
+  return extendOver(themeKeyBlocks(blocks, key).map(read), (token) => token.name);
+}
+
+/**
+ * The objects a theme sets `key` to, in the order Tailwind merges them:
+ * `theme`'s own, then `theme.extend`'s. Only extend's was read where both
+ * set one, so `colors: { ink }, extend: { colors: { mark } }` gave no ink,
+ * and no warning. Beside extend's, `theme`'s own is only a key at its top,
+ * not another key's nested one that shares the name.
+ */
+function themeKeyBlocks(blocks: ThemeBlocks, key: string): string[] {
+  const extend = blocks.extend ? findPropertyBlock(blocks.extend, key) : null;
+  if (extend === null) return [blocks.root ? findPropertyBlock(blocks.root, key) : null].filter((block) => block !== null);
+  const { root, keys } = withoutExtend(blocks.root);
+  return [keys.has(key) ? findPropertyBlock(root, key) : null, extend].filter((block) => block !== null);
+}
+
+/** themeKeyBlocks' entries as one list, a later block's winning a name, as `theme.extend`'s does. */
+function extendOver<T>(lists: T[][], nameOf: (entry: T) => string): T[] {
+  return lists.reduce((base, over) => {
+    const names = new Set(over.map(nameOf));
+    return [...base.filter((entry) => !names.has(nameOf(entry))), ...over];
+  }, []);
 }
 
 /**
@@ -1607,17 +1624,12 @@ function fontStack(value: string): string | null {
  * tuple, `sm: ["0.875rem", { lineHeight: "1.25rem", fontWeight: "500" }]`
  * or `["0.625rem", "0.875rem"]`, gives `leading/sm`, `font/weight/sm` and
  * `tracking/sm`, unless the theme's own key names one so. Each key is
- * read from `theme.extend`, or from `theme` where extend has none.
+ * read from `theme` and `theme.extend`, extend winning a name, so a size
+ * extend sets anew keeps nothing of the tuple `theme` gave it.
  */
 function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): TokenValue[] {
-  const pairsOf = (key: string): [string, string][] => {
-    for (const block of [blocks.extend, blocks.root]) {
-      const prop = block ? findPropertyBlock(block, key) : null;
-      const pairs = prop ? extractKeyValuePairs(prop) : [];
-      if (pairs.length) return pairs;
-    }
-    return [];
-  };
+  const pairsOf = (key: string): [string, string][] =>
+    extendOver(themeKeyBlocks(blocks, key).map(extractKeyValuePairs), ([name]) => name);
   const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${value.trim()}`);
   const families: TokenValue[] = [];
   for (const [name, value] of pairsOf("fontFamily")) {
