@@ -755,6 +755,21 @@ test("StorybookClient: a bracket or quote that isn't code costs no other prop", 
   )), SIZE_AND_TONE, "a validator's < and another's >");
 });
 
+test("StorybookClient: a default whose tag goes on for more lines is its first line", async () => {
+  // react-docgen-typescript prints an `@default` tag as written, and one that
+  // two intersected types both have once for each, on lines of their own.
+  // Read as one, `"md" "md"` was no value of size's, so its default was guessed.
+  const size = '  size?: "sm" | "md" | "lg" = ';
+  for (const lines of [['"md"', '"md";'], ["md", "md;"], ["'md'", "Pick sm on phones; md elsewhere.;"], ["`md`", "`md`;"], ["`md`", "Pick sm on phones.;"], ['"md"', "(sm on phones);"], ['"md";', '"md";;'], ["md;;"]]) {
+    assert.deepEqual(await variantsOf(propsDoc(size + lines[0], ...lines.slice(1), TONE)), SIZE_AND_TONE, lines.join(" / "));
+  }
+  assert.deepEqual(await variantsOf(propsDoc("  rounded?: boolean = true", "true;", "  dot?: boolean = false", "Set it on lists.;")), ["rounded: true false = true", "dot: true false = false"]);
+  assert.deepEqual(await variantsOf(propsDoc('  size?: "small" | "extra large" = extra large', "extra large;", TONE)), ["size: extra large small = extra large", SIZE_AND_TONE[1]]);
+  for (const value of ["2/3", "16:9", "50%"]) {
+    assert.deepEqual(await variantsOf(propsDoc(`  ratio?: "auto" | "${value}" = ${value}`, "As wide as the card is.;", TONE)), [`ratio: ${value} auto = ${value}`, SIZE_AND_TONE[1]]);
+  }
+});
+
 test("StorybookClient: a hand-written block is read to its end, past a helper type or a line that is no prop", async () => {
   const block = (...lines: string[]) => ["# Card", "", "ID: x-card", "", "```ts", ...lines, "```"].join("\n");
   assert.deepEqual(await variantsOf(block("interface IconProps {", "  name: string;", "}", "", "interface CardProps {", SIZE, TONE, "}")), SIZE_AND_TONE);

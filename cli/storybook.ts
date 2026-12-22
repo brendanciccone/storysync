@@ -942,8 +942,14 @@ function readDeclaration(text: string): PropDeclaration {
   }
   const oneLine = (part: string) => part.replace(/\n/g, " ").replace(/;+$/, "").trim();
   if (at === code.length) return { text: oneLine(text) };
-  return { text: oneLine(text.slice(0, at)), default: oneLine(text.slice(at + 3)) };
+  const value = text.slice(at + 3);
+  return { text: oneLine(text.slice(0, at)), default: FIRST_LINE_VALUE.exec(value)?.[0] ?? oneLine(value) };
 }
+
+// A default whose first line is a value by itself, quoted or not. Lines after
+// it say more about it: react-docgen-typescript prints an `@default` tag as
+// written, once for each of two intersected types that have it.
+const FIRST_LINE_VALUE = /^(?:`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|[\w ./:%#-]*)(?=;*(?:\n|$))/;
 
 /**
  * A markdown table row's cells, trimmed. Markdown writes a `|` inside a cell
