@@ -3011,6 +3011,64 @@ async function main() {
     return "the button inside both transparent wrappers, the gradient banner itself";
   });
 
+  await check("what is drawn in a restyled control is a picture of it alone, where it is drawn, and the page is left as it was", async () => {
+    const thumb = "::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid #111827; background: #fff }";
+    const mark = (css) => `[type=checkbox] { appearance: none; margin: 0 } [type=checkbox]::before { content: ""; display: block; ${css} }`;
+    const cases = [
+      // White on white, past its track, and under a canvas drawn again every frame.
+      { css: `[type=range] { appearance: none; display: block; margin: 0; width: 120px; height: 6px; background: #ddd } ${thumb}`,
+        html: `<canvas width="120" height="20" style="display: block"></canvas><input type="range"><script>(function draw(n) { const ctx = document.querySelector("canvas").getContext("2d"); ctx.fillStyle = "hsl(" + n + " 90% 50%)"; ctx.fillRect(0, 0, 120, 20); requestAnimationFrame(() => draw(n + 7)); })(0)</script>`,
+        box: [51, -6, 18, 18], middle: "255,255,255,255" },
+      // A switch lit by its own ring, which its knob's faint halo past it would cost it in Figma.
+      { css: `${mark("width: 20px; height: 20px; margin: 2px; border-radius: 50%; background: #111827; box-shadow: 0 0 0 8px rgb(0 0 0 / 0.15)")} [type=checkbox] { display: block; width: 44px; height: 24px; border-radius: 12px; box-shadow: inset 0 0 0 20px #34c759 }`,
+        html: `<input type="checkbox">`, box: [0, 0, 30, 24], middle: "17,24,39,255" },
+      // Its button in a color of its own, beside a field that has the focus.
+      { css: "[type=file] { display: block; width: 240px; font-size: 0; color: #111827 } ::file-selector-button { box-sizing: border-box; width: 100px; height: 20px; padding: 0; border: 0; border-left: 90px solid currentcolor; color: #dc2626 }",
+        html: `<input value="Name" autofocus><input type="file">`, box: [0, 0, 100, 20], middle: "220,38,38,255" },
+      { css: "progress { appearance: none; display: block; width: 100px; height: 8px } ::-webkit-progress-bar { background: #ddd } ::-webkit-progress-value { background: #2563eb; transition: all 1s }",
+        html: `<progress value="0.8"></progress>`, box: [0, 0, 100, 8], middle: "37,99,235,255" },
+      // On a page that takes no styles but its own, so its fades can't be stopped: hidden for the first one's picture, the second is back for its own.
+      { css: `</style><meta http-equiv="Content-Security-Policy" content="style-src 'nonce-own'"><style nonce="own">${mark("width: 20px; height: 20px; background: #2563eb")} [type=checkbox] { display: block; width: 40px; height: 20px; background: #ddd } *, ::before { transition: all 1s }`,
+        html: `<input type="checkbox"><input type="checkbox">`, count: 2, box: [0, 0, 20, 20], middle: "37,99,235,255" },
+      // Kept out of sight for its label to open.
+      { css: "[type=file] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }", html: `<label>Upload<input type="file"></label>` },
+    ];
+    const { resolveAndLaunch, createContext, captureStory } = await import(pathToFileURL(join(ROOT, "dist", "cli", "snap-browser.js")).href);
+    const { browser } = await resolveAndLaunch();
+    try {
+      const tab = await (await createContext(browser)).newPage();
+      // Nothing of its own left on the page, and the focus where it was.
+      const look = () => tab.evaluate(() => `${document.querySelectorAll("[data-storysync-alone]").length} marked, ${document.adoptedStyleSheets.length} styles, focus on ${document.activeElement?.tagName}`);
+      for (const [i, { css, html, box, middle, count = box ? 1 : 0 }] of cases.entries()) {
+        const page = join(WORK, `control-${i}.html`);
+        writeFileSync(page, `<!doctype html><style>body { background: #fff } ${css}</style><div id="root">${html}</div>`);
+        await tab.goto(pathToFileURL(page).href);
+        const before = await look();
+        const { status, error, tree } = await captureStory(tab, pathToFileURL(page).href, { timeoutMs: 10000, selector: "#root", screenshot: false, tree: "tree" });
+        assert(status === "ok", `${html}: capture ${status} ${error ?? ""}`);
+        const after = await look();
+        assert(after === before, `${html}: the page was left with ${after}, not ${before}`);
+        const pictures = tree.nodes.filter((n) => n.el === "#value" && n.raster);
+        assert(pictures.length === count, `${html}: ${pictures.length} pictures, not ${count}: ${JSON.stringify(tree.nodes)}`);
+        const node = pictures.at(-1);
+        if (!node) continue;
+        assert(String(node.box) === String(box), `${html}: pictured at ${node.box}, not ${box}`);
+        const drawn = await tab.evaluate(async (url) => {
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+          const ctx = document.createElement("canvas").getContext("2d");
+          ctx.drawImage(image, -Math.floor(image.naturalWidth / 2), -Math.floor(image.naturalHeight / 2));
+          return String(ctx.getImageData(0, 0, 1, 1).data);
+        }, `data:image/png;base64,${tree.images[node.img].bytes.toString("base64")}`);
+        assert(drawn === middle, `${html}: ${drawn} in the middle of its picture, not ${middle}`);
+      }
+    } finally {
+      await browser.close();
+    }
+    return `${cases.length} controls`;
+  });
+
   /**
    * Serves each page by name, as Storybook's iframe would serve a story,
    * and measures it through snap's capture as the component named, in the

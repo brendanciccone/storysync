@@ -28,6 +28,8 @@ export interface FakeElementSpec {
   natural?: [number, number];
   /** Whether a script animates it. */
   animated?: boolean;
+  /** For a progress bar: how far it is, or -1 where it doesn't say. */
+  position?: number;
   /** A dialog open by showModal(). */
   modal?: boolean;
   /** Kept case, as an SVG element's tagName is: `clipPath`. */
@@ -131,6 +133,7 @@ class FakeElement extends FakeNode {
   get naturalWidth(): number { return this.spec.natural?.[0] ?? 0; }
   get naturalHeight(): number { return this.spec.natural?.[1] ?? 0; }
   get type(): string { return this.attrs.type ?? "text"; }
+  get position(): number | undefined { return this.spec.position; }
   /** A select's chosen option: the one marked `selected`, else the first. */
   get selectedOptions(): { label: string }[] {
     const options = this.children.filter((c) => c.tagName === "OPTION");

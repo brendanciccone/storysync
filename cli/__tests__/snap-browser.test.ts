@@ -12,7 +12,7 @@ import type { FakeArgType } from "./preview-standin.js";
 import {
   captureStory, browserInstallCommand, storybookErrorInPage, storyReadySelector, storyArgsInPage, applyStoryArgsInPage,
   captureTree, captureTreeInPage, drawingElementInPage, readStoryTreeInPage, thumbnailInPage, textFontStacksInPage, standInFontsInPage, standInsLoadedInPage, standInsMeasured,
-  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, uncoverInPage, unfadeInPage, RENDERED_GRACE_MS,
+  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, uncoverInPage, unfadeInPage, aloneInPage, inkInPage, RENDERED_GRACE_MS,
 } from "../snap-browser.js";
 import type { OpenMemory } from "../snap-browser.js";
 import { SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING, imageAssetId, rawPaint, serializeSvg } from "../snap-assets.js";
@@ -854,6 +854,192 @@ test("captureTree: what lies over an element is not in a picture of it, what is 
   }
 });
 
+test("captureTree: what is drawn in a control is a picture of it alone, and all is put back, even where the picture fails", async () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d494844520000001c0000001c0806000000", "hex");
+  const input = (path: number[], cs: Record<string, string> = {}, size?: [number, number]) => ({
+    k: "e", tag: "input", box: [20, 30, 120, 6], cs: { appearance: "none", "background-color": "rgb(221, 221, 221)", ...cs }, path, kids: [], text: {}, parts: true,
+    input: { type: "range", value: "50", placeholder: "", advance: 14 }, ...(size ? { size } : {}),
+  });
+  const capture = async (kids: object[], found: object | null, { fails = false, box = { x: 20.5, y: 30, width: 120, height: 6 } as object | null } = {}) => {
+    const did: string[] = [];
+    const [clips, frames]: object[][] = [[], []];
+    const elementAt = (path: number[]) => ({
+      boundingBox: async () => box,
+      evaluate: async (fn: unknown) => {
+        did.push(String(fn).includes("scrollIntoViewIfNeeded") ? "scroll" : "inside");
+        return [1, 1, 118, 4];
+      },
+      evaluateHandle: async (fn: unknown, { unscaled, still = "" }: { unscaled?: boolean; still?: string } = {}) => {
+        const what = fn === unfadeInPage ? "unfade" : fn === aloneInPage && (unscaled ? "alone, unscaled" : "alone");
+        assert.ok(what);
+        for (const part of ["", "::before", "::-webkit-slider-thumb"]) assert.equal(still.includes(`*${part} { transition: none !important; }`), fn === aloneInPage, part);
+        did.push(what);
+        return { evaluate: async () => { did.push(`undo ${what}`); }, dispose: async () => {} };
+      },
+      dispose: async () => { did.push(`done ${path}`); },
+    });
+    const page = {
+      evaluate: async (fn: unknown, { url, width, frame }: { url?: string; width?: number; frame?: object } = {}) => {
+        if (fn !== inkInPage) return [150, 800];
+        assert.deepEqual([url, width], ["data:image/png;base64,c2hvdA==", 150]);
+        frames.push(frame!);
+        return found;
+      },
+      screenshot: async ({ clip, omitBackground, caret }: { clip: object; omitBackground: boolean; caret: string }) => {
+        assert.deepEqual([omitBackground, caret], [true, "initial"]);
+        did.push("picture");
+        clips.push(clip);
+        if (fails) throw new TimeoutError("page.screenshot: Timeout 1000ms exceeded.");
+        return Buffer.from("shot");
+      },
+    };
+    const target = {
+      evaluate: async () => ({ root: { k: "e", tag: "div", box: [0, 0, 300, 100], cs: {}, path: [], kids }, fonts: {} }),
+      evaluateHandle: async (_: unknown, path: number[]) => { did.push(`find ${path}`); return { asElement: () => elementAt(path), dispose: async () => {} }; },
+    };
+    const { nodes, images } = await captureTree(page as unknown as Page, target as never, null, 1000);
+    return { did: did.join(", "), clips, frames, nodes: nodes.slice(1), images: Object.values(images).map((image) => image.bytes) };
+  };
+  // Cut off by the window's right edge: a 14px thumb, 10px above it and 49px across, as at 20.5 it is drawn at 21.
+  const found = { box: [70, 20, 14, 14], base64: png.toString("base64") };
+  const looked = "alone, unfade, scroll, picture, undo unfade, undo alone";
+  const slider = await capture([input([0])], found);
+  assert.equal(slider.did, `find 0, ${looked}, done 0`);
+  assert.deepEqual([slider.clips, slider.frames], [[{ x: 0, y: 0, width: 150, height: 68 }], [null]]);
+  assert.deepEqual(slider.nodes[1], { k: "input/#value", t: "I", el: "#value", box: [49, -10, 14, 14], abs: 1, raster: 1, img: imageAssetId(png, "raster:0,0,28,28") });
+  assert.deepEqual(slider.images, [png]);
+  // With a ring of its own, which a thumb's soft shadow past it would cost it, as Figma draws one only on a frame that clips.
+  const ringed = await capture([input([0], { "box-shadow": "rgb(0, 0, 0) 0px 0px 0px 2px" })], found);
+  assert.deepEqual([ringed.did, ringed.frames], [slider.did.replace("picture", "inside, picture"), [[22, 31, 118, 4]]]);
+  assert.deepEqual((await capture([input([0], { "box-shadow": "rgb(0, 0, 0) 0px 1px 2px 0px" })], found)).frames, [null]);
+  // Scaled by itself, it is looked at without that. By what is around it too, as here by a half more, the picture is as large as its own size makes it.
+  const scaled = await capture([input([0], { scale: "0.5" }, [80, 4])], found);
+  assert.equal(scaled.did, `find 0, ${looked.replaceAll("alone", "alone, unscaled")}, done 0`);
+  assert.deepEqual(scaled.nodes[1].box, [32.67, -6.67, 9.33, 9.33]);
+  // All are found before the first is looked at, which can scroll a list to other rows.
+  const wrapped = { k: "e", tag: "span", box: [0, 0, 300, 50], cs: { "background-color": "rgb(0, 0, 0)" }, path: [1], kids: [input([1, 0])] };
+  assert.equal((await capture([input([0]), wrapped], found)).did, `find 0, find 1,0, ${looked}, done 0, ${looked}, done 1,0`);
+  // Nothing is drawn in it, or it is off the page.
+  for (const box of [{ x: 20.5, y: 30, width: 120, height: 6 }, { x: -9999, y: 0, width: 120, height: 20 }]) {
+    const { nodes } = await capture([input([0])], null, { box });
+    assert.deepEqual(nodes.map((node) => [node.k, node.approx]), [["input", undefined]]);
+  }
+  // Its frame says where no picture could be had.
+  for (const how of [{ fails: true }, { box: null }]) {
+    const { did, nodes } = await capture([input([0])], found, how);
+    assert.equal(did, `find 0, ${how.fails ? looked : looked.replace("picture, ", "")}, done 0`);
+    assert.deepEqual(nodes.map((node) => [node.k, node.approx]), [["input", "raster-unavailable"]]);
+  }
+  // Turned, it holds none, and isn't looked at.
+  assert.deepEqual((await capture([input([0], { rotate: "90deg" }, [120, 6])], found)).did, "");
+});
+
+test("aloneInPage: draws a control's parts alone, in a shadow root too, and puts back what it changed", () => {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = { CSSStyleSheet: scope.CSSStyleSheet, getComputedStyle: scope.getComputedStyle, document: scope.document };
+  const theirs = { css: "a {}" };
+  const still = "* { transition: none; }";
+  const alone = (tagName: string, style: Record<string, string>, unscaled = false) => {
+    scope.CSSStyleSheet = class { css = ""; replaceSync(css: string) { this.css = css; } };
+    scope.getComputedStyle = () => ({
+      color: "rgb(1, 2, 3)", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", ...style,
+      getPropertyValue: (name: string) => style[name] ?? (name === "-webkit-text-fill-color" ? "rgb(1, 2, 3)" : "0px"),
+    });
+    const [page, shadow] = [{ adoptedStyleSheets: [theirs] }, { adoptedStyleSheets: [] as { css: string }[] }];
+    const node = (root: object, up: object) => {
+      const at = { attributes: {} as Record<string, string>, scrollLeft: 0, scrollTop: 40, getRootNode: () => root, ...up };
+      return Object.assign(at, {
+        setAttribute: (name: string, value: string) => { at.attributes[name] = value; }, removeAttribute: (name: string) => { delete at.attributes[name]; },
+        scrollTo: ({ left, top }: { left: number; top: number }) => { [at.scrollLeft, at.scrollTop] = [left, top]; },
+      });
+    };
+    const list = node(page, { parentElement: null, parentNode: null });
+    const host = node(page, { parentElement: list });
+    const el = node(shadow, { tagName, parentElement: null, parentNode: { host } });
+    const put = aloneInPage(el as unknown as Element, { unscaled, still });
+    const name = "data-storysync-alone";
+    assert.deepEqual([list, host, el].map((at) => at.attributes[name]), ["around", "around", "own"]);
+    const [, sheet] = page.adoptedStyleSheets;
+    assert.deepEqual(shadow.adoptedStyleSheets, [sheet]);
+    const [first, ...rules] = sheet.css.split("\n");
+    assert.equal(first, still);
+    // All it hid is back, with nothing fading, before its styles go.
+    const drawn: object[] = [];
+    scope.document = { documentElement: { getBoundingClientRect: () => { drawn.push([sheet.css, page.adoptedStyleSheets.includes(sheet), shadow.adoptedStyleSheets.includes(sheet)]); } } };
+    // Scrolled to it, and a style of the page's own put after.
+    list.scrollTop = 90;
+    page.adoptedStyleSheets.push(theirs);
+    put();
+    assert.deepEqual([[list, host, el].map((at) => at.attributes), list.scrollTop, page.adoptedStyleSheets, shadow.adoptedStyleSheets], [[{}, {}, {}], 40, [theirs, theirs], []]);
+    assert.deepEqual(drawn, [[still, true, true]]);
+    return rules.map((rule) => rule.replaceAll(" !important", "").replaceAll(`[${name}="own"]`, "OWN").replaceAll(`[${name}="around"]`, "AROUND").replaceAll(`[${name}]`, "EITHER"));
+  };
+  try {
+    const bare = "background: none; border-color: transparent; border-image: none; box-shadow: none; outline: none;";
+    const others = [
+      ":not(EITHER), AROUND::before, AROUND::after, OWN:not(input)::before, OWN:not(input)::after, ::backdrop { opacity: 0; }",
+      ":not(OWN, :focus-within) { visibility: hidden; }",
+      `AROUND:focus-within { -webkit-text-fill-color: transparent; ${bare} }`,
+      "AROUND { scroll-behavior: auto; }",
+      ":root, body { background: none; }",
+    ];
+    for (const [name, value] of [["backgroundColor", "rgb(0, 0, 0)"], ["backgroundImage", "linear-gradient(red, red)"], ["border-left-width", "1px"]]) {
+      assert.deepEqual(alone("INPUT", { [name]: value }), [...others, `OWN { visibility: visible; -webkit-text-fill-color: currentcolor; ${bare} }`], name);
+    }
+    // The browser's own bar, which it wouldn't draw were its background set.
+    assert.equal(alone("PROGRESS", {}).at(-1), "OWN { visibility: visible; -webkit-text-fill-color: currentcolor; box-shadow: none; outline: none; }");
+    assert.equal(alone("INPUT", { "-webkit-text-fill-color": "rgb(9, 9, 9)" }, true).at(-1), "OWN { visibility: visible; -webkit-text-fill-color: rgb(9, 9, 9); box-shadow: none; outline: none; transform: none; rotate: none; scale: none; }");
+  } finally {
+    Object.assign(scope, saved);
+  }
+});
+
+/** What inkInPage finds in a picture, drawn as rows of letters, "." where it is see-through and "s" where a shadow is faint: the picture it cuts. */
+async function ink(picture: string[], width: number, frame: [number, number, number, number] | null = null) {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = { Image: scope.Image, document: scope.document };
+  scope.Image = class {
+    src = "";
+    async decode() { assert.equal(this.src, "a picture"); }
+    naturalWidth = picture[0].length;
+    naturalHeight = picture.length;
+  };
+  scope.document = {
+    createElement: () => {
+      const canvas = { width: 0, height: 0, getContext: () => ctx, toDataURL: () => `data:image/png;base64,${rows.join("/")}` };
+      let rows: string[] = [];
+      const ctx = {
+        drawImage: (_: object, left: number, top: number) => { rows = picture.slice(-top, canvas.height - top).map((row) => row.slice(-left, canvas.width - left)); },
+        getImageData: () => ({ data: rows.join("").split("").flatMap((letter) => [0, 0, 0, letter === "." ? 0 : letter === "s" ? 63 : 64]) }),
+      };
+      return canvas;
+    },
+  };
+  try {
+    return await inkInPage({ url: "a picture", width, frame });
+  } finally {
+    Object.assign(scope, saved);
+  }
+}
+
+test("inkInPage: a picture cut to what isn't see-through in it, or none", async () => {
+  assert.deepEqual(await ink([".......", "...TT..", "..T.T..", "....T.."], 7), { box: [2, 1, 3, 3], base64: ".TT/T.T/..T" });
+  // Of a screen with two pixels a px.
+  assert.deepEqual(await ink(["..T.", "...."], 2), { box: [1, 0, 0.5, 0.5], base64: "T" });
+  assert.equal(await ink(["..", ".."], 2), null);
+});
+
+test("inkInPage: a soft shadow that passes the frame is cut to it, and not a thumb that does", async () => {
+  const shadow = [".....", ".sTs.", ".sss.", "..s.."];
+  assert.deepEqual(await ink(shadow, 5), { box: [1, 1, 3, 3], base64: "sTs/sss/.s." });
+  assert.deepEqual(await ink(shadow, 5, [1, 0, 2, 2]), { box: [1, 1, 2, 1], base64: "sT" });
+  // Only whole pixels are in it.
+  assert.deepEqual(await ink(shadow, 5, [0.5, 0, 3, 3.9]), { box: [1, 1, 2, 2], base64: "sT/ss" });
+  assert.deepEqual(await ink(shadow, 5, [3, 0, 2, 4]), { box: [1, 1, 3, 3], base64: "sTs/sss/.s." });
+  // All that is drawn is a shadow outside it.
+  assert.equal(await ink(["s..", "..."], 3, [1, 0, 2, 2]), null);
+});
+
 test("captureTree: an image whose bytes throw as they are read is a screenshot of it, not a variant that failed", async () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000400000002080600000000", "hex");
   const capture = {
@@ -1352,6 +1538,20 @@ test("captureTreeInPage: says what a script still animates, as it may only be on
   assert.deepEqual(read.map((el) => el.cs["animation-fill-mode"]), ["both", undefined, "both", undefined]);
 });
 
+test("captureTreeInPage: says which controls may draw something in them a page can't read: a restyled one's parts, its mark, and a progress bar", () => {
+  const input = (type: string, more: Partial<FakeElementSpec> = {}): FakeElementSpec => ({ tag: "input", attrs: { type }, rect: [0, 0, 100, 20], style: { appearance: "none" }, ...more });
+  const bar = (tag: string, position?: number, appearance = "auto"): FakeElementSpec => ({ tag, rect: [0, 0, 100, 8], position, style: { appearance } });
+  const read = (kids: FakeElementSpec[]) => (readTree({ tag: "div", rect: [0, 0, 300, 40], kids }).root.kids as RawTreeElement[]).map((k) => k.parts ?? false);
+  const mark = { content: '""' };
+  assert.deepEqual(read([input("file"), input("range"), input("color"), input("checkbox", { before: mark }), input("radio", { after: mark })]), [true, true, true, true, true]);
+  // As the browser draws it, it is a picture of all of it; with no mark, or as a text field, all of it is read.
+  assert.deepEqual(read([input("range", { style: {} }), input("checkbox", { before: mark, style: {} }), input("checkbox"), input("text", { before: mark })]), [false, false, false, false]);
+  // The browser's own bar for one that doesn't say how far it is moves.
+  assert.deepEqual(read([bar("progress", 0.5), bar("progress", -1), bar("progress", -1, "none"), bar("meter")]), [true, false, true, true]);
+  // Behind what holds it, as a label's background is over the input it opens.
+  assert.deepEqual(read(["-1", "1"].map((z) => input("file", { style: { appearance: "none", "z-index": z } }))), [false, true]);
+});
+
 test("captureTreeInPage: an input in an inert form, or behind an open modal dialog, is no picture of the browser's own text, as what lies over it couldn't be left out of one: a date input keeps its value", () => {
   const kids = ["date", "submit"].map((type): FakeElementSpec => ({ tag: "input", attrs: { type }, value: type === "date" ? "2026-01-15" : "", rect: [0, 0, 100, 20] }));
   const read = (...parts: FakeElementSpec[]) => readTree({ tag: "div", rect: [0, 0, 300, 40], kids: parts }).root.kids
@@ -1380,6 +1580,17 @@ test("drawingElementInPage: an input whose text is the browser's own draws, thou
   const story = (attrs: Record<string, string>): FakeElementSpec => ({ tag: "div", rect: [0, 0, 100, 20], attrs: { id: "storybook-root" }, kids: [{ tag: "div", rect: [0, 0, 100, 20], style: { "background-color": "rgb(255, 0, 0)" }, kids: [{ tag: "input", attrs, rect: [0, 0, 100, 20] }] }] });
   const found = (attrs: Record<string, string>) => inFakePage(story(attrs), (root) => drawingElementInPage(root.children[0].children[0], ["#storybook-root"]).tagName);
   assert.deepEqual([{ type: "date" }, { type: "reset" }, { type: "reset", value: "" }, { type: "text" }].map((a) => found(a as Record<string, string>)), ["INPUT", "INPUT", "DIV", "DIV"]);
+});
+
+test("drawingElementInPage: a progress bar and a meter draw, and a file input that isn't kept out of sight for its label to open", () => {
+  const drawn = (part: Partial<FakeElementSpec>) => {
+    const story: FakeElementSpec = { tag: "div", rect: [0, 0, 100, 20], attrs: { id: "storybook-root" }, kids: [{ tag: "div", rect: [0, 0, 100, 20], style: { "background-color": "rgb(255, 0, 0)" }, kids: [{ tag: "input", rect: [0, 0, 100, 20], ...part }] }] };
+    return inFakePage(story, (root) => drawingElementInPage(root.children[0].children[0], ["#storybook-root"]) === root.children[0].children[0]);
+  };
+  const file = { attrs: { type: "file" } };
+  assert.deepEqual([{ tag: "progress" }, { tag: "meter" }, file].map(drawn), [true, true, true]);
+  const unseen: Partial<FakeElementSpec>[] = [{ rect: [0, 0, 1, 1] }, { rect: [-9999, 0, 250, 20] }, { style: { visibility: "hidden" } }, { style: { "z-index": "-1" } }, { style: { opacity: "0" } }];
+  for (const how of unseen) assert.equal(drawn({ ...file, ...how }), false, JSON.stringify(how));
 });
 
 test("captureTreeInPage: an SVG shape's CSS transform about its origin, which its attributes don't say, as a matrix", () => {

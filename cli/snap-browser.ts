@@ -22,7 +22,7 @@ import {
 import type { ArgRejection, StoryArgsCheck, StoryArgsSnapshot, StoryArgType } from "./snap-args.js";
 import type { FigmaVariantProperty } from "./mapper.js";
 import type { StoryOwn } from "./snap-stories.js";
-import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements } from "./snap-tree.js";
+import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements, holdsPart, shadowSpreads } from "./snap-tree.js";
 import type { PendingImage, PendingRaster, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
 import {
   SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING,
@@ -1225,6 +1225,15 @@ function imagesLoadingInPage(): boolean {
 }
 
 /**
+ * Styles for all a page draws, and all the browser draws in a control, as a
+ * progress bar's stripes. Each in a rule of its own, as a browser without
+ * one of these drops the whole rule it is in.
+ */
+const onAllDrawn = (styles: string): string =>
+  ["", "::before", "::after", "::file-selector-button", "::-webkit-slider-runnable-track", "::-webkit-slider-thumb", "::-webkit-progress-bar", "::-webkit-progress-value"]
+    .map((part) => `*${part} { ${styles} }`).join("\n");
+
+/**
  * Kills animations, then waits for fonts, two frames, and any image still
  * loading, so styles are stable and an image is measured as it ends up.
  *
@@ -1236,9 +1245,8 @@ function imagesLoadingInPage(): boolean {
  * image slower than that is measured as the page shows it then.
  */
 async function settle(page: Page, images: ImageRequests, budgetMs: number): Promise<void> {
-  await page.addStyleTag({
-    content: "*, *::before, *::after { animation-name: none !important; transition: none !important; caret-color: transparent !important; }",
-  }).catch(() => { /* a missing head is not worth failing over */ });
+  await page.addStyleTag({ content: onAllDrawn("animation-name: none !important; transition: none !important; caret-color: transparent !important;") })
+    .catch(() => { /* a missing head is not worth failing over */ });
 
   const deadline = Date.now() + budgetMs;
   for (;;) {
@@ -3177,6 +3185,11 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
+      // Restyled, as a file input always is, it is no picture of the whole: what its parts or a mark draw in it is looked for.
+      const marked = () => ["::before", "::after"].some((which) => !/^(?:none|normal)$/.test(getComputedStyle(el, which).content));
+      // One sent behind what holds it, as under its label's own background, would be drawn over that.
+      const restyled = tag === "input" && cs.getPropertyValue("appearance") === "none" && !(parseInt(cs.zIndex) < 0);
+      if (restyled && (/^(?:file|range|color)$/.test(input.type) || (/^(?:checkbox|radio)$/.test(input.type) && marked()))) node.parts = true;
       const drawsText = tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null));
       // Not an inert one, which keeps its value: what lies over it, as over a
       // form while it loads or behind a modal dialog, can't be found and left
@@ -3201,6 +3214,8 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     childrenOf(el, path, depth, node.kids, el);
     const after = pseudoOf(el, "after", cs, rect);
     if (after) node.kids.push(after);
+    // Not the browser's own bar for one that doesn't say how far it is: that moves, so no two pictures of it are alike.
+    if (tag === "meter" || (tag === "progress" && ((el as HTMLProgressElement).position >= 0 || cs.getPropertyValue("appearance") === "none"))) node.parts = true;
     return node;
   };
 
@@ -3500,6 +3515,143 @@ async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[]
   }
 }
 
+/**
+ * Runs in the page: draws nothing on it but what is drawn in the control
+ * `el`, not its own box either, until what this returns is called. Nothing
+ * moves, and what has the focus keeps it, as losing it can close what it is
+ * in. With `unscaled`, `el` has no transform of its own meanwhile. `still` is
+ * the rules under which nothing fades.
+ */
+export function aloneInPage(el: Element, { unscaled, still }: { unscaled: boolean; still: string }): () => void {
+  const name = "data-storysync-alone";
+  const [own, around] = [`[${name}="own"]`, `[${name}="around"]`];
+  const cs = getComputedStyle(el);
+  const bare = ["background: none", "border-color: transparent", "border-image: none", "box-shadow: none", "outline: none"];
+  // Set only on one that has either: a progress bar with a background or border set, even to none, isn't drawn as the browser draws its own.
+  const boxed = cs.backgroundColor !== "rgba(0, 0, 0, 0)" || cs.backgroundImage !== "none" ||
+    ["top", "right", "bottom", "left"].some((side) => parseFloat(cs.getPropertyValue(`border-${side}-width`)) > 0);
+  // Set apart from the text's color, or following it, as each of its parts has a color of its own.
+  const fill = cs.getPropertyValue("-webkit-text-fill-color");
+  const rules: [at: string, styles: string[]][] = [
+    // An input's pseudo-elements are its marks. A progress bar's are layers of their own.
+    [`:not([${name}]), ${around}::before, ${around}::after, ${own}:not(input)::before, ${own}:not(input)::after, ::backdrop`, ["opacity: 0"]],
+    // What holds the focus can't be hidden, or it is lost.
+    [`:not(${own}, :focus-within)`, ["visibility: hidden"]],
+    [`${around}:focus-within`, ["-webkit-text-fill-color: transparent", ...bare]],
+    // Or it would still be on its way to the control when that is looked at.
+    [around, ["scroll-behavior: auto"]],
+    [":root, body", ["background: none"]],
+    [own, [
+      "visibility: visible", `-webkit-text-fill-color: ${fill === cs.color ? "currentcolor" : fill}`,
+      ...(boxed ? bare : bare.slice(3)), ...(unscaled ? ["transform: none", "rotate: none", "scale: none"] : []),
+    ]],
+  ];
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync([still, ...rules.map(([at, styles]) => `${at} { ${styles.map((style) => `${style} !important;`).join(" ")} }`)].join("\n"));
+  const pages = new Set<Document | ShadowRoot>();
+  const undo: (() => void)[] = [];
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) {
+    const [holder, left, top] = [at, at.scrollLeft, at.scrollTop];
+    holder.setAttribute(name, holder === el ? "own" : "around");
+    pages.add(holder.getRootNode() as Document | ShadowRoot);
+    undo.push(() => {
+      holder.removeAttribute(name);
+      if (holder.scrollLeft !== left || holder.scrollTop !== top) holder.scrollTo({ left, top, behavior: "instant" });
+    });
+  }
+  for (const page of pages) {
+    page.adoptedStyleSheets.push(sheet);
+    undo.push(() => { page.adoptedStyleSheets = page.adoptedStyleSheets.filter((other) => other !== sheet); });
+  }
+  return () => {
+    // What a page has fade is back at once, not on its way when the next picture is taken.
+    sheet.replaceSync(still);
+    document.documentElement.getBoundingClientRect();
+    undo.forEach((put) => put());
+  };
+}
+
+/**
+ * Runs in the page: a PNG of a place `width` px across, cut to what isn't
+ * see-through in it, and where that is in it, in px too. Null where all of
+ * it is see-through. Cut to `frame` where only what is faint, less than a
+ * quarter drawn, passes that: a soft shadow.
+ */
+export async function inkInPage({ url, width, frame }: { url: string; width: number; frame: RawBox | null }): Promise<{ box: RawBox; base64: string } | null> {
+  const canvasOf = (w: number, h: number) => Object.assign(document.createElement("canvas"), { width: w, height: h });
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const whole = canvasOf(image.naturalWidth, image.naturalHeight);
+  const scale = whole.width / width;
+  const ctx = whole.getContext("2d")!;
+  ctx.drawImage(image, 0, 0);
+  const { data } = ctx.getImageData(0, 0, whole.width, whole.height);
+  // The whole pixels in the frame.
+  const [fromX, fromY, toX, toY] = frame ? [Math.ceil(frame[0] * scale), Math.ceil(frame[1] * scale), Math.floor((frame[0] + frame[2]) * scale), Math.floor((frame[1] + frame[3]) * scale)] : [0, 0, whole.width, whole.height];
+  let passes = false;
+  let [left, top, right, bottom] = [whole.width, whole.height, 0, 0];
+  for (let pixel = 0; pixel < data.length / 4; pixel++) {
+    const alpha = data[pixel * 4 + 3];
+    if (alpha === 0) continue;
+    const [x, y] = [pixel % whole.width, Math.floor(pixel / whole.width)];
+    [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x + 1), Math.max(bottom, y + 1)];
+    if (alpha >= 64 && (x < fromX || y < fromY || x >= toX || y >= toY)) passes = true;
+  }
+  if (!passes) [left, top, right, bottom] = [Math.max(left, fromX), Math.max(top, fromY), Math.min(right, toX), Math.min(bottom, toY)];
+  if (right <= left || bottom <= top) return null;
+  const cut = canvasOf(right - left, bottom - top);
+  cut.getContext("2d")!.drawImage(image, -left, -top);
+  return { box: [left, top, cut.width, cut.height].map((side) => side / scale) as RawBox, base64: cut.toDataURL("image/png").split(",")[1] };
+}
+
+/**
+ * A picture of what is drawn in a control, as a slider's thumb or a
+ * checkbox's mark, see-through around it, and where that is from its border
+ * box. Undefined where nothing is, as in a file input kept off the page for
+ * its label to open, and null where no picture can be had.
+ */
+async function partOf(page: Page, element: ElementHandle<Element>, el: RawTreeElement, timeoutMs: number): Promise<RawTreeElement["part"]> {
+  // Its own, where something of its own turns or scales it.
+  const { size } = el;
+  const undo: JSHandle<() => void>[] = [];
+  try {
+    undo.unshift(await element.evaluateHandle(aloneInPage, { unscaled: size !== undefined, still: onAllDrawn("transition: none !important;") }));
+    undo.unshift(await element.evaluateHandle(unfadeInPage));
+    // In the middle of what scrolls where it isn't on the screen, as a thumb can stand out of its track.
+    await element.evaluate((at) => (at as Element & { scrollIntoViewIfNeeded: () => void }).scrollIntoViewIfNeeded());
+    const at = await element.boundingBox();
+    if (!at) return null;
+    // Where its box is drawn, which is at whole px.
+    const [fromX, fromY] = [Math.round(at.x), Math.round(at.y)];
+    const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+    const room = 32;
+    const [x, y] = [Math.max(0, Math.floor(at.x - room)), Math.max(0, Math.floor(at.y - room))];
+    const clip = { x, y, width: Math.min(width, Math.ceil(at.x + at.width + room)) - x, height: Math.min(height, Math.ceil(at.y + at.height + room)) - y };
+    if (clip.width <= 0 || clip.height <= 0) return undefined;
+    // What is inside its border, where a mark's soft shadow past that would cost it a ring of its own.
+    const inside = shadowSpreads(el) ? await element.evaluate((control) => {
+      const scale = control.getBoundingClientRect().width / (control as HTMLElement).offsetWidth || 1;
+      return [control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight].map((side) => side * scale);
+    }) : null;
+    const frame: RawBox | null = inside && [fromX - x + inside[0], fromY - y + inside[1], inside[2], inside[3]];
+    const png = await page.screenshot({ type: "png", timeout: timeoutMs, caret: "initial", omitBackground: true, clip });
+    const ink = await page.evaluate(inkInPage, { url: dataUrl(png, "image/png"), width: clip.width, frame });
+    if (!ink) return undefined;
+    const [left, top, w, h] = ink.box;
+    // Scaled by what is around it, while its frame has its own size. That is in whole pixels, off by up to 1.
+    const scale = size && Math.abs(at.width - size[0]) >= 1 ? at.width / size[0] : 1;
+    return { box: [x + left - fromX, y + top - fromY, w, h].map((side) => side / scale) as RawBox, png: Buffer.from(ink.base64, "base64") };
+  } catch {
+    return null;
+  } finally {
+    for (const handed of undo) {
+      await handed.evaluate((put) => put()).catch(() => { /* the page went */ });
+      await handed.dispose();
+    }
+  }
+}
+
 /** Runs in the page: an image's pixel size, decoded from `url`. */
 async function naturalSizeInPage(url: string): Promise<[number, number]> {
   const img = new Image();
@@ -3531,13 +3683,24 @@ export async function captureTree(
   };
   const raw = await target.evaluate(treeReader, args) as RawTreeCapture | null;
   if (!raw?.root) throw new Error("the page returned no tree");
+  // Each control is found before any is looked at: a long list can draw other rows once it is scrolled to one.
+  const controls: { el: RawTreeElement; element: ElementHandle<Element> | null }[] = [];
+  const find = async (el: RawTreeElement): Promise<void> => {
+    if (el.parts && holdsPart(el)) controls.push({ el, element: await elementAt(target, el.path) });
+    for (const kid of el.kids) if (kid.k === "e") await find(kid);
+  };
+  await find(raw.root);
+  for (const { el, element } of controls) {
+    el.part = element && await partOf(page, element, el, timeoutMs);
+    await element?.dispose();
+  }
   const built = buildTree(raw);
   const byKey = new Map(built.nodes.map((node) => [node.k, node]));
   const images: Record<string, CapturedImage> = {};
 
-  const raster = async (key: string, path: number[], clip?: PendingRaster["clip"]) => {
+  const raster = async (key: string, path: number[], clip?: PendingRaster["clip"], taken?: Buffer) => {
     const node = byKey.get(key)!;
-    const png = await rasterOf(page, target, path, timeoutMs, clip);
+    const png = taken ?? await rasterOf(page, target, path, timeoutMs, clip);
     const size = png ? pngSize(png) : null;
     if (!png || !size) {
       // Nothing to keep a picture of: a frame its size, saying so.
@@ -3587,7 +3750,7 @@ export async function captureTree(
     const kept = await image(pending).catch(() => false);
     if (!kept) await raster(pending.key, pending.path);
   }
-  for (const pending of built.rasters) await raster(pending.key, pending.path, pending.clip);
+  for (const { key, path, clip, png } of built.rasters) await raster(key, path, clip, png);
   return {
     nodes: built.nodes,
     ...(built.truncated ? { truncated: built.truncated } : {}),
@@ -3664,18 +3827,24 @@ export async function makeThumbnail(page: Page, image: CapturedImage): Promise<{
  * Runs in the page: `el`, or when neither it nor anything in it draws, the
  * nearest element around it inside the story's root that does (section 6.1
  * of the design). Draws: a fill, picture, border, shadow or outline of its
- * own, an `<svg>`, `<img>`, `<canvas>` or `<video>`, text, or an input
- * showing a value, a placeholder or a text of the browser's own.
+ * own, an `<svg>`, `<img>`, `<canvas>`, `<video>`, `<progress>` or
+ * `<meter>`, text, or an input showing a value, a placeholder, or a text or
+ * button of the browser's own.
  */
 export function drawingElementInPage(el: Element, containers: readonly string[]): Element {
   // rgba() with alpha 0, or the slash syntax's `/ 0`: not rgb(r, g, 0), which is opaque.
   const clear = (c: string) => !c || c === "transparent" || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(c) || /\/\s*0(?:\.0+)?\s*\)$/.test(c);
   const own = (e: Element, cs: CSSStyleDeclaration): boolean => {
     const tag = e.tagName.toLowerCase();
-    if (["svg", "img", "canvas", "video"].includes(tag)) return true;
+    if (["svg", "img", "canvas", "video", "progress", "meter"].includes(tag)) return true;
     if ((tag === "input" || tag === "textarea") && ((e as HTMLInputElement).value || e.getAttribute("placeholder"))) return true;
     // A text of the browser's own, as captureTreeInPage's `drawn`.
     if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test((e as HTMLInputElement).type) || (/^(?:submit|reset)$/.test((e as HTMLInputElement).type) && e.getAttribute("value") === null))) return true;
+    // A file input's button, unless it is kept out of sight for its label to open.
+    if (tag === "input" && (e as HTMLInputElement).type === "file" && cs.visibility === "visible" && !(parseInt(cs.zIndex) < 0)) {
+      const { width, height, right, bottom } = e.getBoundingClientRect();
+      if (width > 1 && height > 1 && right > 0 && bottom > 0) return true;
+    }
     if (!clear(cs.backgroundColor) || cs.backgroundImage !== "none") return true;
     if (["Top", "Right", "Bottom", "Left"].some((s) => parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`)) > 0)) return true;
     if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) return true;

@@ -87,7 +87,8 @@ export interface TextFacts {
  * - `k` is the node's key, a `/`-joined path of `data-slot`s (else tags) from
  *   the root, whose own key is `""`; `#text` for a run of text beside
  *   elements, `#value` for an input's value (a raster where the browser
- *   writes it, as a date), `::before` and `::after`; a
+ *   writes it, as a date) or what else is drawn in a control, as a slider's
+ *   thumb or a checkbox's mark (a raster), `::before` and `::after`; a
  *   repeated segment among siblings is numbered `:2`, `:3`, in DOM order.
  * - `el` names the element for people reading a tree or a Figma layer list:
  *   its tag with its `data-slot` or `role` in a selector without quotes,
@@ -104,8 +105,9 @@ export interface TextFacts {
  *   mode; `clip` overflow that clips, on both axes or one; `fl` and `bf` the
  *   filter and backdrop filter; `ol` the outline; `vis: 0` visibility hidden;
  *   `cp` a clip-path.
- * - `abs` is set for absolute and fixed boxes, which are out of flow; `tf` for
- *   a transform other than a translation, whose box is then axis-aligned.
+ * - `abs` is set for absolute and fixed boxes, which are out of flow, and for
+ *   what is drawn in a control; `tf` for a transform other than a
+ *   translation, whose box is then axis-aligned.
  * - `svg` and `img` are asset ids in the component's `tree.assets`; `shapes`
  *   each painted shape's box relative to the SVG's own box, in document
  *   order; `raster` a node snap could only capture as a screenshot.

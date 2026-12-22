@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, classEvidence, countInnerElements, firstLineHeight, lineBox, lineCount, paintsOwnBox, stylesJsonText } from "../snap-tree.js";
+import { buildTree, classEvidence, countInnerElements, firstLineHeight, holdsPart, lineBox, lineCount, paintsOwnBox, stylesJsonText } from "../snap-tree.js";
 import type { RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "../snap-tree.js";
 import { expandTree } from "../tree-types.js";
 import type { ComponentTree, TreeDelta, TreeNode } from "../tree-types.js";
@@ -408,6 +408,37 @@ test("buildTree: a date input is its frame with a picture of the text the browse
     assert.deepEqual(built.nodes.slice(1), [{ k: "#value", t: "I", el: "#value", box: [13, 1, 146, 34], raster: 1 }]);
     assert.deepEqual(built.rasters, [{ key: "#value", path: [], why: "date", clip: [13, 1, 146, 34] }]);
   }
+});
+
+test("buildTree: what is drawn in a control is a picture where it is drawn, whatever lays the control out, and under a progress bar's label", () => {
+  const png = Buffer.from("png");
+  const input = { type: "checkbox", value: "on", placeholder: "", advance: 14 };
+  // A switch that draws no more than its knob, and has a text color no one sees.
+  const knob = el("input", [20, 8, 44, 24], { appearance: "none", display: "flex" }, [], { path: [0], text: { ...TEXT, color: "rgba(0, 0, 0, 0)" }, input, parts: true, part: { box: [22, -3.004, 30, 30], png } });
+  const built = buildTree(tree(el("div", [0, 0, 100, 40], {}, [knob])));
+  assert.deepEqual(built.nodes.slice(1).map((n) => [n.k, n.t]), [["input", "F"], ["input/#value", "I"]]);
+  assert.deepEqual(built.nodes[2], { k: "input/#value", t: "I", el: "#value", box: [22, -3, 30, 30], abs: 1, raster: 1 });
+  assert.deepEqual(built.rasters, [{ key: "input/#value", path: [0], why: "part", png }]);
+  // Scaled by a transform of its own, its frame keeps its own size, which the picture is placed in.
+  const scaled = { ...knob, box: [9, 2, 66, 36] as RawBox, size: [44, 24] as [number, number], cs: { ...knob.cs, scale: "1.5" } };
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [scaled]))).nodes.slice(1).map((n) => n.box), [[20, 8, 44, 24], [22, -3, 30, 30]]);
+  // Nothing found in it, there is none, as in a file input kept off the page.
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [{ ...knob, part: undefined }]))).nodes.length, 1);
+  // With no picture to be had, its frame says so.
+  const lost = { ...knob, text: TEXT, part: null };
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [lost]))).nodes.slice(1).map((n) => [n.k, n.approx]), [["input", "raster-unavailable"]]);
+  const label: RawTreePseudo = { k: "p", which: "after", cs: { position: "absolute", "background-color": "rgb(0, 0, 0)" }, content: "", box: [0, 0, 10, 10], how: "abs" };
+  const bar = el("progress", [0, 0, 100, 8], {}, [label], { path: [0], parts: true, part: { box: [0, 0, 100, 8], png } });
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [bar]))).nodes.map((n) => n.k), ["", "progress", "progress/#value", "progress/::after"]);
+});
+
+test("holdsPart: not a control that is hidden or turned, or one with an image behind it", () => {
+  const holds = (cs: Record<string, string>) => holdsPart(el("input", [0, 0, 20, 20], cs));
+  assert.equal(holds({}), true);
+  for (const [name, does, doesNot] of [["transform", "matrix(1.5, 0, 0, 1.5, 0, 0)", "matrix(0, -1, 1, 0, 0, 0)"], ["background-image", "linear-gradient(rgb(0, 0, 0), rgb(1, 1, 1))", 'none, url("data:image/svg+xml,noise")']]) {
+    assert.deepEqual([holds({ [name]: does }), holds({ [name]: doesNot })], [true, false], name);
+  }
+  assert.deepEqual([holds({ scale: "0.5" }), holds({ rotate: "45deg" }), holds({ visibility: "hidden" })], [true, false, false]);
 });
 
 /** A date input's node of its text and the picture of it: `box` by the size the page draws it at, 1px of border and 12px of padding at each side. */
@@ -939,6 +970,10 @@ test("buildTree: a story of 1,000 elements keeps the first 400 and says where it
   const built = buildTree(tree(el("div", [0, 0, 10, 10000], {}, kids)));
   assert.equal(built.nodes.length, 400);
   assert.deepEqual(built.truncated, { nodes: 1001, at: "div:400" });
+  // What is drawn in a control comes with it, uncounted.
+  const part = { box: [2, 2, 6, 6] as RawBox, png: Buffer.from("png") };
+  const marked = buildTree(tree(el("div", [0, 0, 10, 10000], {}, kids.map(({ box }) => el("input", box, BORDER, [], { parts: true, part })))));
+  assert.deepEqual([marked.nodes.length, marked.nodes.at(-1)!.k, marked.truncated], [799, "input:399/#value", { nodes: 1001, at: "input:400" }]);
 });
 
 test("buildTree: a subtree deeper than 24 levels is dropped from there on", () => {
@@ -959,6 +994,9 @@ test("buildTree: where the page stopped reading, the tree says it was cut there"
 test("countInnerElements: how many elements a tree would hold, without its root, for --root-only", () => {
   assert.equal(countInnerElements(raw("card")), 22);
   assert.equal(countInnerElements(raw("switch")), 1);
+  // What a control may draw in it, less one that would hold no picture of that.
+  const slider = (cs: Record<string, string> = {}) => tree(el("div", [0, 0, 100, 40], {}, [el("input", [0, 0, 100, 8], { ...BORDER, appearance: "none", ...cs }, [], { parts: true })]));
+  assert.deepEqual([countInnerElements(slider()), countInnerElements(slider({ rotate: "90deg" }))], [2, 1]);
 });
 
 // --- Writing ------------------------------------------------------------------------
