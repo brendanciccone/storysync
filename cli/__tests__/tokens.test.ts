@@ -2729,6 +2729,17 @@ module.exports = { content: [], theme: { extend: { boxShadow: { card: \`0 1px 2p
   ]);
 });
 
+test("Tailwind: a number worked out is left out and named where it isn't run, or comes to NaN or infinity", () => {
+  const config = `const unit = {};
+module.exports = { content: [], theme: { extend: { spacing: { bad: unit.base * 4, far: 1 / 0, good: 4 * 2 } } } };`;
+  const ran = extractTokens(projectWithTailwind(config), "tailwind");
+  assert.deepEqual(tokenTable(ran), [["spacing", [["good", "8"]]]]);
+  assert.deepEqual(ran.warnings.slice(1), ["Skipped dynamic value: spacing bad = null", "Skipped dynamic value: spacing far = null"]);
+  const text = extractTokens(makeProject({ "tailwind.config.js": config }), "tailwind");
+  assert.deepEqual(tokenTable(text), []);
+  assert.deepEqual(text.warnings.filter((w) => w.startsWith("Skipped")), ["bad = unit.base * 4", "far = 1 / 0", "good = 4 * 2"].map((w) => `Skipped dynamic value: spacing ${w}`));
+});
+
 test("Tailwind: a theme key given by reference, a shorthand or a function is named, and read by running the config", () => {
   // `colors: palette` was left out with no warning, and the config never run.
   const files = { "tokens.js": `module.exports = { colors: { ink: "#111111" }, radii: { card: "9px" }, theme: { extend: { colors: { deep: "#222222" } } } };\n` };
