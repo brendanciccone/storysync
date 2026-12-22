@@ -47,7 +47,7 @@ The components use Inter, installed from npm. The browser can draw it and Figma 
 
 ## Push it to Figma
 
-[Connect your AI client](https://github.com/brendanciccone/storysync/blob/main/README.md#connect-your-ai-client), run `npx storysync setup --client claude` here, then `/storysync-push <figma-file-key>` in Claude Code. A push with no drift ends with:
+[Connect your AI app](https://github.com/brendanciccone/storysync/blob/main/README.md#connect-your-ai-app), run `npx storysync setup --client claude` here, then `/storysync-push <figma-file-key>` in Claude Code. A push with no drift ends with:
 
 ```text
 Fidelity: 100.0% of elements (26 of 26 verified), 100.0% of properties (338/338)
