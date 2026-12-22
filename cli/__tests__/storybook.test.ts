@@ -779,6 +779,9 @@ test("StorybookClient: a hand-written block is read to its end, past a helper ty
   assert.deepEqual(await variantsOf(block(
     "export type CardProps = {", SIZE.slice(0, -1), '  readonly look?: "x" | "y"', TONE.slice(0, -1), "  ...", "}",
   )), SIZE_AND_TONE);
+  for (const other of ['readonly id?: "a" | "b"', "get id(): string", "new (value: string): Card", "pick<T>(value: T): void", "größe?: string", "- and so on"]) {
+    assert.deepEqual(await variantsOf(block("export type CardProps = {", '  look?: "x" | "y"', `  ${other}`, TONE.slice(0, -1), "}")), ["look: x y = x?", SIZE_AND_TONE[1]], other);
+  }
   assert.deepEqual(await variantsOf(block(
     "export type CardProps = {", "  prefix?: string = {", SIZE.slice(0, -1), TONE.slice(0, -1), "  suffix?: string = }", "}",
   )), SIZE_AND_TONE);

@@ -858,8 +858,11 @@ interface PropDeclaration {
 }
 
 // How a member of a type starts: its name, or an index signature's bracket.
-// The `...` a hand-written type may hold ends the member before it, as one does.
-const MEMBER_START = /^(?:readonly\s+)?(?:(?:[\w$-]+|"[^"]*"|'[^']*')\??[:(]|\[)|^\.\.\./;
+const MEMBER_START = /^(?:(?:[\w$-]+|"[^"]*"|'[^']*')\??[:(]|\[)/;
+
+// A line break inside a type, where no bracket is open: an operator is on one
+// side of it.
+const TYPE_GOES_ON = /(?:[|&?:,<=]|=>)\n|\n[|&?:,>=]/;
 
 // A comment that starts a line, as a prop's description does.
 const COMMENT_LINES = /^[ \t]*\/\*[\s\S]*?\*\//gm;
@@ -901,8 +904,8 @@ function propDeclarations(body: string): PropDeclaration[] {
 
 /**
  * The line after the last of the member that starts at `start`. With no
- * bracket open, it ends at a `;`, or before the line where the next one starts
- * or the type closes.
+ * bracket open, it ends at a `;`, before the next member or the brace that
+ * closes the type, or, still in its own type, where that doesn't go on.
  *
  * Its type is code, so every bracket there counts. Its default needn't be:
  * react-docgen-typescript prints a string without its quotes, `(` or `:)`. So
@@ -922,8 +925,9 @@ function memberEnd(lines: string[], start: number): number {
     const closing = inDefault ? /^[)\]}`]/ : /[)\]}]/g;
     open = Math.max(0, open + (code.match(opening)?.length ?? 0) - (code.match(closing)?.length ?? 0));
 
-    const next = lines[i + 1];
-    if (!code.endsWith(";") && next !== undefined && !next.startsWith("}") && !MEMBER_START.test(next)) continue;
+    const next = lines[i + 1] ?? "}";
+    const ends = code.endsWith(";") || next.startsWith("}") || MEMBER_START.test(next);
+    if (!ends && (inDefault || TYPE_GOES_ON.test(`${code}\n${next}`))) continue;
     if (open === 0) return i + 1;
     firstEnd ||= i + 1;
   }
