@@ -220,6 +220,15 @@ export function deriveCategoryFromId(id: string, name: string): string | undefin
 const INDEX_GRACE_MS = 5_000;
 
 /**
+ * How long the docs cache waits, once a command, for the manifest it keys
+ * by, before doing without. docs-show builds its answer from the manifest,
+ * which takes seconds a time on a large Storybook, so one this late isn't
+ * coming; waited for as long as a request, 5 minutes, it held up the first
+ * component for all of it.
+ */
+const CACHE_KEYS_WAIT_MS = 30_000;
+
+/**
  * Where Storybook serves index.json: beside the Storybook URL's path, for one
  * served under a sub-path, and at the root of its origin, where `storybook
  * dev` serves it and where the MCP endpoint is looked for.
@@ -471,6 +480,8 @@ export class StorybookClient {
   private connectTimeoutMs: number;
   private cacheDir: string | null | undefined;
   private readManifest: ((signal: AbortSignal) => Promise<unknown>) | null | undefined;
+  // The index listComponents read, null when it couldn't; undefined before it has run.
+  private listedIndex: unknown;
   private cacheKeysRead: Promise<{ dir: string; index: string; manifest: Map<string, string> } | null> | null = null;
 
   constructor(url: string, options: StorybookClientOptions = {}) {
@@ -538,6 +549,7 @@ export class StorybookClient {
       const text = await this.call(list, { withStoryIds: true });
       grace = setTimeout(() => stop.abort(), this.indexGraceMs);
       const read = await index;
+      this.listedIndex = read ?? null;
       return applyIndexTitles(this.parseComponentList(text), read ? indexTitles(read) : null, read ? indexDocsOnly(read) : null);
     } finally {
       clearTimeout(grace);
@@ -603,9 +615,17 @@ export class StorybookClient {
   private cacheKeys(): Promise<{ dir: string; index: string; manifest: Map<string, string> } | null> {
     if (this.cacheDir === null) return Promise.resolve(null);
     this.cacheKeysRead ??= (async () => {
-      const signal = AbortSignal.timeout(this.requestTimeoutMs);
+      // The index the listing read, or gave up on: reading it again would
+      // wait again for one that doesn't answer.
+      if (this.listedIndex === null) return null;
+      const stop = new AbortController();
+      const stopped = new Promise<[null, null]>((resolve) => stop.signal.addEventListener("abort", () => resolve([null, null]), { once: true }));
+      const limit = setTimeout(() => stop.abort(), Math.min(this.requestTimeoutMs, CACHE_KEYS_WAIT_MS));
       const readManifest = this.readManifest === undefined ? (s: AbortSignal) => fetchManifest(this.url, s) : this.readManifest;
-      const [index, manifest] = await Promise.all([this.readIndexOnce(signal), readManifest ? readManifest(signal).catch(() => null) : null]);
+      const [index, manifest] = await Promise.race([
+        Promise.all([this.listedIndex ?? this.readIndexOnce(stop.signal), readManifest ? readManifest(stop.signal).catch(() => null) : null]),
+        stopped,
+      ]).finally(() => clearTimeout(limit));
       const components = (manifest as { components?: unknown } | null)?.components;
       if (index == null || !components || typeof components !== "object") return null;
       const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);

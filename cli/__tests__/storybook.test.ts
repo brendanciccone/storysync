@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -20,6 +22,7 @@ import {
   type DocsTools,
   type StorybookClientOptions,
 } from "../storybook.js";
+import { makeTempDir } from "./temp.js";
 import { mapComponent } from "../mapper.js";
 
 test("deriveCategoryFromId: single-word category", () => {
@@ -362,6 +365,42 @@ test("StorybookClient: an index that doesn't answer is given up soon after the d
   } finally {
     await patient.disconnect();
   }
+});
+
+test("StorybookClient: the docs cache doesn't wait for an index or manifest that doesn't answer", async () => {
+  // The docs cache read the index again, with a whole request's limit, just
+  // after listComponents had given up on it.
+  const manifest = async () => ({ components: { "forms-button": { id: "forms-button" } } });
+  const never = () => new Promise<unknown>(() => {});
+  let reads = 0;
+  const countedIndex = async () => {
+    reads++;
+    return storybookIndex({ "forms-button": "Forms/Button" });
+  };
+  const read = async (options: StorybookClientOptions, list: boolean) => {
+    const cacheDir = join(makeTempDir("storysync-docs-cache-"), "docs");
+    const client = await connectToFakeAddon(ADDON_MCP_10_6, undefined, undefined, { cacheDir, ...options });
+    try {
+      if (list) await client.listComponents();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("still waiting after 2 seconds")), 2_000); });
+      const button = await Promise.race([client.getComponent("forms-button"), late]).finally(() => clearTimeout(timer));
+      assert.equal(button.props.length, 3);
+      return existsSync(cacheDir) && readdirSync(cacheDir).length > 0;
+    } finally {
+      await client.disconnect();
+    }
+  };
+
+  assert.equal(await read({ readIndex: never, readManifest: manifest, indexGraceMs: 20 }, true), false);
+  // Nor when no listing came first, or it is the manifest that hangs.
+  assert.equal(await read({ readIndex: never, readManifest: manifest, requestTimeoutMs: 200 }, false), false);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: never, requestTimeoutMs: 200 }, true), false);
+
+  // With both answering, the docs are cached, under the index the listing read.
+  reads = 0;
+  assert.equal(await read({ readIndex: countedIndex, readManifest: manifest }, true), true);
+  assert.equal(reads, 1);
 });
 
 test("indexTitles: each component's title, by the ID its stories share", () => {
