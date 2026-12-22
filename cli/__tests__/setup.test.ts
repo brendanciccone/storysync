@@ -9,7 +9,7 @@ import { variablesFromTokens } from "../figma-tokens.js";
 import type { Client } from "../setup.js";
 import { COMPARABLE_PROPERTIES, READBACK_FIELDS, READBACK_LATER_FIELDS, READBACK_SCORED_IF_PRESENT, readbackChecksum, checkReadback } from "../verify.js";
 import type { ReadbackFile } from "../verify.js";
-import { plain } from "./run-cli.js";
+import { plain, runCliSync } from "./run-cli.js";
 import { makeTempDir } from "./temp.js";
 
 const tempProject = () => makeTempDir("storysync-setup-");
@@ -1331,4 +1331,28 @@ test("the audit instructions leave out the push's excluded props, and map only a
     assert.ok(/pass the same list to every `snap` you run for this push, re-runs included, and name those props in the summary/.test(steps),
       `${path}: the push never keeps the props --exclude-props left out across snap runs`);
   }
+});
+
+test("setup CLI: a project path that isn't a directory is an error, and isn't created", () => {
+  // A mistyped --project was made, given the skill and reported as done.
+  const root = tempProject();
+  writeFileSync(join(root, "file"), "");
+  for (const [path, message] of [["pakages/ui", /No directory at .*pakages.ui/], ["file", /No directory at .*file/]] as const) {
+    const r = runCliSync(["setup", "--client", "claude", "--project", join(root, path)]);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, message);
+    assert.doesNotMatch(r.out, /wrote|^\s+at /m);
+  }
+  assert.deepEqual(readdirSync(root), ["file"]);
+});
+
+test("setup CLI: a file it can't write is said without a stack trace, after those it wrote", () => {
+  const project = tempProject();
+  mkdirSync(join(project, ".claude"));
+  writeFileSync(join(project, ".claude", "commands"), "");
+  const r = runCliSync(["setup", "--client", "claude", "--project", project]);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /wrote \.claude.skills.storysync.SKILL\.md/);
+  assert.match(r.out, /(?:ENOTDIR|EEXIST).*commands/);
+  assert.doesNotMatch(r.out, /^\s+at |Next steps/m);
 });

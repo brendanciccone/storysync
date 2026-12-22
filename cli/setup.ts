@@ -1,6 +1,6 @@
 // `storysync setup` — drops the skill file, slash commands, and MCP config hints into a project.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
@@ -52,13 +52,12 @@ const readSkill = (file: string) => readFileSync(join(PACKAGE_ROOT, "skills", fi
  * still work because commands do accept flat files, and the plain-English
  * trigger does nothing at all.
  */
-function setupClaude(projectPath: string, force: boolean): SetupResult {
+function setupClaude(result: SetupResult, projectPath: string, force: boolean): void {
   const skillsDest = join(projectPath, ".claude", "skills", "storysync", "SKILL.md");
   const legacySkillPath = join(projectPath, ".claude", "skills", "storysync.md");
   const commandsSrcDir = join(PACKAGE_ROOT, "commands");
   const commandsDestDir = join(projectPath, ".claude", "commands");
 
-  const result: SetupResult = { written: [], skipped: [], notes: [] };
   install(result, projectPath, skillsDest, force, () => readSkill("claude-code.md"));
 
   if (existsSync(commandsSrcDir)) {
@@ -103,7 +102,6 @@ function setupClaude(projectPath: string, force: boolean): SetupResult {
     "Add Figma plugin:    claude plugin install figma@claude-plugins-official",
     "Then in Claude Code: /storysync-push <figma-file-key>",
   );
-  return result;
 }
 
 /**
@@ -112,10 +110,9 @@ function setupClaude(projectPath: string, force: boolean): SetupResult {
  * `alwaysApply: false` with no globs, which makes it "Apply Intelligently":
  * the agent pulls it in when a request matches the description.
  */
-function setupCursor(projectPath: string, force: boolean): SetupResult {
+function setupCursor(result: SetupResult, projectPath: string, force: boolean): void {
   const ruleDest = join(projectPath, ".cursor", "rules", "storysync.mdc");
 
-  const result: SetupResult = { written: [], skipped: [], notes: [] };
   install(result, projectPath, ruleDest, force, () => readSkill("cursor.mdc"));
 
   // Cursor also loads skills from .agents/skills and .claude/skills, so a copy
@@ -135,7 +132,6 @@ function setupCursor(projectPath: string, force: boolean): SetupResult {
     "Add Figma: in Cursor's Agent chat, run /add-plugin figma and sign in when prompted",
     "Then in Agent chat say: \"Push my Storybook to Figma (file key: <key>)\"",
   );
-  return result;
 }
 
 /** How the copy an earlier setup wrote into AGENTS.md begins. */
@@ -160,11 +156,10 @@ export function codexSkill(): string {
  * already have one, so setup skipped it and the procedure never arrived, and
  * --force replaced the project's instructions with storysync's.
  */
-function setupCodex(projectPath: string, force: boolean): SetupResult {
+function setupCodex(result: SetupResult, projectPath: string, force: boolean): void {
   const skillDest = join(projectPath, ".agents", "skills", "storysync", "SKILL.md");
   const agentsPath = join(projectPath, "AGENTS.md");
 
-  const result: SetupResult = { written: [], skipped: [], notes: [] };
   install(result, projectPath, skillDest, force, codexSkill);
 
   // AGENTS.md is loaded into every Codex session, so an old copy keeps
@@ -182,22 +177,39 @@ function setupCodex(projectPath: string, force: boolean): SetupResult {
     "Approve npx storysync when Codex asks to run it outside the sandbox: it needs Storybook on localhost and a browser",
     "Then say: \"Push my Storybook to Figma (file key: <key>)\", or $storysync to name the skill",
   );
-  return result;
 }
 
 export function runSetup(client: Client, projectInput: string, force: boolean): void {
   const projectPath = resolve(projectInput);
+  // Checked, since writing the files would make a mistyped one.
+  if (!existsSync(projectPath) || !statSync(projectPath).isDirectory()) {
+    console.error(chalk.red(`\nNo directory at ${projectPath}. Check --project.`));
+    process.exitCode = 1;
+    return;
+  }
 
   console.log(chalk.bold(`\nstorysync setup: ${client}`));
   console.log(chalk.dim(`Project: ${projectPath}\n`));
 
-  let result: SetupResult;
-  if (client === "claude") result = setupClaude(projectPath, force);
-  else if (client === "cursor") result = setupCursor(projectPath, force);
-  else result = setupCodex(projectPath, force);
+  const result: SetupResult = { written: [], skipped: [], notes: [] };
+  let failure: unknown;
+  try {
+    if (client === "claude") setupClaude(result, projectPath, force);
+    else if (client === "cursor") setupCursor(result, projectPath, force);
+    else setupCodex(result, projectPath, force);
+  } catch (err) {
+    // Said below the files already written, which stay.
+    failure = err;
+  }
 
   for (const f of result.written) console.log(`  ${chalk.green("✔")} wrote ${f}`);
   for (const f of result.skipped) console.log(`  ${chalk.dim("•")} ${chalk.dim(f)} ${chalk.dim("(exists, use --force to overwrite)")}`);
+
+  if (failure) {
+    console.error(chalk.red(`\n${failure instanceof Error ? failure.message : String(failure)}`));
+    process.exitCode = 1;
+    return;
+  }
 
   if (result.notes.length) {
     console.log(`\n${chalk.bold("Next steps:")}`);
