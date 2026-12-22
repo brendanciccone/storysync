@@ -1,6 +1,6 @@
 // `storysync setup` — drops the skill file, slash commands, and MCP config hints into a project.
 
-import { existsSync, mkdirSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
@@ -23,63 +23,48 @@ function findPackageRoot(start: string): string {
 
 const PACKAGE_ROOT = findPackageRoot(__dirname);
 
-function copyIfMissing(src: string, dest: string, force: boolean): "wrote" | "skipped" | "exists" {
-  if (existsSync(dest) && !force) return "exists";
-  mkdirSync(dirname(dest), { recursive: true });
-  copyFileSync(src, dest);
-  return "wrote";
-}
-
 interface SetupResult {
   written: string[];
   skipped: string[];
   notes: string[];
 }
 
+/** Writes what `read` returns to `dest`, unless it exists and `force` is off, and records which in `result`. */
+function install(result: SetupResult, projectPath: string, dest: string, force: boolean, read: () => string): void {
+  const path = relative(projectPath, dest);
+  if (existsSync(dest) && !force) {
+    result.skipped.push(path);
+    return;
+  }
+  const text = read();
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, text);
+  result.written.push(path);
+}
+
+const readSkill = (file: string) => readFileSync(join(PACKAGE_ROOT, "skills", file), "utf8");
+
 /**
  * Claude Code loads a skill from `skills/<name>/SKILL.md`, not a flat
  * `skills/<name>.md`, and requires YAML frontmatter with a name and
- * description. Written as a bare file the skill is silently never loaded —
- * `setup` reports success, the slash commands still work because commands do
- * accept flat files, and the plain-English trigger does nothing at all.
+ * description, which claude-code.md opens with. Written as a bare file the
+ * skill is silently never loaded — `setup` reports success, the slash commands
+ * still work because commands do accept flat files, and the plain-English
+ * trigger does nothing at all.
  */
-const CLAUDE_SKILL_FRONTMATTER = [
-  "---",
-  "name: storysync",
-  "description: Sync Storybook components and design tokens from code to Figma, measuring each variant's rendered styles rather than inferring them. Use when pushing a component library to Figma, scoring what landed against what rendered, or auditing drift between code and a Figma file.",
-  "---",
-  "",
-].join("\n");
-
 function setupClaude(projectPath: string, force: boolean): SetupResult {
-  const skillsSrc = join(PACKAGE_ROOT, "skills", "claude-code.md");
   const skillsDest = join(projectPath, ".claude", "skills", "storysync", "SKILL.md");
   const legacySkillPath = join(projectPath, ".claude", "skills", "storysync.md");
   const commandsSrcDir = join(PACKAGE_ROOT, "commands");
   const commandsDestDir = join(projectPath, ".claude", "commands");
 
-  const written: string[] = [];
-  const skipped: string[] = [];
-  const extraNotes: string[] = [];
-
-  if (existsSync(skillsDest) && !force) {
-    skipped.push(relative(projectPath, skillsDest));
-  } else {
-    const body = readFileSync(skillsSrc, "utf8");
-    mkdirSync(dirname(skillsDest), { recursive: true });
-    writeFileSync(skillsDest, body.startsWith("---") ? body : CLAUDE_SKILL_FRONTMATTER + body);
-    written.push(relative(projectPath, skillsDest));
-  }
-
-
+  const result: SetupResult = { written: [], skipped: [], notes: [] };
+  install(result, projectPath, skillsDest, force, () => readSkill("claude-code.md"));
 
   if (existsSync(commandsSrcDir)) {
     for (const file of readdirSync(commandsSrcDir)) {
       if (!file.endsWith(".md")) continue;
-      const src = join(commandsSrcDir, file);
-      const dest = join(commandsDestDir, file);
-      if (copyIfMissing(src, dest, force) === "wrote") written.push(relative(projectPath, dest));
-      else skipped.push(relative(projectPath, dest));
+      install(result, projectPath, join(commandsDestDir, file), force, () => readFileSync(join(commandsSrcDir, file), "utf8"));
     }
   }
 
@@ -99,30 +84,26 @@ function setupClaude(projectPath: string, force: boolean): SetupResult {
       })
     : [];
   if (staleCommands.length) {
-    extraNotes.push(
+    result.notes.push(
       `${staleCommands.join(", ")} still point at .claude/skills/storysync.md. Re-run with --force to update them.`,
     );
   }
   // Earlier versions wrote the flat path, which never loaded. Only suggest
   // removing it once nothing points at it any more.
   if (existsSync(legacySkillPath)) {
-    extraNotes.push(
+    result.notes.push(
       staleCommands.length
         ? `Then remove ${relative(projectPath, legacySkillPath)}: it predates the skill directory layout and is never loaded.`
         : `Remove ${relative(projectPath, legacySkillPath)}: it predates the skill directory layout and is never loaded.`,
     );
   }
 
-  return {
-    written,
-    skipped,
-    notes: [
-      ...extraNotes,
-      "Add Storybook MCP:  claude mcp add --transport http storybook http://localhost:6006/mcp",
-      "Add Figma plugin:    claude plugin install figma@claude-plugins-official",
-      "Then in Claude Code: /storysync-push <figma-file-key>",
-    ],
-  };
+  result.notes.push(
+    "Add Storybook MCP:  claude mcp add --transport http storybook http://localhost:6006/mcp",
+    "Add Figma plugin:    claude plugin install figma@claude-plugins-official",
+    "Then in Claude Code: /storysync-push <figma-file-key>",
+  );
+  return result;
 }
 
 /**
@@ -132,15 +113,10 @@ function setupClaude(projectPath: string, force: boolean): SetupResult {
  * the agent pulls it in when a request matches the description.
  */
 function setupCursor(projectPath: string, force: boolean): SetupResult {
-  const ruleSrc = join(PACKAGE_ROOT, "skills", "cursor.mdc");
   const ruleDest = join(projectPath, ".cursor", "rules", "storysync.mdc");
 
-  const written: string[] = [];
-  const skipped: string[] = [];
-  const extraNotes: string[] = [];
-
-  if (copyIfMissing(ruleSrc, ruleDest, force) === "wrote") written.push(relative(projectPath, ruleDest));
-  else skipped.push(relative(projectPath, ruleDest));
+  const result: SetupResult = { written: [], skipped: [], notes: [] };
+  install(result, projectPath, ruleDest, force, () => readSkill("cursor.mdc"));
 
   // Cursor also loads skills from .agents/skills and .claude/skills, so a copy
   // setup wrote for Codex or Claude Code reaches Cursor's agent too, with that
@@ -149,25 +125,33 @@ function setupCursor(projectPath: string, force: boolean): SetupResult {
   for (const [dir, editor] of [[".agents", "Codex"], [".claude", "Claude Code"]] as const) {
     const skill = join(projectPath, dir, "skills", "storysync");
     if (existsSync(skill)) {
-      extraNotes.push(`Cursor also loads ${relative(projectPath, skill)}, the ${editor} copy of this skill; its setup lines are for ${editor}, not Cursor.`);
+      result.notes.push(`Cursor also loads ${relative(projectPath, skill)}, the ${editor} copy of this skill; its setup lines are for ${editor}, not Cursor.`);
     }
   }
 
-  return {
-    written,
-    skipped,
-    notes: [
-      ...extraNotes,
-      "Add Storybook MCP to .cursor/mcp.json:",
-      "  { \"mcpServers\": { \"storybook\": { \"url\": \"http://localhost:6006/mcp\" } } }",
-      "Add Figma: in Cursor's Agent chat, run /add-plugin figma and sign in when prompted",
-      "Then in Agent chat say: \"Push my Storybook to Figma (file key: <key>)\"",
-    ],
-  };
+  result.notes.push(
+    "Add Storybook MCP to .cursor/mcp.json:",
+    "  { \"mcpServers\": { \"storybook\": { \"url\": \"http://localhost:6006/mcp\" } } }",
+    "Add Figma: in Cursor's Agent chat, run /add-plugin figma and sign in when prompted",
+    "Then in Agent chat say: \"Push my Storybook to Figma (file key: <key>)\"",
+  );
+  return result;
 }
 
 /** How the copy an earlier setup wrote into AGENTS.md begins. */
 const LEGACY_CODEX_HEADING = "# storysync — Storybook to Figma";
+
+/**
+ * The Codex skill: its own frontmatter and client setup, then the Claude
+ * skill's procedure from "## Tokens" down. One copy of the procedure, since
+ * the Codex one drifted when it was kept by hand.
+ */
+export function codexSkill(): string {
+  const claude = readSkill("claude-code.md");
+  const procedure = claude.indexOf("\n## Tokens\n");
+  if (procedure < 0) throw new Error('skills/claude-code.md has no "## Tokens" section, where the Codex skill takes its procedure from');
+  return readSkill("codex-head.md") + claude.slice(procedure + 1);
+}
 
 /**
  * Codex loads a skill from `.agents/skills/<name>/SKILL.md`, which carries its
@@ -177,37 +161,28 @@ const LEGACY_CODEX_HEADING = "# storysync — Storybook to Figma";
  * --force replaced the project's instructions with storysync's.
  */
 function setupCodex(projectPath: string, force: boolean): SetupResult {
-  const skillSrc = join(PACKAGE_ROOT, "skills", "codex.md");
   const skillDest = join(projectPath, ".agents", "skills", "storysync", "SKILL.md");
   const agentsPath = join(projectPath, "AGENTS.md");
 
-  const written: string[] = [];
-  const skipped: string[] = [];
-  const extraNotes: string[] = [];
-
-  if (copyIfMissing(skillSrc, skillDest, force) === "wrote") written.push(relative(projectPath, skillDest));
-  else skipped.push(relative(projectPath, skillDest));
+  const result: SetupResult = { written: [], skipped: [], notes: [] };
+  install(result, projectPath, skillDest, force, codexSkill);
 
   // AGENTS.md is loaded into every Codex session, so an old copy keeps
   // competing with the skill. It may hold the project's own instructions too,
   // so say what to remove rather than touching it.
   if (existsSync(agentsPath) && readFileSync(agentsPath, "utf8").startsWith(LEGACY_CODEX_HEADING)) {
-    extraNotes.push(
+    result.notes.push(
       `Remove the storysync instructions from ${relative(projectPath, agentsPath)}. An earlier setup wrote them there, and Codex now loads them from ${relative(projectPath, skillDest)}.`,
     );
   }
 
-  return {
-    written,
-    skipped,
-    notes: [
-      ...extraNotes,
-      "Add Storybook MCP:  codex mcp add storybook --url http://localhost:6006/mcp",
-      "Add Figma MCP:      codex mcp add figma --url https://mcp.figma.com/mcp   (or the Figma plugin, from /plugins)",
-      "Approve npx storysync when Codex asks to run it outside the sandbox: it needs Storybook on localhost and a browser",
-      "Then say: \"Push my Storybook to Figma (file key: <key>)\", or $storysync to name the skill",
-    ],
-  };
+  result.notes.push(
+    "Add Storybook MCP:  codex mcp add storybook --url http://localhost:6006/mcp",
+    "Add Figma MCP:      codex mcp add figma --url https://mcp.figma.com/mcp   (or the Figma plugin, from /plugins)",
+    "Approve npx storysync when Codex asks to run it outside the sandbox: it needs Storybook on localhost and a browser",
+    "Then say: \"Push my Storybook to Figma (file key: <key>)\", or $storysync to name the skill",
+  );
+  return result;
 }
 
 export function runSetup(client: Client, projectInput: string, force: boolean): void {

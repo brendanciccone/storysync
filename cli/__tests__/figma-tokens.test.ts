@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { alphaCalls, runFigmaTokens, variablesFromTokens } from "../figma-tokens.js";
 import type { FigmaTokensOptions, TokensPlan } from "../figma-tokens.js";
+import { codexSkill } from "../setup.js";
 import type { TokenExtractionResult } from "../tokens.js";
 import type { PlanAlpha } from "../tree-types.js";
 import { SHADCN_TOKENS, codeFor, mockFor, runPlan, variantsBySlug } from "./figma-build-harness.js";
@@ -509,10 +510,13 @@ test("CLI: figma tokens writes the plan, and says what it left out", () => {
   assert.match(text, /ask the user before removing any/);
 });
 
+/** An instruction file's text; for Codex's head, the skill setup joins from it. */
+const instruction = (root: string, file: string) => file === "skills/codex-head.md" ? codexSkill() : readFileSync(join(root, file), "utf8");
+
 test("skills: every skill and the push command send the calls figma tokens writes, write no variable code, and remove a variable only once the user confirms", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  for (const file of ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md"]) {
-    const text = readFileSync(join(root, file), "utf8");
+  for (const file of ["skills/claude-code.md", "skills/codex-head.md", "skills/cursor.mdc", "commands/storysync-push.md"]) {
+    const text = instruction(root, file);
     assert.match(text, /npx storysync figma tokens`?/, file);
     assert.match(text, /storysync tokens --json --project \. > \.storysync\/tokens\.json/, file);
     assert.match(text, /Never remove a variable on your own/, file);
@@ -523,8 +527,8 @@ test("skills: every skill and the push command send the calls figma tokens write
 
 test("skills: every skill, the push command and the reference send the plan's variables call first for its alpha variables, name the dark theme's own, make a root-only push's with --alpha, and say a bound paint takes its variable's Dark color and alpha", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  for (const file of ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md", "docs/reference.md"]) {
-    const text = readFileSync(join(root, file), "utf8");
+  for (const file of ["skills/claude-code.md", "skills/codex-head.md", "skills/cursor.mdc", "commands/storysync-push.md", "docs/reference.md"]) {
+    const text = instruction(root, file);
     assert.match(text, /destructive 10%/, file);
     assert.match(text, /destructive 10% dark 20%/, file);
     assert.match(text, /figma tokens wrote/, file);

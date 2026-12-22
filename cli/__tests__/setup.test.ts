@@ -879,9 +879,10 @@ test("setup --client codex says to remove the copy an earlier setup wrote to AGE
 });
 
 test("setup: the Codex skill carries the same procedure as the Claude skill", () => {
-  // The Codex copy was condensed by hand and drifted: it lost the variant
-  // naming rule, the readback's property names and its source default. Only
-  // the client setup above the procedure may differ.
+  // setup joins the Codex skill from its own head and the Claude skill's
+  // procedure. The Codex copy was once condensed by hand and drifted: it lost
+  // the variant naming rule, the readback's property names and its source
+  // default. Only the client setup above the procedure may differ.
   const project = tempProject();
   try {
     setupOutput(project, false, "claude");
