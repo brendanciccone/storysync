@@ -4,7 +4,7 @@ A small project for trying Storysync from start to finish. Storysync's own tests
 
 ## Run it
 
-You need Node 22+ and a Chromium-based browser. The install brings Storybook and `@storybook/addon-mcp`.
+You need Node 22.12 or later, which Storybook asks for, and a Chromium-based browser. The install brings Storybook and `@storybook/addon-mcp`.
 
 ```bash
 pnpm install

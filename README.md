@@ -128,7 +128,7 @@ Drift is any difference between your code and Figma. To look for it, run `/story
 
 To check it in CI, commit what a push saves: `.storysync/snaps/` and `.storysync/figma-readback.json`. Then run `npx storysync verify --strict-measured`, which exits 1 when they disagree.
 
-That check compares only those two files; it doesn't open Storybook or Figma. When your code changes, run `npx storysync snap --variants all` and commit what it writes. The check then fails until you push to Figma again. The readback holds only the components of the last push, so this works when one push covers everything in the snap.
+That check compares only those two files; it doesn't open Storybook or Figma. When your code changes, run `npx storysync snap --storybook http://localhost:6006 --variants all` with Storybook running, and commit what it writes. The check then fails until you push to Figma again. The readback holds only the components of the last push, so this works when one push covers everything in the snap.
 
 The [GitHub Action](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#github-action) catches tokens and components that changed in code since the baseline file you last committed.
 
