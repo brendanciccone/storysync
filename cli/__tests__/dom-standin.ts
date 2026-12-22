@@ -28,6 +28,8 @@ export interface FakeElementSpec {
   natural?: [number, number];
   /** Kept case, as an SVG element's tagName is: `clipPath`. */
   svg?: boolean;
+  /** Of `style`, what it sets itself, which a copy of it in a group the page made keeps; all of it, if not given. */
+  own?: Record<string, string>;
 }
 
 export interface FakeTextSpec {
@@ -61,6 +63,9 @@ const FAKE_DEFAULTS: Record<string, string> = {
   contain: "none", "content-visibility": "visible", "transform-style": "flat",
 };
 
+/** What an SVG element has from the one around it, where it sets none itself. */
+const INHERITED = ["color", "visibility", "fill", "fill-opacity", "fill-rule", "clip-rule", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset"];
+
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 class FakeRect {
@@ -69,6 +74,17 @@ class FakeRect {
   get top() { return this.y; }
   get right() { return this.x + this.width; }
   get bottom() { return this.y + this.height; }
+}
+
+/** A computed `transform`, `none` or a `matrix()`, and moved. */
+class FakeMatrix {
+  private readonly m: number[];
+  constructor(css: string) { this.m = /^matrix\((.*)\)$/.exec(css)?.[1].split(",").map(Number) ?? [1, 0, 0, 1, 0, 0]; }
+  translate(x: number, y: number): FakeMatrix {
+    const [a, b, c, d, e, f] = this.m;
+    return new FakeMatrix(`matrix(${[a, b, c, d, a * x + c * y + e, b * x + d * y + f].join(", ")})`);
+  }
+  toString(): string { return `matrix(${this.m.join(", ")})`; }
 }
 
 const asRect = (r: Rect | number[]) => new FakeRect(r[0], r[1], r[2], r[3]);
@@ -130,6 +146,9 @@ class FakeElement extends FakeNode {
   }
   get classList(): string[] { return (this.attrs.class ?? "").split(/\s+/).filter(Boolean); }
   get id(): string { return this.attrs.id ?? ""; }
+  /** Where a `<use>` puts its copy. */
+  get x() { return { baseVal: { value: Number(this.attrs.x ?? 0) } }; }
+  get y() { return { baseVal: { value: Number(this.attrs.y ?? 0) } }; }
   setAttribute(name: string, value: string): void { this.attrs[name] = value; }
   removeAttribute(name: string): void { delete this.attrs[name]; }
   hasAttribute(name: string): boolean { return name in this.attrs; }
@@ -154,6 +173,12 @@ class FakeElement extends FakeNode {
   appendChild(node: FakeElement): FakeElement {
     this.insertBefore(node, null);
     return node;
+  }
+  replaceWith(other: FakeElement): void {
+    const parent = this.parentElement!;
+    parent.childNodes[parent.childNodes.indexOf(this)] = other;
+    other.parentElement = parent;
+    this.parentElement = null;
   }
   remove(): void {
     const parent = this.parentElement;
@@ -200,6 +225,8 @@ class FakeWorld {
   moves = new Map<FakeElementSpec, Rect>();
   /** Elements the page made, other than stand-in spans: probes. */
   made = new Set<FakeElement>();
+  /** SVG groups the page made, to put a copy of an element in. */
+  groups = new Set<FakeElement>();
 }
 
 /** What getComputedStyle returns: getPropertyValue, camelCase properties, and the list of every property. */
@@ -231,10 +258,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
   const head = new FakeElement({ tag: "head", rect: [0, 0, 0, 0] }, world);
   const body = new FakeElement({ tag: "body", rect: [0, 0, 0, 0] }, world);
   const scope = globalThis as Record<string, unknown>;
-  const saved = Object.fromEntries(["document", "getComputedStyle", "Node", "HTMLElement", "DOMRect"].map((k) => [k, scope[k]]));
+  const saved = Object.fromEntries(["document", "getComputedStyle", "Node", "HTMLElement", "DOMRect", "DOMMatrix"].map((k) => [k, scope[k]]));
   scope.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
   scope.HTMLElement = FakeElement;
   scope.DOMRect = FakeRect;
+  scope.DOMMatrix = FakeMatrix;
   scope.getComputedStyle = (el: FakeElement, pseudo?: string) => {
     if (pseudo === "::placeholder") return computed({ color: el.spec.placeholderColor ?? "rgb(117, 117, 117)" });
     if (pseudo) {
@@ -243,7 +271,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
       if (!own || el.getAttribute("data-storysync-pseudo") === which) return computed({ content: "none" });
       return computed(own);
     }
-    if (world.standIns.has(el)) return computed(el.style.values);
+    if (world.standIns.has(el) || world.groups.has(el)) return computed(el.style.values);
+    if ([...world.groups].some((group) => group.contains(el))) {
+      const around = (scope.getComputedStyle as (e: FakeElement) => CSSStyleDeclaration)(el.parentElement!);
+      return computed({ ...Object.fromEntries(INHERITED.map((name) => [name, around.getPropertyValue(name)])), ...(el.spec.own ?? el.spec.style) });
+    }
     if (classColors && world.made.has(el)) {
       const parent = el.parentElement;
       const inherited = parent && world.made.has(parent) ? String((scope.getComputedStyle as (e: FakeElement) => Record<string, unknown>)(parent).color) : FAKE_DEFAULTS.color;
@@ -264,6 +296,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
       const made = new FakeElement({ tag, rect: [0, 0, 0, 0] }, world);
       if (tag === "span") world.standIns.add(made);
       else world.made.add(made);
+      return made;
+    },
+    createElementNS: (_: string, tag: string) => {
+      const made = new FakeElement({ tag, svg: true, rect: [0, 0, 0, 0] }, world);
+      world.groups.add(made);
       return made;
     },
   };

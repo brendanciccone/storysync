@@ -1142,12 +1142,71 @@ test("captureTreeInPage: an SVG's hidden groups and shapes are left out, but not
   assert.equal(serializeSvg(icon.svg!, [0, 0, 24, 24]).markup,
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><lineargradient id="b"></lineargradient><path d="M3 3"/></svg>');
   assert.equal(icon.shapes!.length, 1);
-  // A `<use>` draws a shape from a group that isn't displayed, which must still be there to draw.
-  const used = read([group({ display: "none" }, [path("M0 0", {}, { id: "a" }), path("M1 1")]), { tag: "use", svg: true, attrs: { href: "#a" }, rect: [0, 0, 4, 4] }]);
-  assert.match(serializeSvg(used.svg!, [0, 0, 24, 24]).markup, /<defs><path d="M0 0" id="a"[^>]*><\/path><\/defs><use href="#a"/);
-  assert.doesNotMatch(serializeSvg(used.svg!, [0, 0, 24, 24]).markup, /M1 1/);
   // An icon hidden whole is `vis: 0` on its node, and keeps its shapes.
   assert.equal(read([path("M0 0", { visibility: "hidden" })], { visibility: "hidden" }).svg!.kids!.length, 1);
+});
+
+/** An SVG element that sets `own` itself, and in the page computes to that and to `style`. */
+const svgEl = (tag: string, attrs: Record<string, string> = {}, own: Record<string, string> = {}, kids: FakeElementSpec[] = [], style: Record<string, string> = {}): FakeElementSpec =>
+  ({ tag, svg: true, attrs, rect: [0, 0, 4, 4], own, style: { ...style, ...own }, kids });
+/** A 24px icon holding `kids`, as snap stores it, once the page is seen to be as it was. */
+const readIcon = (kids: FakeElementSpec[], args: Partial<typeof TREE_ARGS> = {}) =>
+  inFakePage({ tag: "div", rect: [0, 0, 24, 24], kids: [svgEl("svg", {}, {}, kids)] }, (div) => {
+    const page = div.outerHTML;
+    const icon = captureTreeInPage(div, { ...TREE_ARGS, ...args }).root.kids[0] as RawTreeElement;
+    assert.equal(div.outerHTML, page);
+    const { markup, flags } = icon.svg ? serializeSvg(icon.svg, [0, 0, 24, 24]) : { markup: "", flags: [] };
+    return { drawn: markup.replace(/^<svg xmlns="[^"]*" width="24" height="24"|<\/svg>$/g, ""), flags, shapes: icon.shapes, svgElements: icon.svgElements };
+  });
+
+test("captureTreeInPage: a <use> of a hidden shape is kept as the shape it draws, in the shape's own paint and else the <use>'s", () => {
+  const [red, blue] = ["rgb(255, 0, 0)", "rgb(0, 0, 255)"];
+  for (const hides of [{ display: "none" }, { visibility: "hidden" }] as Record<string, string>[]) {
+    // What of the group's style each shape in it computes to.
+    const from = "visibility" in hides ? hides : {};
+    const read = (shape: FakeElementSpec, use: Record<string, string> = {}, attrs: Record<string, string> = {}) =>
+      readIcon([svgEl("g", {}, hides, [shape, svgEl("path", { d: "M1 1" }, {}, [], from)]), svgEl("use", { href: "#a", ...attrs }, use)]);
+    const path = (own: Record<string, string>, attrs = {}, around = {}) => svgEl("path", { id: "a", d: "M0 0", ...attrs }, own, [], { ...from, ...around });
+    // Paint by a class, which the file doesn't have, or by currentColor.
+    assert.deepEqual(read(path({ fill: red }, { class: "red" })), { drawn: ' fill="#ff0000"><path d="M0 0"/>', flags: [], shapes: [[0, 0, 4, 4]], svgElements: undefined });
+    assert.equal(read(path({ fill: "currentcolor" }, {}, { color: red }), { color: blue }).drawn, ' fill="#0000ff"><path d="M0 0"/>');
+    // The group's paint isn't the copy's: it has the <use>'s, a stroke's width and caps too.
+    assert.equal(read(path({}, {}, { fill: red, "stroke-width": "9px" }), { fill: "none", stroke: blue, "stroke-width": "2px", "stroke-linecap": "round" }).drawn,
+      ' fill="none" stroke="#0000ff" stroke-width="2" stroke-linecap="round"><path d="M0 0"/>');
+    // Where the <use> puts it, faded as it is.
+    assert.equal(read(path({ fill: red }), { transform: "matrix(2, 0, 0, 2, 0, 0)", opacity: "0.5" }, { x: "3", y: "6" }).drawn,
+      ' fill="#ff0000"><g transform="matrix(2 0 0 2 6 12)" opacity="0.5"><path d="M0 0"/></g>');
+    // Hidden itself, or by the <use>: nothing.
+    assert.equal(read(path({ visibility: "hidden" })).drawn, ">");
+    assert.equal(read(path({ fill: red }), { visibility: "hidden" }).drawn, ">");
+    // A clip path's <use> stays one, so what it names is there for it as written, and is not drawn.
+    const clip = [svgEl("clipPath", { id: "c" }, {}, [svgEl("use", { href: "#a" })])];
+    assert.deepEqual(readIcon([svgEl("g", {}, hides, [path({}), svgEl("path", { d: "M1 1" }, {}, [], from)]), ...clip]),
+      { drawn: '><defs><path id="a" d="M0 0"></path></defs><clippath id="c"><use href="#a"></use></clippath>', flags: ["defs", "clipPath"], shapes: [], svgElements: undefined });
+  }
+});
+
+test("captureTreeInPage: a <use> of a shape that shows, of a group or of another <use> is kept as what it draws too, and one of a definition as written", () => {
+  const [red, blue] = ["rgb(255, 0, 0)", "rgb(0, 0, 255)"];
+  const use = (id: string, attrs: Record<string, string> = {}, own: Record<string, string> = {}) => svgEl("use", { href: `#${id}`, ...attrs }, own);
+  // Its id isn't kept either, so three dots were one.
+  const dots = readIcon([svgEl("circle", { id: "a", r: "2" }, { fill: red }), use("a", { x: "8" }), use("a", { x: "16" })]);
+  assert.equal(dots.drawn, ' fill="#ff0000"><circle r="2"/><g transform="matrix(1 0 0 1 8 0)"><circle r="2"/></g><g transform="matrix(1 0 0 1 16 0)"><circle r="2"/></g>');
+  assert.equal(dots.shapes!.length, 3);
+  // A group's shapes, but for one it hides; and a <use> in it, whose shape has the first <use>'s paint through it.
+  const group = svgEl("g", { id: "b" }, {}, [svgEl("path", { d: "M1 1" }, { fill: red }), svgEl("path", { d: "M2 2" }, { display: "none" }), use("a", { y: "5" })]);
+  assert.equal(readIcon([svgEl("g", {}, { display: "none" }, [svgEl("path", { id: "a", d: "M0 0" }), group]), use("b", {}, { fill: blue })]).drawn,
+    '><path d="M1 1" fill="#ff0000"/><g transform="matrix(1 0 0 1 0 5)"><path d="M0 0" fill="#0000ff"/></g>');
+  // One that holds the <use>, or is that <use>'s by way of another, which the browser doesn't draw.
+  assert.equal(readIcon([svgEl("g", { id: "a" }, {}, [svgEl("path", { d: "M0 0" }), use("a", { x: "5" })])]).drawn, '><path d="M0 0"/>');
+  assert.equal(readIcon([svgEl("g", {}, { display: "none" }, [svgEl("g", { id: "a" }, {}, [use("b")]), svgEl("g", { id: "b" }, {}, [use("a")])]), use("a")]).drawn, ">");
+  // Ten of ten of ten: a picture instead, as an icon too big for its markup is.
+  const tens = ["a", "b", "c"].map((id, i, ids) => svgEl("g", { id }, {}, i ? Array.from({ length: 10 }, () => use(ids[i - 1])) : [svgEl("path", { d: "M0 0" })]));
+  assert.ok(readIcon([svgEl("g", {}, { display: "none" }, tens), use("c")], { maxSvgElements: 100 }).svgElements! > 100);
+  // A symbol, a definition and a sprite elsewhere on the page: as they were.
+  const kept = [svgEl("symbol", { id: "a" }, {}, [svgEl("path", { d: "M0 0" })]), svgEl("defs", {}, {}, [svgEl("path", { id: "b", d: "M1 1" })])];
+  assert.equal(readIcon([...kept, use("a"), use("b"), use("z")]).drawn,
+    '><symbol id="a"><path d="M0 0"></path></symbol><defs><path id="b" d="M1 1"></path></defs>' + ["a", "b", "z"].map((id) => `<use href="#${id}" fill="#000000" stroke="none"></use>`).join(""));
 });
 
 test("captureTreeInPage: a text takes the underline or line-through of an element around it, as far as the browser draws it", () => {

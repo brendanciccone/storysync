@@ -2768,12 +2768,13 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
   };
 
+  // What an SVG draws only by reference, kept as written.
+  const definitions = "defs, clipPath, mask, symbol, pattern, marker";
   const svgOf = (svg: Element): { svg?: RawSvgNode; shapes?: RawBox[]; svgElements?: number } => {
     const count = svg.getElementsByTagName("*").length;
     if (count > args.maxSvgElements) return { svgElements: count };
     if (!tree) return { svg: { tag: "svg", attrs: {}, kids: [] }, shapes: [] };
     const box = svg.getBoundingClientRect();
-    const hidden = "defs, clipPath, mask, symbol, pattern, marker";
     // The transform the browser draws `el` with, where its CSS gives it one
     // its attribute doesn't say, as `matrix()`: a spinner may turn each of
     // its bars with a style's rotate about the icon's center. Its
@@ -2877,11 +2878,10 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     // What isn't displayed or visible is left out: an icon may hold the glyph
     // of each of its states and hide all but one. `gone` is inside a group
     // that isn't displayed, which its children's own style doesn't say: what
-    // such a group defines stays, as a gradient, or a shape a `<use>` draws.
-    // `visibility` is each element's own, as a child may show in a hidden
-    // group; in an icon hidden whole, its node says so (`vis`).
+    // such a group defines stays, as a gradient. `visibility` is each
+    // element's own, as a child may show in a hidden group; in an icon hidden
+    // whole, its node says so (`vis`).
     const iconShows = getComputedStyle(svg).visibility === "visible";
-    const usedIds = new Set(Array.from(svg.querySelectorAll("use")).map((u) => (u.getAttribute("href") ?? u.getAttribute("xlink:href") ?? "").replace(/^#/, "")).filter(Boolean));
     const DRAWN = [...args.svgShapes, "text", "use", "image", "foreignObject"];
     let left = 0;
     const visit = (el: Element, gone = false): RawSvgNode | null => {
@@ -2891,7 +2891,6 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       if (group || DRAWN.includes(tag)) {
         const cs = getComputedStyle(el);
         const undisplayed = cs.display === "none";
-        if (gone && !undisplayed && usedIds.has(el.getAttribute("id") ?? "")) return { tag: "defs", attrs: {}, raw: `<defs>${el.outerHTML.replace(/>\s+</g, "><")}</defs>` };
         if (group && (gone || undisplayed)) {
           left++;
           const kids = Array.from(el.children).map((k) => visit(k, true)).filter((k): k is RawSvgNode => k !== null);
@@ -2933,7 +2932,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         }
         return { tag, attrs, paint };
       }
-      const drawn = (tag === "text" || tag === "use") && !el.closest(hidden);
+      const drawn = (tag === "text" || tag === "use") && !el.closest(definitions);
       return { tag, attrs: {}, raw: (drawn ? presented(el) : el.outerHTML).replace(/>\s+</g, "><") };
     };
     const attrs: Record<string, string> = {};
@@ -2944,7 +2943,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const kids = Array.from(svg.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
     const shapes = Array.from(svg.querySelectorAll(args.svgShapes.join(",")))
       .filter((s) => {
-        if (s.closest(hidden)) return false;
+        if (s.closest(definitions)) return false;
         for (let at = s.parentElement; at && at !== svg; at = at.parentElement) if (getComputedStyle(at).display === "none") return false;
         const cs = getComputedStyle(s);
         return cs.display !== "none" && cs.visibility === "visible" && (cs.fill !== "none" || cs.stroke !== "none");
@@ -2954,6 +2953,65 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         return [r.left - box.left, r.top - box.top, r.width, r.height] as RawBox;
       });
     return { svg: { tag: "svg", attrs, kids }, shapes };
+  };
+  // svgOf, with what each `<use>` of a shape or group draws in its place: a
+  // copy of it, shown or not where it is, in the `<use>`'s paint and color
+  // where it sets none. The markup keeps no id for the `<use>` to name, nor
+  // what is hidden. The copy is in the page while the icon is read, for the
+  // browser to say how it draws it.
+  const svgWithUses = (svg: Element): ReturnType<typeof svgOf> => {
+    const idOf = (use: Element) => (use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? "").replace(/^#/, "");
+    const uses = tree ? Array.from(svg.querySelectorAll("use")) : [];
+    const ids = new Set(uses.map(idOf));
+    const named = new Map<string, Element>();
+    if (uses.length) for (const el of Array.from(svg.getElementsByTagName("*"))) {
+      if (el.id && ids.has(el.id) && !named.has(el.id) && !el.closest(definitions)) named.set(el.id, el.cloneNode(true) as Element);
+    }
+    if (!named.size) return svgOf(svg);
+    const swapped: [copy: Element, use: Element][] = [];
+    try {
+      for (const use of uses) {
+        const id = idOf(use);
+        const from = named.get(id);
+        // Not in what is kept as written, as a clip path or a link is.
+        let at = use.parentElement!;
+        let around = use.id === id;
+        for (; at !== svg && at.tagName === "g"; at = at.parentElement!) around ||= at.id === id;
+        if (at !== svg || !from || ![...args.svgShapes, "g", "text", "use"].includes(from.tagName)) continue;
+        // svgOf then says how many there are.
+        if (svg.getElementsByTagName("*").length > args.maxSvgElements) break;
+        const copy = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        const cs = getComputedStyle(use);
+        // What svgOf reads of a group, and of a shape in one. All of its style took seconds for a page of icons.
+        for (const p of ["color", "display", "visibility", "transform-origin", "transform-box", "translate", "rotate", "scale", ...args.svgPaint]) {
+          copy.style.setProperty(p, cs.getPropertyValue(p));
+        }
+        const { x, y } = use as SVGUseElement;
+        copy.style.setProperty("transform", new DOMMatrix(cs.transform).translate(x.baseVal.value, y.baseVal.value).toString());
+        // A `<use>` inside what it names draws nothing.
+        if (around) copy.style.setProperty("display", "none");
+        else copy.appendChild(from.cloneNode(true));
+        use.replaceWith(copy);
+        swapped.push([copy, use]);
+        uses.push(...Array.from(copy.querySelectorAll("use")));
+      }
+      const read = svgOf(svg);
+      // What a `<use>` still there names, as in a clip path, where the markup lost it.
+      const lost: string[] = [];
+      const has = (node: RawSvgNode, id: string): boolean => node.raw?.includes(` id="${id}"`) || (node.kids ?? []).some((kid) => has(kid, id));
+      const left = read.svg ? Array.from(svg.querySelectorAll("use")) : [];
+      for (const use of left) {
+        const from = named.get(idOf(use));
+        if (!from || has(read.svg!, from.id)) continue;
+        named.delete(from.id);
+        lost.push(from.outerHTML.replace(/>\s+</g, "><"));
+        left.push(...Array.from(from.querySelectorAll("use")));
+      }
+      if (lost.length) read.svg!.kids!.unshift({ tag: "defs", attrs: {}, raw: `<defs>${lost.join("")}</defs>` });
+      return read;
+    } finally {
+      for (const [copy, use] of swapped) copy.replaceWith(use);
+    }
   };
 
   const pseudoOf = (el: Element, which: "before" | "after", elCs: CSSStyleDeclaration, rect: DOMRect): RawTreePseudo | null => {
@@ -3094,7 +3152,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     if (tag === "svg") {
       const lucide = classes.find((c) => c.startsWith("lucide-"));
       if (lucide) node.lucide = lucide;
-      return Object.assign(node, svgOf(el));
+      return Object.assign(node, svgWithUses(el));
     }
     if (tag === "img") {
       const img = el as HTMLImageElement;
