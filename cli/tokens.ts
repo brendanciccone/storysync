@@ -822,21 +822,14 @@ function withoutArrays(content: string, keys: string[]): string {
 function themeCollections(themeBlocks: ThemeBlocks, warnings: string[]): TokenCollection[] {
   const collections: TokenCollection[] = [];
 
-  const colorTokens = extractTailwindColors(themeBlocks, warnings);
-  if (colorTokens.length) collections.push({ category: "colors", tokens: colorTokens });
-
-  const spacingTokens = extractTailwindFlat(themeBlocks, "spacing", warnings);
-  if (spacingTokens.length) collections.push({ category: "spacing", tokens: spacingTokens });
-
-  const radiusTokens = extractTailwindFlat(themeBlocks, "borderRadius", warnings);
-  if (radiusTokens.length) collections.push({ category: "radius", tokens: radiusTokens });
-
-  const fontTokens = extractTailwindTypography(themeBlocks, warnings);
-  if (fontTokens.length) collections.push({ category: "typography", tokens: fontTokens });
-
-  const shadowTokens = extractTailwindFlat(themeBlocks, "boxShadow", warnings);
-  if (shadowTokens.length) collections.push({ category: "shadows", tokens: shadowTokens });
-
+  const add = (category: TokenCategory, tokens: TokenValue[]) => {
+    if (tokens.length) collections.push({ category, tokens });
+  };
+  add("colors", extractTailwindFlat(themeBlocks, "colors", warnings));
+  add("spacing", extractTailwindFlat(themeBlocks, "spacing", warnings));
+  add("radius", extractTailwindFlat(themeBlocks, "borderRadius", warnings));
+  add("typography", extractTailwindTypography(themeBlocks, warnings));
+  add("shadows", extractTailwindFlat(themeBlocks, "boxShadow", warnings));
   return collections;
 }
 
@@ -1542,21 +1535,9 @@ function findBalancedBlock(content: string, startPattern: RegExp): string | null
   return content.slice(braceStart, i);
 }
 
-function extractTailwindColors(blocks: ThemeBlocks, warnings: string[]): TokenValue[] {
-  const tokens: TokenValue[] = [];
-  // Try extend first, then root
-  for (const block of [blocks.extend, blocks.root]) {
-    if (!block) continue;
-    const colorsBlock = findPropertyBlock(block, "colors");
-    if (!colorsBlock) continue;
-    flattenObject(colorsBlock, "", tokens, "colors", warnings);
-    if (tokens.length) break;
-  }
-  return tokens;
-}
-
 function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): TokenValue[] {
   const tokens: TokenValue[] = [];
+  // Try extend first, then root
   for (const block of [blocks.extend, blocks.root]) {
     if (!block) continue;
     const propBlock = findPropertyBlock(block, key);
