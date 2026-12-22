@@ -12,7 +12,7 @@ import type { FakeArgType } from "./preview-standin.js";
 import {
   captureStory, browserInstallCommand, storybookErrorInPage, storyReadySelector, storyArgsInPage, applyStoryArgsInPage,
   captureTree, captureTreeInPage, drawingElementInPage, readStoryTreeInPage, thumbnailInPage, textFontStacksInPage, standInFontsInPage, standInsLoadedInPage, standInsMeasured,
-  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, uncoverInPage, unfadeInPage, aloneInPage, inkInPage, RENDERED_GRACE_MS,
+  storiesOwnInPage, readStoriesOwn, atRestInPage, endAnimationsInPage, fontsLoadingInPage, triggerOpenInPage, storyRenderedInPage, uncoverInPage, unfadeInPage, aloneInPage, inkInPage, RENDERED_GRACE_MS,
 } from "../snap-browser.js";
 import type { OpenMemory } from "../snap-browser.js";
 import { SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING, imageAssetId, rawPaint, serializeSvg } from "../snap-assets.js";
@@ -85,7 +85,6 @@ function measuredPage(box: { x: number; y: number; width: number; height: number
     ...LISTENS,
     goto: async () => null,
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     // Storybook's error display, settling and images: nothing to report.
     // The computed styles: none to speak of.
@@ -1130,7 +1129,6 @@ test("captureStory: with a tree, a root that draws nothing gives way to the near
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async (selector: string) => (selector === "#storybook-root" ? container : null),
     evaluateHandle: async () => ({ evaluate: async () => [], dispose: async () => {} }),
     // Nothing else reaches the photo: not a request of snap's own, nor a fetch in the page.
@@ -1190,7 +1188,6 @@ test("captureStory: a story that renders only an open dialog, into a portal, mea
       assert.ok(selector.includes('[role="dialog"]'), "the wait ends on the open dialog");
       return null;
     },
-    addStyleTag: async () => null,
     $: async (selector: string) => (selector === "#storybook-root" ? container : null),
     evaluateHandle: async (_fn: unknown, arg: unknown) => {
       found = arg;
@@ -1531,11 +1528,21 @@ test("captureTreeInPage: says which inputs draw a text of the browser's own", ()
   assert.deepEqual((raw.root.kids as RawTreeElement[]).map((k) => k.input!.drawn), [true, true, undefined, undefined]);
 });
 
-test("captureTreeInPage: says what a script still animates, as it may only be on its way in", () => {
-  const dot = (animated: boolean, more: Partial<FakeElementSpec> = {}): FakeElementSpec => ({ tag: "i", rect: [5, 5, 0, 0], offset: [10, 10], style: { transform: "matrix(0, 0, 0, 0, 0, 0)" }, animated, ...more });
+test("captureTreeInPage: says what a script still animates, as it may only be on its way in, and not what is held as its animation leaves it", () => {
+  const dot = (animated: FakeElementSpec["animated"], more: Partial<FakeElementSpec> = {}): FakeElementSpec => ({ tag: "i", rect: [5, 5, 0, 0], offset: [10, 10], style: { transform: "matrix(0, 0, 0, 0, 0, 0)" }, animated, ...more });
   const icon = { tag: "svg", svg: true, style: { transform: "matrix(0, 0, 0, 0, 0, 0)", width: "10px", height: "10px" } };
   const read = readTree({ tag: "div", rect: [0, 0, 20, 20], kids: [dot(true), dot(false), dot(true, icon), dot(false, icon)] })!.root.kids as RawTreeElement[];
   assert.deepEqual(read.map((el) => el.cs["animation-fill-mode"]), ["both", undefined, "both", undefined]);
+
+  // Its own `forwards` says the same of one that never ends, but one that ended at no size stays there.
+  const style = { transform: "matrix(0, 0, 0, 0, 0, 0)", "animation-fill-mode": "forwards" };
+  const after = (held?: string) => ({ content: '""', position: "absolute", left: "0px", top: "0px", width: "8px", height: "8px", "background-color": "rgb(0, 0, 0)", ...style, ...(held && { held }) });
+  const host = (held?: string): FakeElementSpec => ({ tag: "b", rect: [0, 0, 20, 20], after: after(held) });
+  // Nor does one that another animation brings in for good, as a dot that fades in and then bounces.
+  const bounces = { ...style, "animation-iteration-count": "1, infinite" };
+  const ended = readTree({ tag: "div", rect: [0, 0, 20, 20], kids: [dot("held", { style }), dot(false, { style }), dot("held", { style: bounces }), host("yes"), { ...host(), kids: [host("yes")] }] })!.root.kids as RawTreeElement[];
+  const fills = ended.map((el) => (el.tag === "b" ? el.kids.at(-1) as RawTreePseudo : el).cs["animation-fill-mode"]);
+  assert.deepEqual(fills, ["none", "forwards", "both", undefined, "forwards"]);
 });
 
 test("captureTreeInPage: says which controls may draw something in them a page can't read: a restyled one's parts, its mark, and a progress bar", () => {
@@ -2012,7 +2019,8 @@ test("captureStory: a trigger nothing opens is measured as it is, after every wa
     kind: "closed-trigger", element: 'button[data-slot="dialog-trigger"]',
     reason: "clicking it, hovering over it, focusing it and right-clicking it opened nothing within 40ms each",
   }]);
-  assert.deepEqual(done, ["click", ...UNDONE, "hover", ...UNDONE, "focus", ...UNDONE, "contextmenu", ...UNDONE]);
+  // Then brought to rest again, as an arg set and reset mounts a story that is not.
+  assert.deepEqual(done, ["click", ...UNDONE, "hover", ...UNDONE, "focus", ...UNDONE, "contextmenu", ...UNDONE, "settled"]);
 });
 
 test("captureStory: the note says when a trigger opened but showed nothing outside the story's root, or a way failed", async () => {
@@ -2064,7 +2072,7 @@ test("captureStory: a way that leaves the trigger open, with nothing to measure,
     kind: "closed-trigger", element: 'button[data-slot="dialog-trigger"]',
     reason: "clicking it opened it, but snap found nothing it opened to measure; it stayed open, though snap mounted the story again",
   }]);
-  assert.deepEqual(open.done, ["click", ...UNDONE, "remount"]);
+  assert.deepEqual(open.done, ["click", ...UNDONE, "remount", "settled"]);
 });
 
 test("captureStory: with --no-open-overlays, a closed trigger is measured untouched, and the note says snap was told so", async () => {
@@ -2092,7 +2100,7 @@ test("captureStory: a select's field is clicked open and its listbox measured; o
   assert.deepEqual(asIs.unopened, { element: 'button[data-slot="select-trigger"]', reason: "clicking it opened nothing within 40ms" });
   assert.equal(opened.unopened, undefined);
   // Clicked, and nothing else: closed, the field is the component.
-  assert.deepEqual(shut.done, ["click", ...UNDONE]);
+  assert.deepEqual(shut.done, ["click", ...UNDONE, "settled"]);
 });
 
 test("captureStory: a later variant of a story tries the way that opened an earlier one alone, and where none did, only the first way again", async () => {
@@ -2109,7 +2117,7 @@ test("captureStory: a later variant of a story tries the way that opened an earl
   // A variant it doesn't open, a disabled one, isn't tried every other way.
   const disabled = overlayPage({ marks: DIALOG_TRIGGER, opensOn: [] });
   const shut = await captureStory(disabled.page, URL_OF, opts);
-  assert.deepEqual(disabled.done, ["hover", ...UNDONE]);
+  assert.deepEqual(disabled.done, ["hover", ...UNDONE, "settled"]);
   assert.equal(shut.notes[0].kind === "closed-trigger" && shut.notes[0].reason,
     "hovering over it opened nothing within 40ms; snap tried no other way, as hovering over it opened an earlier variant");
 
@@ -2119,7 +2127,7 @@ test("captureStory: a later variant of a story tries the way that opened an earl
   const all = await captureStory(none.page, URL_OF, opts);
   const again = overlayPage({ marks: DIALOG_TRIGGER, opensOn: [] });
   const later = await captureStory(again.page, URL_OF, opts);
-  assert.deepEqual(again.done, ["click", ...UNDONE]);
+  assert.deepEqual(again.done, ["click", ...UNDONE, "settled"]);
   assert.deepEqual(later.notes, all.notes);
   // Where the first way opens it this time, it is remembered as the way.
   const opens = overlayPage({ marks: DIALOG_TRIGGER, opensOn: ["click"] });
@@ -2140,30 +2148,255 @@ test("triggerOpenInPage: ARIA's, Radix's and Base UI's marks of an open trigger"
   assert.equal(triggerOpenInPage(el({})), false);
 });
 
-test("overlaySettledInPage: waits out the animations that end, not one that repeats forever, then for boxes that stay put", async () => {
+/** A page for endAnimationsInPage: each element by name, with its computed style (`box` is where it is), how many it holds, and its animations, each with the style it ends in. Read afresh, so a test may change it. */
+function animatedPage(specs: Record<string, {
+  style?: Record<string, string>; pseudo?: string; holds?: number;
+  animations?: { to: Record<string, string>; ends?: number; playState?: string; timeline?: object | null; important?: boolean }[];
+}>) {
+  type Effect = { target: object; pseudoElement: string | null; to: Record<string, string>; getComputedTiming: () => object };
+  class Css {
+    constructor(readonly effect: Effect, readonly playState: string, readonly timeline: object | null, readonly important: boolean) {}
+    cancel() { canceled.add(this); }
+  }
+  class Copy {
+    id = "";
+    constructor(readonly effect: Effect) {}
+    finish() { held.add(this); }
+    cancel() { held.delete(this); }
+  }
+  const [held, canceled, made] = [new Set<Copy>(), new Set<Css>(), new Map<string, Css>()];
+  const [adopted, heard, clock] = [[] as { disabled: boolean }[], {} as Record<string, (event: object) => void>, {}];
+  const elements: Record<string, object> = Object.fromEntries(Object.keys(specs).map((name) => [name, {
+    children: { length: specs[name].holds ?? 0 },
+    getBoundingClientRect() {
+      const [left, top, width, height] = styleOf(this).box.split(" ").map(Number);
+      return { left, top, right: left + width, bottom: top + height };
+    },
+  }]));
+  const nameOf = (el: object) => Object.keys(specs).find((name) => elements[name] === el)!;
+  const styleOf = (el: object, pseudo: string | null = null): Record<string, string> => {
+    const ends = [...held].filter(({ effect }) => effect.target === el && effect.pseudoElement === (pseudo || null)).map(({ effect }) => effect.to);
+    const { style, animations = [] } = specs[nameOf(el)];
+    return Object.assign({
+      display: "block", visibility: "visible", opacity: "1", width: "100px", height: "20px", transform: "none", scale: "none", strokeDasharray: "none", strokeDashoffset: "0px", overflow: "visible",
+      animationName: animations.some((a) => a.important) ? "its-own" : "none", box: "0 0 100 20",
+    }, style, ...ends);
+  };
+  const animations = () => Object.keys(specs).flatMap((name) => (specs[name].animations ?? []).map(({ to, ends = 500, playState = "running", timeline = clock, important = false }, i) => {
+    const effect = { target: elements[name], pseudoElement: specs[name].pseudo ?? null, to, getComputedTiming: () => ({ endTime: ends }) };
+    if (!made.has(name + i)) made.set(name + i, new Css(effect, playState, timeline, important));
+    return made.get(name + i)!;
+  })).filter((a) => !canceled.has(a));
+  const scope: Record<string, unknown> = {
+    CSSAnimation: Css, Animation: Copy, KeyframeEffect: function (of: Effect) { return of; }, CSSStyleSheet: class { disabled = false; replaceSync() {} },
+    DOMMatrix: class { a = 1; b = 0; c = 0; d = 1; constructor(css: string) { if (css === "scaleX(0)") this.a = 0; } },
+    getComputedStyle: styleOf, innerWidth: 1280, innerHeight: 720,
+    window: { addEventListener: (type: string, listener: (event: object) => void) => { heard[type] = listener; } },
+    document: {
+      timeline: clock, adoptedStyleSheets: adopted,
+      // What a style stops is no animation, unless it is set !important; what is held still is.
+      getAnimations: () => [...animations().filter((a) => a.important || !adopted.some((sheet) => !sheet.disabled)), ...held],
+    },
+  };
+  const run = <T>(fn: () => T): T => {
+    const page = globalThis as Record<string, unknown>;
+    const saved = Object.keys(scope).map((name) => [name, page[name]] as const);
+    Object.assign(page, scope);
+    try {
+      return fn();
+    } finally {
+      for (const [name, value] of saved) value === undefined ? delete page[name] : page[name] = value;
+    }
+  };
+  return {
+    adopted, canceled,
+    end: () => {
+      run(() => endAnimationsInPage({ css: "", soonMs: 2000 }));
+      return Object.fromEntries(Object.keys(specs).map((name) => [name, styleOf(elements[name], specs[name].pseudo)]));
+    },
+    /** Whether the page hears that an animation started or ended, or, not trusted, that its own script says so. */
+    hears: (type: string, name: string, isTrusted = true) => {
+      let told = true;
+      run(() => heard[type]({ isTrusted, target: elements[name], pseudoElement: "", stopImmediatePropagation: () => { told = false; } }));
+      return told;
+    },
+  };
+}
+
+test("endAnimationsInPage: what an animation fades in is held as it ends, and what repeats, is paused or isn't timed is as if it never ran", () => {
+  const animations = [{ to: { opacity: "1" } }];
+  const style = { opacity: "0" };
+  const page = animatedPage({
+    card: { style, animations },
+    // Its second ends over its first.
+    both: { style, animations: [...animations, { to: { opacity: "0.5" } }] },
+    after: { pseudo: "::after", style, animations },
+    late: { style, animations: [{ ...animations[0], ends: 3000 }] },
+    spinner: { style, animations: [{ ...animations[0], ends: Infinity }] },
+    paused: { style, animations: [{ ...animations[0], playState: "paused" }] },
+    // Moved by scrolling, or by nothing.
+    scrolled: { style, animations: [{ ...animations[0], timeline: {} }] },
+    untimed: { style, animations: [{ ...animations[0], timeline: null }] },
+  });
+  assert.deepEqual(Object.values(page.end()).map((css) => css.opacity), ["1", "0.5", "1", "1", "0", "0", "0", "0"]);
+  assert.deepEqual(page.adopted.map((sheet) => sheet.disabled), [false]);
+});
+
+test("endAnimationsInPage: what hides what it is on isn't held, nor what takes long on what shows without it, as a toast's countdown does", () => {
+  type Spec = Parameters<typeof animatedPage>[0][string];
+  const held = (to: Record<string, string>, ends: number, { animations = [], ...spec }: Spec = {}) =>
+    animatedPage({ bar: { ...spec, animations: [...animations, { to: { ...to, color: "red" }, ends }] } }).end().bar.color === "red";
+  // Each way to hide it, the last two by sliding it out of the window.
+  const ways: Record<string, string>[] = [
+    { display: "none" }, { visibility: "hidden" }, { opacity: "0" }, { opacity: "0.001" }, { width: "0px" }, { height: "0px" }, { transform: "scaleX(0)" }, { scale: "0 1" }, { box: "-100 0 100 20" }, { box: "0 720 100 20" },
+  ];
+  for (const to of ways) assert.deepEqual([held(to, 300), held(to, 5000)], [false, false], JSON.stringify(to));
+  assert.equal(held({ strokeDashoffset: "138px" }, 300, { style: { strokeDasharray: "138px, 138px" } }), false);
+  // Nor on what is hidden all along.
+  assert.deepEqual([300, 5000].map((ends) => held({ visibility: "hidden" }, ends, { style: { opacity: "0" } })), [false, false]);
+  // One of no size shows what sticks out of it.
+  assert.deepEqual([1, 0].map((holds) => held({ height: "20px" }, 5000, { style: { height: "0px" }, holds })), [false, true]);
+  // One that changes what shows is held where it is soon over.
+  assert.deepEqual([held({}, 300), held({}, 5000)], [true, false]);
+  // What one brings in late is held with all that comes with it, less one that hides it again.
+  const late = { style: { opacity: "0" }, animations: [{ to: { opacity: "1" }, ends: 3000 }] };
+  assert.deepEqual([held({}, 3500, late), held({ opacity: "0" }, 6000, late)], [true, false]);
+});
+
+test("endAnimationsInPage: the page isn't told of an end snap brought about, and a second run holds what has come since and lets go of what went", () => {
+  const animations = [{ to: { opacity: "1" } }];
+  const style = { opacity: "0" };
+  const specs: Parameters<typeof animatedPage>[0] = { card: { style, animations }, late: { style } };
+  const page = animatedPage(specs);
+  const shown = () => Object.values(page.end()).map((css) => css.opacity);
+  assert.deepEqual(shown(), ["1", "0"]);
+  assert.deepEqual(["animationstart", "animationend"].map((type) => page.hears(type, "card")), [false, false]);
+  assert.equal(page.hears("animationend", "card", false), true);
+  specs.late.animations = animations;
+  delete specs.card.animations;
+  // Even where the page has put its own styles in place of snap's.
+  page.adopted.length = 0;
+  assert.deepEqual(shown(), ["0", "1"]);
+  assert.equal(page.adopted.length, 1);
+});
+
+test("endAnimationsInPage: one set !important, which no style stops, is stopped where it repeats, and runs to its end, which the page hears of, where it has one", () => {
+  const important = true;
+  const page = animatedPage({ spinner: { animations: [{ to: {}, ends: Infinity, important }] }, card: { style: { opacity: "0" }, animations: [{ to: { opacity: "1" }, important }] } });
+  assert.equal(page.end().card.opacity, "0");
+  assert.equal(page.end().card.opacity, "0");
+  assert.deepEqual([...page.canceled].map((a) => a.effect.getComputedTiming()), [{ endTime: Infinity }]);
+  assert.equal(page.hears("animationend", "card"), true);
+});
+
+/** Runs `fn` with a `document` whose text is set in `faces`, and frames a millisecond apart. */
+async function withFonts<T>(faces: { family: string; status: string }[], fn: () => Promise<T>, status = () => (faces.some((face) => face.status === "loading") ? "loading" : "loaded")): Promise<T> {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = [scope.document, scope.requestAnimationFrame];
+  const fonts = faces.map((face) => Object.assign(face, { style: "normal", weight: "400", unicodeRange: "U+0-10FFFF" }));
+  scope.document = { fonts: Object.defineProperty(fonts, "status", { get: status }) };
+  scope.requestAnimationFrame = (cb: () => void) => { setTimeout(cb, 1); };
+  try {
+    return await fn();
+  } finally {
+    [scope.document, scope.requestAnimationFrame] = saved;
+  }
+}
+
+test("fontsLoadingInPage: waits for the page's fonts, each no longer than it is given", async () => {
+  const face = (family: string, status = "loading") => ({ family, status });
+  const NEVER = "Never normal 400 U+0-10FFFF";
+  // One that comes, and one the page is laid out in only a while after.
+  const slow = face("Slow");
+  setTimeout(() => { slow.status = "loaded"; }, 20);
+  assert.deepEqual(await withFonts([slow], () => fontsLoadingInPage({ ms: 10_000, shares: {} })), []);
+  let laidOut = false;
+  setTimeout(() => { laidOut = true; }, 20);
+  assert.deepEqual(await withFonts([face("Slow", "loaded")], () => fontsLoadingInPage({ ms: 10_000, shares: {} }), () => (laidOut ? "loaded" : "loading")), []);
+  assert.ok(laidOut);
+  // Nor is it waited for without end where the page no longer lists what it waits for.
+  assert.deepEqual(await withFonts([], () => fontsLoadingInPage({ ms: 20, shares: {} }), () => "loading"), [""]);
+
+  const timed = async (faces: { family: string; status: string }[], ms: number, shares: Record<string, number>) => {
+    const started = performance.now();
+    const loading = await withFonts(faces, () => fontsLoadingInPage({ ms, shares }));
+    return { loading, took: performance.now() - started };
+  };
+  const first = await timed([face("Never")], 40, {});
+  assert.deepEqual([first.loading, first.took >= 40], [[NEVER], true]);
+  // One that has hung before is waited for less, though not where another still loads.
+  const again = await timed([face("Never")], 60_000, { [NEVER]: 0.0005 });
+  assert.deepEqual([again.loading, again.took < 5000], [[NEVER], true]);
+  assert.ok((await timed([face("Never"), face("Slow")], 40, { [NEVER]: 0.001 })).took >= 40);
+});
+
+test("captureStory: a font that never loads is waited for within --timeout, less each time, and no picture waits for it", async () => {
+  // Every variant in that font waited for as long as snap ran.
+  const NO_WAIT = "PW_TEST_SCREENSHOT_NO_FONTS_READY";
+  const saved = process.env[NO_WAIT];
+  delete process.env[NO_WAIT];
+  try {
+    const seen: unknown[] = [];
+    for (const status of ["loaded", "loading", "loading", "loading"]) {
+      const { page } = measuredPage({ x: 0, y: 0, width: 40, height: 20 }, async () => {
+        seen.push(process.env[NO_WAIT]);
+        return Buffer.from("png");
+      });
+      const stand = page as unknown as { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> };
+      const evaluate = stand.evaluate;
+      // What waits for fonts runs as it would in the page.
+      stand.evaluate = async (fn, arg) => {
+        if (fn !== fontsLoadingInPage) return evaluate(fn, arg);
+        const { ms, shares } = arg as { ms: number; shares: Record<string, number> };
+        seen.push(ms * (shares["Hangs normal 400 U+0-10FFFF"] ?? 1));
+        return fontsLoadingInPage({ ms, shares });
+      };
+      const result = await withFonts([{ family: "Hangs", status }], () => captureStory(page, "http://localhost:6006/iframe.html?id=x", { ...SHOT, timeoutMs: 100 }));
+      assert.equal(result.status, "ok");
+    }
+    assert.deepEqual(seen, [100, undefined, 100, "1", 50, "1", 25, "1"]);
+  } finally {
+    if (saved === undefined) delete process.env[NO_WAIT];
+    else process.env[NO_WAIT] = saved;
+  }
+});
+
+test("atRestInPage: waits out the animations that end, not one that repeats forever, then for markup, boxes and canvases that stay as they are, and says whether they did all along", async () => {
   const scope = globalThis as unknown as { requestAnimationFrame?: (cb: () => void) => void };
   scope.requestAnimationFrame = (cb) => { setTimeout(cb, 1); };
+  const now = Date.now;
+  const box = { x: 0, y: 0, width: 1, height: 1 };
+  const page = (more: object) => Object.defineProperties({ outerHTML: "<b></b>", getAnimations: () => [], getBoundingClientRect: () => box, querySelectorAll: () => [] }, Object.getOwnPropertyDescriptors(more)) as unknown as Element;
   try {
-    let ended = false;
-    const finite = { playState: "running", effect: { getComputedTiming: () => ({ endTime: 150 }) }, finished: new Promise((r) => setTimeout(() => { ended = true; finite.playState = "finished"; r(null); }, 30)) };
-    const forever = { playState: "running", effect: { getComputedTiming: () => ({ endTime: Infinity }) }, finished: new Promise(() => {}) };
-    // A box that moves twice as it is placed, then stays.
+    // As a story that sets the date to stand still leaves it.
+    Date.now = () => 0;
+    const running = (endTime: number) => ({ playState: "running", effect: { getComputedTiming: () => ({ endTime }) } });
+    const [finite, forever] = [running(150), running(Infinity)];
+    setTimeout(() => { finite.playState = "finished"; }, 30);
+    // A box that moves twice as it is placed, then stays, and a number that counts up after it, every second frame.
     let reads = 0;
-    const el = {
+    const counts = page({
+      get outerHTML() { return `<b>${Math.min(reads >> 1, 4)}</b>`; },
       getAnimations: () => [finite, forever],
-      getBoundingClientRect: () => ({ x: reads++ < 3 ? reads : 3, y: 0, width: 100, height: 40 }),
-      querySelectorAll: () => [],
-    } as unknown as Element;
-    assert.equal(await overlaySettledInPage(el, { ms: 2000, frames: 3 }), true);
-    assert.equal(ended, true, "the animation that ends was waited for");
+      getBoundingClientRect: () => ({ ...box, x: reads++ < 3 ? reads : 3 }),
+    });
+    assert.equal(await atRestInPage({ ms: 2000, frames: 3 }, counts), false);
+    assert.equal(finite.playState, "finished", "the animation that ends was waited for");
+    assert.ok(reads >= 8, "it was still counting");
+    assert.equal(await atRestInPage({ ms: 2000, frames: 3 }, counts), true);
+
+    // A chart that draws its bars on a canvas, beside one that can't be read.
+    let drawn = 0;
+    const canvas = (toDataURL: () => string) => ({ tagName: "CANVAS", getBoundingClientRect: () => box, toDataURL });
+    const chart = page({ querySelectorAll: () => [canvas(() => String(Math.min(++drawn, 8))), canvas(() => { throw new Error("tainted"); })] });
+    assert.equal(await atRestInPage({ ms: 2000, frames: 3 }, chart), false);
+    assert.ok(drawn >= 8, "it was still drawing");
 
     // One that never stays put is given up on once the time runs out.
     let x = 0;
-    const restless = { getAnimations: () => [], getBoundingClientRect: () => ({ x: x++, y: 0, width: 1, height: 1 }), querySelectorAll: () => [] } as unknown as Element;
-    const started = Date.now();
-    assert.equal(await overlaySettledInPage(restless, { ms: 60, frames: 3 }), false);
-    assert.ok(Date.now() - started < 1000);
+    assert.equal(await atRestInPage({ ms: 60, frames: 3 }, page({ getBoundingClientRect: () => ({ ...box, x: x++ }) })), false);
   } finally {
+    Date.now = now;
     delete scope.requestAnimationFrame;
   }
 });

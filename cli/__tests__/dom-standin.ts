@@ -17,17 +17,17 @@ export interface FakeElementSpec {
   style?: Record<string, string>;
   rect: Rect;
   kids?: (FakeElementSpec | FakeTextSpec)[];
-  /** Computed style of ::before and ::after; `standIn` is the rect a stand-in span for it measures. */
-  before?: Record<string, string> & { standIn?: string };
-  after?: Record<string, string> & { standIn?: string };
+  /** Computed style of ::before and ::after; `standIn` is the rect a stand-in span for it measures, and `held` whether snap holds it as an animation leaves it. */
+  before?: Record<string, string> & { standIn?: string; held?: string };
+  after?: Record<string, string> & { standIn?: string; held?: string };
   /** For an input: its value and placeholder, and ::placeholder's color. */
   value?: string;
   placeholderColor?: string;
   offset?: [number, number];
   /** For an image: its pixel size. */
   natural?: [number, number];
-  /** Whether a script animates it. */
-  animated?: boolean;
+  /** Whether a script animates it, or snap holds it as an animation of its own leaves it. */
+  animated?: boolean | "held";
   /** For a progress bar: how far it is, or -1 where it doesn't say. */
   position?: number;
   /** A dialog open by showModal(). */
@@ -172,7 +172,12 @@ class FakeElement extends FakeNode {
     return asRect(this.spec.rect);
   }
   getClientRects(): FakeRect[] { return [this.getBoundingClientRect()]; }
-  getAnimations(): object[] { return this.spec.animated ? [{}] : []; }
+  getAnimations({ subtree = false } = {}): object[] {
+    const animation = (id: string, pseudoElement: string | null = null) => ({ id, effect: { target: this, pseudoElement } });
+    const parts = (["before", "after"] as const).filter((which) => subtree && this.spec[which]?.held).map((which) => animation("storysync", `::${which}`));
+    const inside = subtree ? this.children.flatMap((kid) => kid.getAnimations({ subtree })) : [];
+    return [...(this.spec.animated ? [animation(this.spec.animated === "held" ? "storysync" : "")] : []), ...parts, ...inside];
+  }
   insertBefore(node: FakeElement, before: FakeNode | null): void {
     node.parentElement = this;
     const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;

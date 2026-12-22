@@ -59,7 +59,7 @@ export const TREE_PROPERTY_DEFAULTS: Readonly<Record<string, string>> = {
   // What else makes an element the containing block of fixed and absolute ones: see holdsFixed.
   translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none",
   "will-change": "auto", contain: "none", "content-visibility": "visible", "transform-style": "flat",
-  // Its animations are over by then (settle, in snap-browser.ts), but this says one was to leave it as it ended: see isBroughtIn.
+  // Says that what brings it in may be an animation it is measured without, as one that repeats forever is: see isBroughtIn.
   "animation-fill-mode": "none",
 };
 
@@ -960,7 +960,7 @@ const hasArea = ([, , w, h]: Box | readonly number[]) => w > 0.01 && h > 0.01;
 /** Whether a shadow of its own spreads, as a ring does, which Figma draws only on a frame that nothing in it draws past (spreadDrawn in figma-code.ts). */
 export const shadowSpreads = (el: RawTreeElement) => parseBoxShadow(reader(el.cs)("box-shadow")).some((shadow) => shadow.spread !== 0);
 
-/** Whether an animation brings it in and leaves it as it ends, not as its style without one, which is what is read. */
+/** Whether what brings it in may be an animation it is measured without: one that repeats forever, or a script's. One that ends is held there, and says `none` (captureTreeInPage). */
 const isBroughtIn = (css: Css) => /forwards|both/.test(css("animation-fill-mode"));
 
 /**
@@ -992,7 +992,8 @@ function shapeTransform(value: string): string | null {
   const m3 = /^matrix3d\(([^)]*)\)$/.exec(value);
   if (m3) {
     const v = m3[1].split(",").map((x) => Number(x.trim()));
-    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    // Its third column, as `perspective()` leaves one, moves nothing flat.
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0];
     if (identity.every((want, i) => v[i] === want) && v[15] === 1) return null;
   }
   return value;

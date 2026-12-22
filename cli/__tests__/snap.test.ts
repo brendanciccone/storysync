@@ -1029,7 +1029,6 @@ test("runSnap: a story that times out after it loaded is not tried again", async
     on: () => {}, off: () => {},
     goto: async () => { navigations++; return null; },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (_fn: unknown, arg?: unknown) => (arg ? {} : null),
   };
@@ -1053,7 +1052,6 @@ function screenshotPage(onNavigate: () => void = () => {}) {
     on: () => {}, off: () => {},
     goto: async () => { onNavigate(); return null; },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => {
       let described = false;
       return {
@@ -1373,7 +1371,6 @@ function badgeBrowser(configure: (args: Record<string, unknown>) => Omit<Paramet
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (fn: unknown, arg?: unknown) => {
       if (fn === storyArgsInPage || fn === applyStoryArgsInPage) return inPage(fake.preview, () => (fn as (a: unknown) => Promise<unknown>)(arg));
@@ -1626,7 +1623,6 @@ function treeBrowser(opts: {
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (fn: unknown, arg?: unknown) => {
       if (fn === storiesOwnInPage && readFails-- > 0) throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");

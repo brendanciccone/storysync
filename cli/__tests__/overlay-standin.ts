@@ -6,7 +6,7 @@ import type { Page } from "playwright-core";
 import { fakePreview, inPage, urlArgs } from "./preview-standin.js";
 import type { FakeArgType } from "./preview-standin.js";
 import {
-  applyStoryArgsInPage, blurInPage, captureTreeInPage, goneInPage, overlaySettledInPage, readStoryTreeInPage, storyArgsInPage, storybookErrorInPage,
+  applyStoryArgsInPage, atRestInPage, blurInPage, captureTreeInPage, goneInPage, readStoryTreeInPage, storyArgsInPage, storybookErrorInPage,
   triggerOpenInPage,
 } from "../snap-browser.js";
 import type { StoryNode } from "../snap-normalize.js";
@@ -65,10 +65,6 @@ export function overlayPage(opts: {
   const content = opts.content ?? { slot: "dialog-content", role: "dialog" };
   const contentHandle = {
     evaluate: async (fn: unknown, arg?: unknown) => {
-      if (fn === overlaySettledInPage) {
-        done.push("settled");
-        return true;
-      }
       if (fn === captureTreeInPage) {
         treeArgs.push(arg as { around?: boolean });
         return { root: { k: "e", tag: "div", box: [0, 0, 448, 170], cs: {}, path: [], kids: [] }, fonts: {} };
@@ -142,7 +138,6 @@ export function overlayPage(opts: {
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async (selector: string) => (selector === "#storybook-root" ? container : null),
     evaluateHandle: async (_fn: unknown, arg?: unknown) => (arg === undefined
       ? { asElement: () => probe, dispose: async () => {} }
@@ -153,6 +148,11 @@ export function overlayPage(opts: {
       }),
     evaluate: async (fn: unknown, arg?: unknown) => {
       if (fn === storybookErrorInPage) return null;
+      if (fn === atRestInPage) {
+        // The story's own load is, before anything is done to it.
+        if (done.length) done.push("settled");
+        return true;
+      }
       if (fn === storyArgsInPage || fn === applyStoryArgsInPage) {
         if (fn === applyStoryArgsInPage) {
           const { updates, reset, remount } = arg as { updates: Record<string, unknown>; reset?: string[]; remount?: boolean };

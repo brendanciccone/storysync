@@ -703,12 +703,14 @@ test("buildTree: a flex or grid container's layout, leaving CSS's defaults out",
 test("buildTree: under a rotation, a box is its element's own size, centered where it drew", () => {
   const turned = el("div", [-10, -10, 120, 120], { ...BORDER, transform: "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)" }, [], { size: [100, 100] });
   const moved = el("div", [5, 5, 10, 10], { ...BORDER, transform: "matrix(1, 0, 0, 1, 5, 5)" });
-  const nodes = buildTree(tree(el("div", [0, 0, 100, 100], {}, [turned, moved]))).nodes;
+  // As a card animate.css flips in is left, flat.
+  const flat = el("div", [5, 5, 10, 10], { ...BORDER, transform: "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)" });
+  const nodes = buildTree(tree(el("div", [0, 0, 100, 100], {}, [turned, moved, flat]))).nodes;
   assert.deepEqual(nodes[1].box, [0, 0, 100, 100]);
   assert.equal(nodes[1].tf, "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)");
   assert.equal(nodes[1].approx, "transform");
-  // A translation needs nothing: the box is where it drew.
-  assert.equal(nodes[2].tf, undefined);
+  // A translation needs nothing, nor does a perspective alone: the box is where it drew.
+  assert.deepEqual([nodes[2].tf, nodes[3].tf], [undefined, undefined]);
 });
 
 test("buildTree: a rotate or scale set on its own turns an element as a transform does, as Tailwind 4's rotate-45 turns a tooltip's arrow", () => {

@@ -339,7 +339,13 @@ const ROOT_CONTAINERS = ["#storybook-root", "#root"] as const;
 const STORYBOOK_ERROR_SELECTORS = ["body.sb-show-errordisplay", "body.sb-show-preparingstory-error"] as const;
 
 /** The longest settle() waits for images still loading, within --timeout. */
-const IMAGE_WAIT_MS = 5000;
+const LOAD_WAIT_MS = 5000;
+
+/** The longest it waits for what scripts animate to come to rest, and what a CSS animation takes less than where it is no countdown. */
+const REST_WAIT_MS = 2000;
+
+/** How many frames in a row a page at rest stays as it is. */
+const STILL_FRAMES = 3;
 
 /** How much of a story chooseMeasuredElement is shown: a chart can render thousands of SVG nodes. */
 const TREE_LIMITS = { maxDepth: 12, maxNodes: 600 } as const;
@@ -408,9 +414,8 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
       }
     }
 
-    await settle(page, images, Math.min(opts.timeoutMs, IMAGE_WAIT_MS));
     // Before anything is measured, or chosen by its box.
-    if (opts.standIns !== false) await drawStandIns(page, Math.min(opts.timeoutMs, IMAGE_WAIT_MS));
+    await settle(page, images, { timeoutMs: opts.timeoutMs, standIns: opts.standIns !== false });
 
     let located = opts.selector ? await locateSelector(page, opts.selector) : await locateComponent(page, slots);
     if ("error" in located) return { status: "element_not_found", error: located.error, ...empty };
@@ -435,6 +440,7 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
       } else if (opts.openOverlays !== false) {
         // Found again: an arg set and reset remounted the story, and the trigger with it.
         await closed.target.dispose().catch(() => { /* gone with a remount */ });
+        await settle(page, images, { timeoutMs: opts.timeoutMs, standIns: opts.standIns !== false });
         const again = await locateComponent(page, slots);
         if ("error" in again) return { status: "element_not_found", error: again.error, ...empty };
         located = again;
@@ -605,12 +611,6 @@ async function pairOf(page: Page, field: ElementHandle<Element>, content: Elemen
 /** The longest snap waits for an overlay to open after each way it tries, within --timeout. */
 export const OPEN_WAIT_MS = 3000;
 
-/** The longest snap waits for an open overlay's animations to end and its boxes to stay put. */
-export const OPEN_SETTLE_MS = 2000;
-
-/** How many frames in a row an open overlay's boxes must stay put. */
-const OPEN_STILL_FRAMES = 3;
-
 /** The longest snap waits for an overlay it measured to close again. */
 export const CLOSE_WAIT_MS = 1000;
 
@@ -664,11 +664,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * again where that left its trigger open. Once it is open, the mouse
  * is moved off the page, unless hovering opened it: a select's listbox
  * opens under the pointer a click left on its field, which would measure
- * its first item hovered and highlighted. Then it waits for fonts, images
- * and stand-ins as the story's own load did, and for its animations to
- * end and its boxes to stay put (overlaySettledInPage). Content that
- * closes as the pointer leaves opened only while hovered over, and the
- * next way is tried, as after one that opened nothing.
+ * its first item hovered and highlighted. Then the page is brought to rest
+ * as the story's own load was (settle). Content that closes as the pointer
+ * leaves opened only while hovered over, and the next way is tried, as
+ * after one that opened nothing.
  */
 async function openOverlay(page: Page, closed: Located & { trigger: OpenableTrigger }, ctx: OpenContext): Promise<Opening> {
   // The same wait for every way and every variant, so a note that says it is the same for each.
@@ -849,16 +848,12 @@ export function triggerOpenInPage(el: Element): boolean {
 }
 
 /**
- * Brings open content to the state the story's own load was measured in:
- * fonts, images and stand-ins (settle, drawStandIns), then its animations
- * ended and its boxes put (overlaySettledInPage), each within --timeout;
- * then locates it again, as a stand-in may have moved it. Null where it
- * has gone meanwhile.
+ * Brings open content to the state the story's own load was measured in
+ * (settle), then locates it again, as a stand-in may have moved it. Null
+ * where it has gone meanwhile.
  */
 async function settleOverlay(page: Page, located: Located, ctx: OpenContext): Promise<Located | null> {
-  await settle(page, ctx.images, Math.min(ctx.timeoutMs, IMAGE_WAIT_MS));
-  if (ctx.standIns) await drawStandIns(page, Math.min(ctx.timeoutMs, IMAGE_WAIT_MS));
-  await located.target.evaluate(overlaySettledInPage, { ms: Math.min(ctx.timeoutMs, OPEN_SETTLE_MS), frames: OPEN_STILL_FRAMES }).catch(() => false);
+  await settle(page, ctx.images, ctx);
   const again = await locateComponent(page, ctx.slots);
   if ("error" in again || !(again.portal || again.content)) {
     if (!("error" in again)) await again.target.dispose().catch(() => { /* gone */ });
@@ -873,50 +868,6 @@ async function settleOverlay(page: Page, located: Located, ctx: OpenContext): Pr
 /** Runs in the page: whether an element has gone, or has no box left. */
 export function goneInPage(el: Element): boolean {
   return !el.isConnected || el.getClientRects().length === 0;
-}
-
-/**
- * Runs in the page: waits, at most `ms`, for the animations on `el` and in
- * it to finish, those that ever do (one that repeats forever, a spinner's,
- * never does), then for its box and those in it to stay put `frames`
- * frames in a row, so content a script places or animates as it opens is
- * measured where it comes to rest. snap's stylesheet (settle) already
- * stops CSS animations and transitions; this waits out what scripts run.
- * True once settled, false when the time ran out first.
- */
-export async function overlaySettledInPage(el: Element, args: { ms: number; frames: number }): Promise<boolean> {
-  const deadline = Date.now() + args.ms;
-  const remaining = () => Math.max(0, deadline - Date.now());
-  const running = () => (typeof el.getAnimations === "function" ? el.getAnimations({ subtree: true }) : [])
-    .filter((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity));
-  while (running().length && remaining() > 0) {
-    await Promise.race([
-      Promise.all(running().map((a) => a.finished.catch(() => null))),
-      new Promise((r) => setTimeout(r, remaining())),
-    ]);
-  }
-  const frame = () => new Promise((r) => {
-    // A page that draws no frames, hidden, still moves on.
-    const timer = setTimeout(() => r(null), 100);
-    requestAnimationFrame(() => {
-      clearTimeout(timer);
-      r(null);
-    });
-  });
-  const boxes = () => [el, ...Array.from(el.querySelectorAll("*"))].map((e) => {
-    const r = e.getBoundingClientRect();
-    return `${r.x},${r.y},${r.width},${r.height}`;
-  }).join(";");
-  let last = boxes();
-  let still = 0;
-  while (remaining() > 0) {
-    await frame();
-    const now = boxes();
-    still = now === last ? still + 1 : 0;
-    last = now;
-    if (still >= args.frames) return running().length === 0;
-  }
-  return false;
 }
 
 /**
@@ -1234,29 +1185,180 @@ const onAllDrawn = (styles: string): string =>
     .map((part) => `*${part} { ${styles} }`).join("\n");
 
 /**
- * Kills animations, then waits for fonts, two frames, and any image still
- * loading, so styles are stable and an image is measured as it ends up.
+ * Runs in the page: waits two frames, then for the fonts its text is set in,
+ * each at most `ms`, or the share of it `shares` names. Those still loading:
+ * one whose request hangs never ends.
+ */
+export async function fontsLoadingInPage({ ms, shares }: { ms: number; shares: Record<string, number> }): Promise<string[]> {
+  const started = performance.now();
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  await frame();
+  await frame();
+  while (document.fonts.status === "loading") {
+    const loading = Array.from(document.fonts).filter((f) => f.status === "loading").map((f) => [f.family, f.style, f.weight, f.unicodeRange].join(" "));
+    // None is listed where the page has let go of the one it waits for.
+    const late = loading.length ? loading : [""];
+    if (performance.now() - started >= ms * Math.max(...late.map((font) => shares[font] ?? 1))) return late;
+    await frame();
+  }
+  return [];
+}
+
+/** The fonts that hung, each with the share of --timeout it is next waited for: half as long each time, as every page asks for it again. */
+const hungFonts: Record<string, number> = {};
+
+/**
+ * Runs in the page: stops its CSS animations and transitions, so two runs
+ * measure the same, and holds one that ends, and stays as it ends
+ * (`forwards` or `both`), at its end, so what it fades in is measured as the
+ * page leaves it. Run again, it holds what has come since too.
+ *
+ * What is measured as if it never ran: one that repeats forever, one that
+ * hides what it is on, and one of `soonMs` or more on what shows without it,
+ * as a toast's countdown is.
+ */
+export function endAnimationsInPage({ css, soonMs }: { css: string; soonMs: number }): void {
+  const page = window as unknown as { storysyncStill?: CSSStyleSheet };
+  if (!page.storysyncStill) {
+    page.storysyncStill = new CSSStyleSheet();
+    page.storysyncStill.replaceSync(css);
+    // One held tells the page it has ended, which one that is stopped never does.
+    for (const type of ["animationstart", "animationend"] as const) {
+      window.addEventListener(type, (event) => {
+        if (event.isTrusted && getComputedStyle(event.target as Element, event.pseudoElement).animationName === "none") event.stopImmediatePropagation();
+      }, true);
+    }
+  }
+  const sheet = page.storysyncStill;
+  if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
+  for (const a of document.getAnimations()) if (a.id === "storysync") a.cancel();
+
+  // Off while they are listed: one it stops is no animation.
+  sheet.disabled = true;
+  const animations = document.getAnimations();
+  sheet.disabled = false;
+  // Set !important, it isn't stopped: one that ends is waited for (atRestInPage).
+  const running = document.getAnimations();
+  const endOf = (a: Animation) => a.effect!.getComputedTiming().endTime as number;
+  const parts: CSSAnimation[][] = [];
+  for (const a of animations) {
+    if (!(a instanceof CSSAnimation)) continue;
+    if (running.includes(a)) {
+      if (!Number.isFinite(endOf(a))) a.cancel();
+      continue;
+    }
+    // Not one that scrolling moves, or nothing does.
+    if (a.playState === "paused" || a.timeline !== document.timeline || !Number.isFinite(endOf(a))) continue;
+    const [effect, last] = [a.effect, parts.at(-1)?.[0].effect] as (KeyframeEffect | undefined)[];
+    if (last && last.target === effect!.target && last.pseudoElement === effect!.pseudoElement) parts.at(-1)!.push(a);
+    else parts.push([a]);
+  }
+
+  const hold = (a: Animation): Animation => {
+    const copy = new Animation(new KeyframeEffect(a.effect as KeyframeEffect));
+    copy.id = "storysync";
+    copy.finish();
+    return copy;
+  };
+  // Whether what they are on shows, by its own style.
+  const shows = ([{ effect }]: Animation[]): boolean => {
+    const { target, pseudoElement } = effect as KeyframeEffect;
+    const cs = getComputedStyle(target!, pseudoElement);
+    const { a, b, c, d } = new DOMMatrix(cs.transform);
+    const dash = parseFloat(cs.strokeDasharray);
+    // One of no size still shows what sticks out of it.
+    const empty = (cs.width === "0px" || cs.height === "0px") && (pseudoElement || cs.overflow !== "visible" || !target!.children.length);
+    return !(empty || cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) < 0.005 || Math.abs(a * d - b * c) < 1e-6 || /^(?:0|\S+ 0)(?: |$)/.test(cs.scale) ||
+      (dash > 0 && Math.abs(parseFloat(cs.strokeDashoffset)) >= dash));
+  };
+  // And whether it is in the window, which it may slide out of.
+  const seen = (part: Animation[]): boolean => {
+    const { left, top, right, bottom } = (part[0].effect as KeyframeEffect).target!.getBoundingClientRect();
+    return shows(part) && right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;
+  };
+  const before = parts.map(seen);
+  const held = parts.map((part) => part.filter((a) => endOf(a) < soonMs).map(hold));
+  parts.forEach((part, i) => {
+    const letGo = () => held[i].forEach((copy) => copy.cancel());
+    if (before[i] && !seen(part)) letGo();
+    if (shows(part)) return;
+    for (const a of part.filter((late) => endOf(late) >= soonMs)) {
+      const shown = shows(part);
+      const copy = hold(a);
+      if (shown && !shows(part)) copy.cancel();
+      else held[i].push(copy);
+    }
+    // Hidden all along, it is left as the page has it: a picture of what is `visibility: hidden` waits until it times out.
+    if (!shows(part)) letGo();
+  });
+}
+
+/**
+ * Runs in the page: waits, at most `ms`, for what scripts animate in it to
+ * come to rest, as Motion fades in a card or a chart draws its bars: until
+ * no animation that ends is running (one that repeats forever, a spinner's,
+ * never does), and its markup, and each box and canvas in it, stay as they
+ * are `frames` frames in a row. Whether they were from the start.
+ */
+export async function atRestInPage({ ms, frames }: { ms: number; frames: number }, root: Element = document.body): Promise<boolean> {
+  // The page's own clock may be set to stand still.
+  const deadline = performance.now() + ms;
+  const running = () => root.getAnimations({ subtree: true }).some((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime));
+  const look = () => root.outerHTML + [root, ...Array.from(root.querySelectorAll("*"))].map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    let drawn = "";
+    try {
+      if (el.tagName === "CANVAS") drawn = (el as HTMLCanvasElement).toDataURL();
+    } catch { /* it holds a picture from elsewhere */ }
+    return [x, y, width, height, drawn];
+  }).join();
+  let last: string | null = null;
+  let changes = 0;
+  for (let still = 0; performance.now() < deadline;) {
+    const now = running() ? null : look();
+    if (now !== null && now === last) still++;
+    else [still, changes] = [0, changes + 1];
+    if (still >= frames) return changes === 1;
+    last = now;
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  return false;
+}
+
+/**
+ * Brings the page to rest, so styles are stable and an image is measured as
+ * it ends up: ends its animations (endAnimationsInPage), waits for fonts and
+ * any image still loading, draws its text in the stand-ins Figma will set it
+ * in, and waits for what scripts animate (atRestInPage), then does the same
+ * for what that brought in.
  *
  * An image is waited for while an `<img>` is incomplete or a request for one
  * is in flight. Radix's and Base UI's Avatar load theirs with `new Image()`
  * and show the fallback until it has loaded, so without the request there is
  * nothing in the page to say one is coming, and the same story measured its
- * initials in one run and its photo in the next. Bounded by `budgetMs`: an
- * image slower than that is measured as the page shows it then.
+ * initials in one run and its photo in the next. Bounded: an image slower
+ * than LOAD_WAIT_MS, or a font slower than --timeout, is measured as the page
+ * shows it then.
  */
-async function settle(page: Page, images: ImageRequests, budgetMs: number): Promise<void> {
-  await page.addStyleTag({ content: onAllDrawn("animation-name: none !important; transition: none !important; caret-color: transparent !important;") })
-    .catch(() => { /* a missing head is not worth failing over */ });
-
-  const deadline = Date.now() + budgetMs;
+async function settle(page: Page, images: ImageRequests, { timeoutMs, standIns }: { timeoutMs: number; standIns: boolean }): Promise<void> {
+  const css = onAllDrawn("animation-name: none !important; transition: none !important; caret-color: transparent !important;");
+  const loadMs = Math.min(timeoutMs, LOAD_WAIT_MS);
+  const loadBy = Date.now() + loadMs;
+  let restBy = 0;
   for (;;) {
-    await page.evaluate(async () => {
-      try { await document.fonts.ready; } catch { /* fonts API unavailable */ }
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
-    });
-    const loading = images.pending() > 0 || await page.evaluate(imagesLoadingInPage);
-    if (!loading || Date.now() >= deadline) return;
-    await new Promise((r) => setTimeout(r, 50));
+    await page.evaluate(endAnimationsInPage, { css, soonMs: REST_WAIT_MS }).catch(() => { /* measured as they stand */ });
+    const hung: unknown = await page.evaluate(fontsLoadingInPage, { ms: timeoutMs, shares: hungFonts });
+    // Only a stand-in for a page lists none.
+    for (const font of Array.isArray(hung) ? hung as string[] : []) {
+      hungFonts[font] = (hungFonts[font] ?? 1) / 2;
+      // Playwright waits for fonts too, before each picture, and would wait for this one until it gave up.
+      process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY = "1";
+    }
+    while ((images.pending() > 0 || await page.evaluate(imagesLoadingInPage)) && Date.now() < loadBy) await sleep(50);
+    if (standIns) await drawStandIns(page, loadMs);
+    restBy ||= Date.now() + Math.min(timeoutMs, REST_WAIT_MS);
+    const ms = restBy - Date.now();
+    if (ms <= 0 || await page.evaluate(atRestInPage, { ms, frames: STILL_FRAMES }) !== false) return;
   }
 }
 
@@ -3022,6 +3124,12 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
   };
 
+  // What holds an element, or a pseudo-element of it, as its animations leave it (endAnimationsInPage).
+  const heldOn = (el: Element, pseudo: string | null = null) => el.getAnimations({ subtree: pseudo !== null })
+    .filter((a) => a.id === "storysync").map((a) => a.effect as KeyframeEffect).filter((effect) => effect.target === el && effect.pseudoElement === pseudo);
+  // Whether it stays as it is read: not one another animation repeats on for good.
+  const ended = (held: KeyframeEffect[], cs: CSSStyleDeclaration) => held.length > 0 && !cs.animationIterationCount.includes("infinite");
+
   const pseudoOf = (el: Element, which: "before" | "after", elCs: CSSStyleDeclaration, rect: DOMRect): RawTreePseudo | null => {
     const pcs = getComputedStyle(el, `::${which}`);
     const content = pcs.content;
@@ -3039,6 +3147,8 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     if (clear(pcs.backgroundColor) && pcs.backgroundImage === "none" && !border && !shadow && !outline && !text.trim()) return null;
     const out: RawTreePseudo = { k: "p", which, cs: readCss(pcs, null), content: text, box: [0, 0, 0, 0], how: "flow" };
     if (text.trim()) out.text = readText(pcs, el);
+    const held = heldOn(el, `::${which}`);
+    if (ended(held, pcs)) delete out.cs["animation-fill-mode"];
     const px = (v: string) => parseFloat(v) || 0;
     if (pcs.position === "absolute" || pcs.position === "fixed") {
       // A pseudo-element has no rect: placed from its insets and size, in
@@ -3086,6 +3196,8 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const after = watched.map((n) => n.getBoundingClientRect());
     span.remove();
     el.removeAttribute(HIDE);
+    // The page makes another in its place, which what holds it is put on in turn.
+    for (const effect of held) effect.pseudoElement = `::${which}`;
     out.box = rel(box);
     if (before.some((b, i) => ["left", "top", "width", "height"].some((k) => Math.abs(b[k as "left"] - after[i][k as "left"]) > 0.5))) out.moved = true;
     for (const p of Object.keys(out.cs)) if (p.endsWith("-radius")) out.cs[p] = resolveRadius(out.cs[p], box);
@@ -3158,7 +3270,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       node.size = [el.offsetWidth, el.offsetHeight];
     }
     // One a script animates goes on: at no scale now, it can be on its way in.
-    if (node.size && el.getAnimations().length) node.cs["animation-fill-mode"] = "both";
+    if (node.size && el.getAnimations().length) node.cs["animation-fill-mode"] = ended(heldOn(el), cs) ? "none" : "both";
     if (tag === "svg") {
       const lucide = classes.find((c) => c.startsWith("lucide-"));
       if (lucide) node.lucide = lucide;
