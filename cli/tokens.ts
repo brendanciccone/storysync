@@ -677,10 +677,11 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
   // Whether the theme was read whole, so an empty one is worth saying.
   let whole = warnings.length === unread;
   if (warnings.length > unread || skipped.length) {
-    const loaded = loadTailwindTheme(configPath, root);
+    const named = CATEGORY_KEYS.map(([, key]) => [key, themeKeyBlocks(themeBlocks, key).flatMap(extractKeyValuePairs).map(([name]) => name)]);
+    const loaded = loadTailwindTheme(configPath, root, Object.fromEntries(named));
     if ("theme" in loaded) {
       const fromRun = loaded.skipped.map((skipped) => `Skipped dynamic value: ${skipped}`);
-      collections = readCollections(themeCollections(extractThemeBlocks(`module.exports = { theme: ${configText(loaded.theme)} }`), fromRun));
+      collections = readCollections(themeCollections({ root: configText(loaded.theme), extend: "" }, fromRun));
       warnings.length = 0;
       warnings.push(
         `Loaded ${configPath} as Tailwind does, by running it, since reading it as text left some of it unread: its tokens are the theme Tailwind resolves, less Tailwind's defaults`,
@@ -725,22 +726,49 @@ const LOAD_CONFIG_TIMEOUT_MS = 30_000;
 
 /**
  * Runs in a child Node, given the config, the project's own Tailwind
- * loadConfig and resolveConfig, and the theme keys to read: prints, as
- * JSON, the theme Tailwind resolves from the config, presets, plugins'
- * themes and functions included, less each value Tailwind's own default
- * theme has the same. JSON holds no function, so a value that is one, as
- * `withOpacity("--primary")` makes a color, is called as Tailwind calls it
- * where it has no opacity to give. Many need one, and give `rgb(var(--primary)
- * / undefined)`: `skipped` says so of each, and of a value that is undefined.
+ * loadConfig and resolveConfig, and, on stdin, the theme keys to read with
+ * the names the config's text has at each: prints, as JSON, what the config,
+ * its presets and its plugins give the theme Tailwind resolves. Each of them
+ * is recorded as Tailwind asks it for a key, so a value of its own is known
+ * from a default of Tailwind's though the two are the same. One that has
+ * every name of Tailwind's default, and most of its values, spreads it in,
+ * as `...colors` does, and gives only what differs from it, or what the text
+ * names.
+ *
+ * JSON holds no function, so a value that is one, as `withOpacity("--primary")`
+ * makes a color, is called as Tailwind calls it where it has no opacity to
+ * give. Many need one, and give `rgb(var(--primary) / undefined)`: `skipped`
+ * says so of each, and of a value that is undefined.
  */
 const LOAD_THEME = String.raw`
-const [config, loadPath, resolvePath, ...keys] = process.argv.slice(1);
+const [file, loadPath, resolvePath] = process.argv.slice(1);
+const named = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const pick = (m) => (m && m.__esModule ? m.default : m.default || m);
-const loadConfig = pick(require(loadPath));
 const resolveConfig = pick(require(resolvePath));
-const theme = resolveConfig(loadConfig(config)).theme || {};
-const base = resolveConfig({ content: ["-"] }).theme || {};
-const isObject = (v) => Object.prototype.toString.call(v) === "[object Object]" && typeof v.toJSON !== "function";
+const isObject = (v) => /^\[object (?:Object|Module)\]$/.test(Object.prototype.toString.call(v)) && typeof v.toJSON !== "function";
+const map = (object, to) => Object.fromEntries(Object.entries(object || {}).map(([name, v]) => [name, to(v, name)]));
+
+const given = map(named, () => []);
+const record = (theme) => map(theme, (value, key) => !given[key] ? value : (...args) => {
+  const object = typeof value === "function" ? value(...args) : value;
+  given[key].push(object);
+  return object;
+});
+const layer = (from) => {
+  const config = (typeof from === "function" ? from() : from) || {};
+  const plugins = (config.plugins || []).map((plugin) => (plugin && plugin.__isOptionsFunction ? plugin() : plugin) || {});
+  return {
+    ...config,
+    theme: { ...record(config.theme), extend: record((config.theme || {}).extend) },
+    presets: config.presets && config.presets.map(layer),
+    plugins: plugins.map((plugin) => ({ config: layer(plugin.config) })),
+  };
+};
+const theme = resolveConfig(layer(pick(require(loadPath))(file))).theme || {};
+const defaults = resolveConfig({ content: ["-"] }).theme || {};
+// Tailwind's colors have its scales' old names too, as lightBlue, which its default theme leaves out.
+const { colors } = resolveConfig({ content: ["-"], presets: [], theme: { colors: ({ colors }) => colors } }).theme || {};
+
 // What JavaScript writes for a value there isn't, or an opacity's place left empty.
 const incomplete = /undefined|NaN|\bnull\b|\[object |(?:\/|[^(\s]\s*,)\s*\)/;
 const usable = (v) => (typeof v === "string" ? v.trim() !== "" && !incomplete.test(v.replace(/--[\w-]+/g, "")) : typeof v === "number" || Array.isArray(v));
@@ -762,25 +790,36 @@ const settle = (value, at) => {
   }
   skipped.push(at + " = a function, which without an opacity " + outcome.replace(/\s+/g, " "));
 };
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const own = {};
-for (const key of keys) {
-  if (!isObject(theme[key])) continue;
-  const kept = Object.entries(settle(theme[key], key)).filter(([name, v]) => !same(v, (base[key] || {})[name]));
-  if (kept.length) own[key] = Object.fromEntries(kept);
-}
-process.stdout.write(JSON.stringify({ theme: own, skipped }));
+const own = (value, layers) => {
+  if (!isObject(value)) return value;
+  const objects = layers.filter(isObject);
+  const names = [...new Set(objects.flatMap((object) => Object.keys(object)))].filter((name) => name in value);
+  return Object.fromEntries(names.map((name) => [name, own(value[name], objects.filter((object) => name in object).map((object) => object[name]))]));
+};
+const project = map(named, (names, key) => {
+  const base = defaults[key] || {};
+  const known = key === "colors" ? { ...colors, ...base } : base;
+  const same = (object, name) => name in known && JSON.stringify(object[name]) === JSON.stringify(known[name]);
+  const spreads = (object) => isObject(object) && Object.keys(base).every((name) => name in object)
+    && Object.keys(object).filter((name) => same(object, name)).length > Object.keys(base).length / 2;
+  // An import * as colors has them all under default once more.
+  const layers = given[key].filter(isObject).map((object) => !spreads(object) ? object
+    : Object.fromEntries(Object.entries(object).filter(([name, v]) => names.includes(name) || !(same(object, name) || spreads(v)))));
+  return isObject(theme[key]) ? settle(own(theme[key], layers), key) : {};
+});
+process.stdout.write("\n" + JSON.stringify({ theme: project, skipped }) + "\n");
 `;
 
 /**
  * Loads the Tailwind config at `configPath` as Tailwind does, with the
  * project's own tailwindcss (3.3 or later has loadConfig, which takes
  * TypeScript and ESM configs too), in a child process, so the user's code
- * runs as their build runs it and never in storysync's own. The keys of the
- * theme it resolves that tokens are read from, less Tailwind's defaults, and
- * the values there it had to skip; or why it couldn't.
+ * runs as their build runs it and never in storysync's own. `named` has the
+ * theme keys tokens are read from, and the names the config's text has at
+ * each: what the config, its presets and its plugins give there, and the
+ * values it had to skip; or why it couldn't.
  */
-export function loadTailwindTheme(configPath: string, projectRoot: string): { theme: Record<string, unknown>; skipped: string[] } | { error: string } {
+export function loadTailwindTheme(configPath: string, projectRoot: string, named: Record<string, string[]>): { theme: Record<string, unknown>; skipped: string[] } | { error: string } {
   let loadPath: string;
   let resolvePath: string;
   try {
@@ -791,10 +830,11 @@ export function loadTailwindTheme(configPath: string, projectRoot: string): { th
     return { error: "the project has no tailwindcss with loadConfig and resolveConfig (Tailwind 3.3 or later) to load it with" };
   }
   try {
-    const out = execFileSync(process.execPath, ["-e", LOAD_THEME, resolve(configPath), loadPath, resolvePath, ...CATEGORY_KEYS.map(([, key]) => key)], {
-      cwd: resolve(projectRoot), encoding: "utf8", timeout: LOAD_CONFIG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    const out = execFileSync(process.execPath, ["-e", LOAD_THEME, resolve(configPath), loadPath, resolvePath], {
+      cwd: resolve(projectRoot), input: JSON.stringify(named), encoding: "utf8", timeout: LOAD_CONFIG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"],
     });
-    return JSON.parse(out) as { theme: Record<string, unknown>; skipped: string[] };
+    // The config may print lines of its own.
+    return JSON.parse(out.split("\n").filter((line) => line.startsWith('{"theme":')).pop() ?? "") as { theme: Record<string, unknown>; skipped: string[] };
   } catch (err) {
     const e = err as { stderr?: string; message?: string; code?: string };
     if (e.code === "ETIMEDOUT") return { error: `it took longer than ${LOAD_CONFIG_TIMEOUT_MS / 1000} seconds` };
@@ -807,6 +847,8 @@ export function loadTailwindTheme(configPath: string, projectRoot: string): { th
 /**
  * `value` as a Tailwind config writes it, which the text reader reads: a
  * key bare where it can be, quoted where it can't (`"2xl"`), one per line.
+ * A string JSON would escape, for its lines or its quotes, is a template
+ * literal where it can be, whose text the reader takes as it is.
  */
 export function configText(value: unknown, indent = ""): string {
   if (Array.isArray(value)) return `[${value.map((v) => configText(v, indent)).join(", ")}]`;
@@ -816,7 +858,8 @@ export function configText(value: unknown, indent = ""): string {
       .map(([key, v]) => `${inner}${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${configText(v, inner)},`);
     return entries.length ? `{\n${entries.join("\n")}\n${indent}}` : "{}";
   }
-  return JSON.stringify(value) ?? "null";
+  const json = JSON.stringify(value) ?? "null";
+  return typeof value === "string" && json !== `"${value}"` && !/[`\\]|\$\{/.test(value) ? `\`${value}\`` : json;
 }
 
 function collectionsHaveCssVarRefs(collections: TokenCollection[]): boolean {

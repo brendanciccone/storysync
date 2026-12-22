@@ -2609,15 +2609,122 @@ module.exports = { content: [], theme: { extend: {
   assert.deepEqual(names, [
     "typography:font/mono=\"Geist Mono Variable\", monospace",
     "typography:font/sans=Geist Variable, system-ui, sans-serif",
+    // Its own, though Tailwind's default is the same: not serif, bold, loose or wider, which it doesn't set.
+    "typography:font/weight/medium=500",
     "typography:font/weight/semi=550",
     "typography:font/weight/xs=500",
     "typography:leading/roomy=1.75",
+    "typography:leading/tight=1.25",
     "typography:leading/xs=1rem",
     "typography:tracking/snug=-0.01em",
+    "typography:tracking/wide=0.025em",
     "typography:xs=0.75rem",
   ]);
   const families = variablesFromTokens(result).collections.flatMap((c) => c.variables).filter((v) => v.type === "STRING");
   assert.deepEqual(families.map((v) => [v.name, v.light]), [["font/sans", "Geist"], ["font/mono", "Geist Mono"]]);
+});
+
+/** What a config that has to be run gives, with only the warning that it was. */
+function runTokens(config: string, files: Record<string, string> = {}) {
+  const palette = `module.exports = { indigo: { 500: "#6366f1" }, own: { white: "#fff", gray: { 500: "#6b7280" }, brand: "#123123" } };\n`;
+  const result = extractTokens(projectWithTailwind(`const palette = require("./palette");\nconst tw = require("tailwindcss/colors");\nconst defaults = require("tailwindcss/defaultTheme");\n${config}\n`, { "palette.js": palette, ...files }), "tailwind");
+  assert.match(result.warnings[0], /^Loaded /, config);
+  assert.equal(result.warnings.length, 1, result.warnings.join("\n"));
+  return tokenTable(result);
+}
+
+test("Tailwind: a run gives each value the config sets, though Tailwind's default is the same", () => {
+  // One reference had the config run, and what came back lost its own white,
+  // spacing 2 and radius sm, as values Tailwind's default theme has too.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: {
+  colors: { primary: palette.indigo, white: "#fff", black: "#000000", ink: "#111111", transparent: "transparent" },
+  spacing: { gutter: "20px", 4: "1rem", 2: "0.5rem", 1: "4px" },
+  borderRadius: { pill: "999px", sm: "0.125rem" },
+} };`), [
+    ["colors", [["primary/500", "#6366f1"], ["white", "#fff"], ["black", "#000000"], ["ink", "#111111"], ["transparent", "transparent"]]],
+    ["spacing", [["1", "4px"], ["2", "0.5rem"], ["4", "1rem"], ["gutter", "20px"]]],
+    ["radius", [["pill", "999px"], ["sm", "0.125rem"]]],
+  ]);
+
+  // Over the defaults: a scale of Tailwind's on purpose is the project's, and
+  // of one it changes a shade of, that shade, as the text gives it.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: {
+  colors: { brand: { DEFAULT: "#123456", fg: "#fefefe" }, gray: tw.gray, sky: { 500: "#0ea5e9" }, white: "#fff", primary: palette.indigo },
+  fontSize: { hero: "4rem", sm: ["0.875rem", { lineHeight: "1.25rem" }] },
+} } };`), [
+    ["colors", [
+      ["brand/DEFAULT", "#123456"], ["brand/fg", "#fefefe"], ["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"],
+      ["sky/500", "#0ea5e9"], ["white", "#fff"], ["primary/500", "#6366f1"],
+    ]],
+    ["typography", [["hero", "4rem"], ["sm", "0.875rem"], ["leading/sm", "1.25rem"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { gray: { 100: "#f0f0f0" }, primary: palette.indigo } } } };`), [
+    ["colors", [["gray/100", "#f0f0f0"], ["primary/500", "#6366f1"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { gray: { 900: "#111827", ...tw.gray } } } } };`), [
+    ["colors", [["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"], ["gray/900", "#111827"]]],
+  ]);
+
+  // However it comes to set them: from a const, another file or a function,
+  // in a preset or a plugin, a package's included, the last to set one winning.
+  const own = ["colors", [["white", "#fff"], ["gray/500", "#6b7280"], ["brand", "#123123"]]];
+  assert.deepEqual(runTokens(`const mine = palette.own;\nmodule.exports = { content: [], theme: { colors: mine } };`), [own]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { ...palette.own } } } };`), [own]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: ({ colors }) => ({ white: colors.white, lead: palette.own.brand }) } };`), [
+    ["colors", [["white", "#fff"], ["lead", "#123123"]]],
+  ]);
+  assert.deepEqual(runTokens(`const plugin = () => ({ config: { theme: { extend: { colors: { plug: "#abcdef", white: "#fff", ink: "#222222" } } } } });
+plugin.__isOptionsFunction = true;
+module.exports = { content: [], presets: [require("@acme/preset")], plugins: [plugin, () => {}], theme: { extend: { colors: { ink: "#111111" } } } };`, {
+    "node_modules/@acme/preset/index.js": `module.exports = () => ({ theme: { extend: { colors: { acme: "#0a0a0a", black: "#000000" }, spacing: { 2: "0.5rem", card: "12px" } } } });\n`,
+  }), [
+    ["colors", [["acme", "#0a0a0a"], ["black", "#000000"], ["plug", "#abcdef"], ["white", "#fff"], ["ink", "#111111"]]],
+    ["spacing", [["2", "0.5rem"], ["card", "12px"]]],
+  ]);
+
+  // A value built on a default still is, and an ES module's namespace is a key's object.
+  assert.deepEqual(runTokens(`const colors = Object.defineProperty({ ink: "#111111" }, Symbol.toStringTag, { value: "Module" });
+module.exports = { content: [], theme: { colors, borderRadius: ({ theme }) => ({ card: theme("spacing.4") }) } };`), [
+    ["colors", [["ink", "#111111"]]],
+    ["radius", [["card", "1rem"]]],
+  ]);
+});
+
+test("Tailwind: what a config spreads in of Tailwind's defaults is left out of a run, less what it changes or names", () => {
+  // `...colors` gave only the scales' old names, lightBlue and the like.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: { ...tw, sky: { 500: "#0000ff" }, brand: palette.indigo }, spacing: { ...defaults.spacing, 4: "18px", gutter: "20px" } } };`), [
+    ["colors", [["sky/500", "#0000ff"], ["brand/500", "#6366f1"]]],
+    ["spacing", [["4", "18px"], ["gutter", "20px"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: { ...tw, white: "#fff", gray: tw.gray } } };`), [
+    ["colors", [["white", "#fff"], ["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"]]],
+  ]);
+  // `import * as colors` has them under `default` once more.
+  for (const colors of ["...all, brand: palette.indigo", "...all, default: tw.gray, brand: palette.indigo"]) {
+    assert.deepEqual(runTokens(`const all = { ...tw, default: tw };\nmodule.exports = { content: [], theme: { colors: { ${colors} } } };`), [
+      ["colors", [...(colors.includes("gray") ? [["default/100", "#f3f4f6"], ["default/500", "#6b7280"]] : []), ["brand/500", "#6366f1"]]],
+    ]);
+  }
+  // A whole scale the project writes out is no spread, nor is one of its own
+  // that a const holds, though it shares a value with Tailwind's.
+  assert.deepEqual(runTokens(`const steps = { 1: "0.25rem", 2: "10px", 4: "20px" };
+module.exports = { content: [], theme: { fontWeight: { medium: "500", bold: "700" }, spacing: steps, extend: { colors: palette.indigo } } };`), [
+    ["colors", [["500", "#6366f1"]]],
+    ["spacing", [["1", "0.25rem"], ["2", "10px"], ["4", "20px"]]],
+    ["typography", [["font/weight/medium", "500"], ["font/weight/bold", "700"]]],
+  ]);
+});
+
+test("Tailwind: a run is read whatever the config prints, and gives a value of several lines, or with quotes in it, as it is", () => {
+  assert.deepEqual(runTokens(`console.log("Building the theme");
+process.stdout.write('{"theme":');
+process.on("exit", () => console.log("Done"));
+module.exports = { content: [], theme: { extend: { boxShadow: { card: \`0 1px 2px #000000,
+    0 2px 4px #111111\` }, spacing: { full: 'calc(100% - "1px")' }, colors: { primary: palette.indigo } } } };`), [
+    ["colors", [["primary/500", "#6366f1"]]],
+    ["spacing", [["full", 'calc(100% - "1px")']]],
+    ["shadows", [["card", "0 1px 2px #000000,\n    0 2px 4px #111111"]]],
+  ]);
 });
 
 test("Tailwind: a theme key given by reference, a shorthand or a function is named, and read by running the config", () => {
