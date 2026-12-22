@@ -912,6 +912,33 @@ test("captureTreeInPage: an SVG as structure and computed paint, its painted sha
   assert.equal((big.root.kids[0] as RawTreeElement).svgElements, 5);
 });
 
+test("captureTreeInPage: an SVG's hidden groups and shapes are left out, but not what a hidden group defines", () => {
+  const path = (d: string, style: Record<string, string> = {}, attrs: Record<string, string> = {}): FakeElementSpec => ({ tag: "path", svg: true, attrs: { d, ...attrs }, rect: [0, 0, 4, 4], style });
+  const group = (style: Record<string, string>, kids: FakeElementSpec[], attrs: Record<string, string> = {}): FakeElementSpec => ({ tag: "g", svg: true, attrs, rect: [0, 0, 0, 0], style, kids });
+  const text: FakeElementSpec = { tag: "text", svg: true, rect: [0, 0, 4, 4], kids: [{ text: "x", rects: [] }] };
+  const gradient: FakeElementSpec = { tag: "linearGradient", svg: true, attrs: { id: "b" }, rect: [0, 0, 0, 0] };
+  const read = (kids: FakeElementSpec[], style: Record<string, string> = {}) =>
+    readTree({ tag: "div", rect: [0, 0, 24, 24], kids: [{ tag: "svg", svg: true, attrs: { viewBox: "0 0 24 24" }, rect: [0, 0, 24, 24], style, kids }] }).root.kids[0] as RawTreeElement;
+  const icon = read([
+    group({ display: "none" }, [path("M0 0"), text, group({}, [path("M1 1")]), gradient]),
+    path("M2 2", { visibility: "hidden" }),
+    { ...text, style: { visibility: "hidden" } },
+    { tag: "use", svg: true, attrs: { href: "#z" }, rect: [0, 0, 0, 0], style: { display: "none" } },
+    // Hidden itself, with a shape in it that shows; and one with none, which leaves no empty group.
+    group({ visibility: "hidden" }, [path("M3 3"), path("M4 4", { visibility: "hidden" })]),
+    group({ visibility: "hidden", opacity: "0.5" }, [path("M5 5", { visibility: "hidden" })]),
+  ]);
+  assert.equal(serializeSvg(icon.svg!, [0, 0, 24, 24]).markup,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><lineargradient id="b"></lineargradient><path d="M3 3"/></svg>');
+  assert.equal(icon.shapes!.length, 1);
+  // A `<use>` draws a shape from a group that isn't displayed, which must still be there to draw.
+  const used = read([group({ display: "none" }, [path("M0 0", {}, { id: "a" }), path("M1 1")]), { tag: "use", svg: true, attrs: { href: "#a" }, rect: [0, 0, 4, 4] }]);
+  assert.match(serializeSvg(used.svg!, [0, 0, 24, 24]).markup, /<defs><path d="M0 0" id="a"[^>]*><\/path><\/defs><use href="#a"/);
+  assert.doesNotMatch(serializeSvg(used.svg!, [0, 0, 24, 24]).markup, /M1 1/);
+  // An icon hidden whole is `vis: 0` on its node, and keeps its shapes.
+  assert.equal(read([path("M0 0", { visibility: "hidden" })], { visibility: "hidden" }).svg!.kids!.length, 1);
+});
+
 test("captureTreeInPage: says which images a srcset or a <picture> picked", () => {
   const image = (attrs: Record<string, string> = {}): FakeElementSpec => ({ tag: "img", attrs: { src: "a.png", ...attrs }, rect: [0, 0, 40, 40], natural: [40, 40] });
   const raw = readTree({ tag: "div", rect: [0, 0, 120, 40], kids: [image(), image({ srcset: "b.png 2x" }), { tag: "picture", rect: [0, 0, 40, 40], kids: [image()] }] });

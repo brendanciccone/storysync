@@ -2855,9 +2855,36 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       write(el, copy, null);
       return copy.outerHTML;
     };
-    const visit = (el: Element): RawSvgNode | null => {
+    // What isn't displayed or visible is left out: an icon may hold the glyph
+    // of each of its states and hide all but one. `gone` is inside a group
+    // that isn't displayed, which its children's own style doesn't say: what
+    // such a group defines stays, as a gradient, or a shape a `<use>` draws.
+    // `visibility` is each element's own, as a child may show in a hidden
+    // group; in an icon hidden whole, its node says so (`vis`).
+    const iconShows = getComputedStyle(svg).visibility === "visible";
+    const usedIds = new Set(Array.from(svg.querySelectorAll("use")).map((u) => (u.getAttribute("href") ?? u.getAttribute("xlink:href") ?? "").replace(/^#/, "")).filter(Boolean));
+    const DRAWN = [...args.svgShapes, "text", "use", "image", "foreignObject"];
+    let left = 0;
+    const visit = (el: Element, gone = false): RawSvgNode | null => {
       const tag = el.tagName;
       if (args.svgDropped.includes(tag)) return null;
+      const group = ["g", "svg", "a", "switch"].includes(tag);
+      if (group || DRAWN.includes(tag)) {
+        const cs = getComputedStyle(el);
+        const undisplayed = cs.display === "none";
+        if (gone && !undisplayed && usedIds.has(el.getAttribute("id") ?? "")) return { tag: "defs", attrs: {}, raw: `<defs>${el.outerHTML.replace(/>\s+</g, "><")}</defs>` };
+        if (group && (gone || undisplayed)) {
+          left++;
+          const kids = Array.from(el.children).map((k) => visit(k, true)).filter((k): k is RawSvgNode => k !== null);
+          return kids.length ? { tag: "g", attrs: {}, kids } : null;
+        }
+        if (!group && (gone || undisplayed || (iconShows && cs.visibility !== "visible" && !Array.from(el.querySelectorAll("*")).some((e) => getComputedStyle(e).visibility === "visible")))) {
+          // Not for a shape that isn't displayed itself, whose empty group
+          // stays, as ever: an icon's id is its markup's hash.
+          if (gone || !undisplayed || !args.svgShapes.includes(tag)) left++;
+          return null;
+        }
+      }
       const attrs: Record<string, string> = {};
       for (const a of args.svgGeometry) {
         const v = el.getAttribute(a);
@@ -2872,11 +2899,14 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const cs = getComputedStyle(el);
         const paint: Record<string, string> = {};
         for (const p of args.svgGroup) paint[p] = cs.getPropertyValue(p);
-        return { tag, attrs, paint, kids: Array.from(el.children).map(visit).filter((k): k is RawSvgNode => k !== null) };
+        const before = left;
+        const kids = Array.from(el.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
+        // All it held is hidden: no empty group in its place.
+        if (!kids.length && left > before) return null;
+        return { tag, attrs, paint, kids };
       }
       if (args.svgShapes.includes(tag)) {
         const cs = getComputedStyle(el);
-        if (cs.display === "none") return null;
         const paint: Record<string, string> = {};
         for (const p of args.svgPaint) {
           const v = cs.getPropertyValue(p);
@@ -2892,10 +2922,11 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       const v = svg.getAttribute(a);
       if (v !== null) attrs[a] = v;
     }
-    const kids = Array.from(svg.children).map(visit).filter((k): k is RawSvgNode => k !== null);
+    const kids = Array.from(svg.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
     const shapes = Array.from(svg.querySelectorAll(args.svgShapes.join(",")))
       .filter((s) => {
         if (s.closest(hidden)) return false;
+        for (let at = s.parentElement; at && at !== svg; at = at.parentElement) if (getComputedStyle(at).display === "none") return false;
         const cs = getComputedStyle(s);
         return cs.display !== "none" && cs.visibility === "visible" && (cs.fill !== "none" || cs.stroke !== "none");
       })
