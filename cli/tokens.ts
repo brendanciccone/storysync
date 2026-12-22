@@ -1401,7 +1401,7 @@ function isConditional(atRule: string): boolean {
       .replace(PREFERENCE, (feature, answer?: string) => (/^(?:none|no-preference)$/i.test(answer ?? "") === negated ? feature : ""));
     // `not` of a scheme is the other one, of a preference none, and of anything else a condition.
     if (negated && rest === query) return true;
-    return /[^\s()]/.test(rest.replace(/\b(?:not|only|all|screen|and|or)\b/gi, ""));
+    return rest.split(/[\s()]+/).some((word) => word && !/^(?:not|only|all|screen|and|or)$/i.test(word));
   });
 }
 
