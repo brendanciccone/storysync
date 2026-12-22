@@ -649,14 +649,14 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
     if (layer) layers.push(layer);
   }
   const wrapper = reexport ? null : wrapperCall(content, imports);
-  if (wrapper && own.length) {
+  if (wrapper && readCollections(own).length) {
     // As `defineConfig({ theme })`, which may add nothing.
     warnings.push(`${configPath} passes its config through ${wrapper}, which storysync can't read statically: the theme passed to it is read, but any tokens the function adds are missing`);
   } else if (wrapper) {
     warnings.push(`${configPath} builds its config with ${wrapper}, which storysync can't read statically, so the tokens it adds are missing`);
   }
   // The own theme's warnings were given as it was read.
-  let collections = withLayers(layers, own, themeLayer(themeBlocks, []));
+  let collections = readCollections(withLayers(layers, own, themeLayer(themeBlocks, [])));
   const root = projectRoot ?? join(configPath, "..");
   // What the text left unread, a package's preset, a function's config, a
   // value it interpolates, Tailwind knows by running the config, the
@@ -669,7 +669,7 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
     const loaded = loadTailwindTheme(configPath, root);
     if ("theme" in loaded) {
       const fromRun: string[] = [];
-      collections = themeCollections(extractThemeBlocks(`module.exports = { theme: ${configText(loaded.theme)} }`), fromRun);
+      collections = readCollections(themeCollections(extractThemeBlocks(`module.exports = { theme: ${configText(loaded.theme)} }`), fromRun));
       warnings.length = 0;
       warnings.push(
         `Loaded ${configPath} as Tailwind does, by running it, since reading it as text left some of it unread: its tokens are the theme Tailwind resolves, less Tailwind's defaults`,
@@ -818,11 +818,38 @@ function withoutArrays(content: string, keys: string[]): string {
   }, content);
 }
 
-/** A theme's tokens, by category, in the order a Tailwind config's are listed. */
-function themeCollections(themeBlocks: ThemeBlocks, warnings: string[]): TokenCollection[] {
-  const collections: TokenCollection[] = [];
+/**
+ * A token as an object literal's text gives it. One whose value the text
+ * can't give is null until readCollections leaves it out, since it still
+ * replaces what `theme` or a preset has there; a spread's, which may be any
+ * number of them, is named `...`, as `grey/...`. `size` is the fontSize a
+ * line height, weight or letter spacing is part of.
+ */
+interface ReadToken {
+  name: string;
+  value: string | null;
+  group?: string;
+  size?: string;
+}
 
-  const add = (category: TokenCategory, tokens: TokenValue[]) => {
+interface ReadCollection {
+  category: TokenCategory;
+  tokens: ReadToken[];
+}
+
+/** The tokens whose values the text gave, by category. */
+function readCollections(collections: ReadCollection[]): TokenCollection[] {
+  return collections.map(({ category, tokens }) => ({
+    category,
+    tokens: tokens.filter((token) => token.value !== null).map(({ size, ...token }) => token as TokenValue),
+  })).filter((c) => c.tokens.length);
+}
+
+/** A theme's tokens, by category, in the order a Tailwind config's are listed. */
+function themeCollections(themeBlocks: ThemeBlocks, warnings: string[]): ReadCollection[] {
+  const collections: ReadCollection[] = [];
+
+  const add = (category: TokenCategory, tokens: ReadToken[]) => {
     if (tokens.length) collections.push({ category, tokens });
   };
   add("colors", extractTailwindFlat(themeBlocks, "colors", warnings));
@@ -848,8 +875,8 @@ const CATEGORY_KEYS: [TokenCategory, string][] = [
  * categories whose key `theme` itself sets.
  */
 interface ThemeLayer {
-  root: TokenCollection[];
-  extend: TokenCollection[];
+  root: ReadCollection[];
+  extend: ReadCollection[];
   sets: Set<TokenCategory>;
 }
 
@@ -916,15 +943,18 @@ function findDarkCSS(projectPath: string): string[] {
  * `theme.colors` replaces a preset's, and its `theme.extend.colors` adds to
  * them. With no layers, `own`, whose keys are merged as they are read.
  */
-function withLayers(layers: ThemeLayer[], own: TokenCollection[], ownLayer: ThemeLayer): TokenCollection[] {
+function withLayers(layers: ThemeLayer[], own: ReadCollection[], ownLayer: ThemeLayer): ReadCollection[] {
   if (!layers.length) return own;
   const all = [...layers, ownLayer];
-  const tokensIn = (collections: TokenCollection[], category: TokenCategory) =>
+  const tokensIn = (collections: ReadCollection[], category: TokenCategory) =>
     collections.filter((c) => c.category === category).flatMap((c) => c.tokens);
   return CATEGORY_ORDER.map((category) => {
     const top = [...all].reverse().find((layer) => layer.sets.has(category));
-    let tokens = top ? tokensIn(top.root, category) : [];
-    for (const layer of all) tokens = extendOver([tokens, tokensIn(layer.extend, category)], (token) => token.name);
+    const tokens = extendOver(
+      [top ? tokensIn(top.root, category) : [], ...all.map((layer) => tokensIn(layer.extend, category))],
+      // A typography name's `/` divides kinds, not an object's keys, and a size takes its line height with it.
+      category === "typography" ? (by, token) => by.name === token.name || by.name === token.size : replacesToken,
+    );
     return { category, tokens };
   }).filter((c) => c.tokens.length);
 }
@@ -1589,13 +1619,13 @@ function findBalancedBlock(content: string, startPattern: RegExp): string | null
   return content.slice(open, closingIndex(content, open));
 }
 
-function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): TokenValue[] {
-  const read = (block: string): TokenValue[] => {
-    const tokens: TokenValue[] = [];
+function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): ReadToken[] {
+  const read = (block: string): ReadToken[] => {
+    const tokens: ReadToken[] = [];
     flattenObject(block, "", tokens, key, warnings);
     return tokens;
   };
-  return extendOver(themeKeyBlocks(blocks, key).map(read), (token) => token.name);
+  return extendOver(themeKeyBlocks(blocks, key).map(read), replacesToken);
 }
 
 /**
@@ -1612,12 +1642,19 @@ function themeKeyBlocks(blocks: ThemeBlocks, key: string): string[] {
   return nested === null ? [] : [nested];
 }
 
-/** themeKeyBlocks' entries as one list, a later block's winning a name, as `theme.extend`'s does. */
-function extendOver<T>(lists: T[][], nameOf: (entry: T) => string): T[] {
-  return lists.reduce((base, over) => {
-    const names = new Set(over.map(nameOf));
-    return [...base.filter((entry) => !names.has(nameOf(entry))), ...over];
-  }, []);
+/** `lists` as one, less each entry that one in a later list `replaces`, as `theme.extend`'s does `theme`'s. */
+function extendOver<T>(lists: T[][], replaces: (by: T, entry: T) => boolean): T[] {
+  return lists.reduce((base, over) => [...base.filter((entry) => !over.some((by) => replaces(by, entry))), ...over], []);
+}
+
+/**
+ * Whether a later token replaces another: one of its name, or one whose
+ * shape it changes, as `brand/500` does `brand` and the other way round.
+ * Tailwind merges two values only where both are objects, so the earlier
+ * one was listed beside it though no theme has the two.
+ */
+function replacesToken(by: ReadToken, token: ReadToken): boolean {
+  return by.name === token.name || by.name.startsWith(`${token.name}/`) || token.name.startsWith(`${by.name}/`);
 }
 
 /** A whole string literal, so `"#" + hex + "80"`, which starts and ends as one, isn't. */
@@ -1655,19 +1692,6 @@ function isWrittenOut(value: string): boolean {
 }
 
 /**
- * Warns of the entries of an object that extractKeyValuePairs has no value
- * for: a shorthand key, as the `brand` in `{ brand, ink: "#111" }`, and a
- * spread. `at` is where the object is: `colors`, or `colors grey`.
- */
-function warnOfReferences(block: string, at: string, warnings: string[]): void {
-  for (const entry of splitTopLevel(block, ",")) {
-    const text = entry.trim().replace(/\s+/g, " ");
-    if (/^[A-Za-z_$][\w$]*$/.test(text)) warnings.push(`Skipped dynamic value: ${at.includes(" ") ? `${at}/` : `${at} `}${text} = ${text}`);
-    else if (text.startsWith("...")) warnings.push(`Skipped dynamic value: ${at} = ${text}`);
-  }
-}
-
-/**
  * A config's fontFamily value as the stack Tailwind writes in CSS: a
  * string as it is, an array's families joined with `, `, and a tuple's,
  * `[stack, { fontFeatureSettings }]`, its stack. Null where the config
@@ -1695,30 +1719,32 @@ function fontStack(value: string): string | null {
  * read from `theme` and `theme.extend`, extend winning a name, so a size
  * extend sets anew keeps nothing of the tuple `theme` gave it.
  */
-function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): TokenValue[] {
+function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): ReadToken[] {
   const pairsOf = (key: string): [string, string][] =>
-    extendOver(themeKeyBlocks(blocks, key).map((block) => {
-      warnOfReferences(block, key, warnings);
-      return extractKeyValuePairs(block);
-    }), ([name]) => name);
+    extendOver(themeKeyBlocks(blocks, key).map((block) => extractKeyValuePairs(block).filter(([name, value]) => {
+      if (name === SPREAD) warnings.push(`Skipped dynamic value: ${key} = ${value}`);
+      return name !== SPREAD;
+    })), ([by], [name]) => by === name);
   const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${value.trim()}`);
-  const families: TokenValue[] = [];
+  const families: ReadToken[] = [];
   for (const [name, value] of pairsOf("fontFamily")) {
-    const stack = fontStack(value);
-    if (stack) families.push({ name: `font/${name}`, value: stack });
-    else skipped("fontFamily", name, value);
+    const stack = fontStack(value) || null;
+    families.push({ name: `font/${name}`, value: stack });
+    if (!stack) skipped("fontFamily", name, value);
   }
-  const sizes: TokenValue[] = [];
-  const paired: Record<string, TokenValue[]> = { fontWeight: [], lineHeight: [], letterSpacing: [] };
+  const sizes: ReadToken[] = [];
+  const paired: Record<string, ReadToken[]> = { fontWeight: [], lineHeight: [], letterSpacing: [] };
   for (const [name, value] of pairsOf("fontSize")) {
     const v = value.trim();
     const items = v.startsWith("[") ? splitTopLevel(v.slice(1, -1), ",").map((item) => item.trim()).filter(Boolean) : [v];
     const size = items[0] === undefined ? null : literalValue(items[0]);
+    sizes.push({ name, value: size });
     if (size === null) {
       skipped("fontSize", name, value);
+      // What it names may be a tuple.
+      for (const tokens of Object.values(paired)) tokens.push({ name, value: null });
       continue;
     }
-    sizes.push({ name, value: size });
     const second = items[1];
     if (!second) continue;
     // Its line height alone, or an object of line height, weight and letter spacing.
@@ -1726,19 +1752,19 @@ function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): Tok
     for (const [key, option] of options) {
       if (!paired[key]) continue;
       const read = literalValue(option);
+      paired[key].push({ name, value: read });
       if (read === null) skipped(`fontSize ${name}`, key, option);
-      else paired[key].push({ name, value: read });
     }
   }
-  const named = (key: string, prefix: string): TokenValue[] => {
-    const own: TokenValue[] = [];
+  const named = (key: string, prefix: string): ReadToken[] => {
+    const own: ReadToken[] = [];
     for (const [name, value] of pairsOf(key)) {
       const read = literalValue(value);
+      own.push({ name: `${prefix}/${name}`, value: read });
       if (read === null) skipped(key, name, value);
-      else own.push({ name: `${prefix}/${name}`, value: read });
     }
     const names = new Set(own.map((t) => t.name));
-    return [...own, ...paired[key].map((t) => ({ name: `${prefix}/${t.name}`, value: t.value })).filter((t) => !names.has(t.name))];
+    return [...own, ...paired[key].map((t) => ({ name: `${prefix}/${t.name}`, value: t.value, size: t.name })).filter((t) => !names.has(t.name))];
   };
   return [...sizes, ...families, ...named("fontWeight", "font/weight"), ...named("lineHeight", "leading"), ...named("letterSpacing", "tracking")];
 }
@@ -1770,40 +1796,54 @@ function templateString(literal: string): string | null {
  * literal, as `colors.indigo` or `brand`, is known only when the file runs:
  * its text was taken as the token's value, with no warning to say so.
  */
-function flattenObject(block: string, prefix: string, tokens: TokenValue[], context: string, warnings: string[]): void {
-  const pairs = extractKeyValuePairs(block);
-  warnOfReferences(block, prefix ? `${context} ${prefix}` : context, warnings);
-
-  for (const [key, value] of pairs) {
+function flattenObject(block: string, prefix: string, tokens: ReadToken[], context: string, warnings: string[]): void {
+  for (const [key, value] of extractKeyValuePairs(block)) {
     const name = prefix ? `${prefix}/${key}` : key;
+    const skip = (text: string, at = name) => {
+      warnings.push(`Skipped dynamic value: ${at ? `${context} ${at}` : context} = ${text}`);
+      tokens.push({ name, value: null });
+    };
 
-    if (value.trim().startsWith("{")) {
+    if (key === SPREAD) {
+      skip(value, prefix);
+    } else if (value.trim().startsWith("{")) {
       // Nested object - recurse
       flattenObject(value.slice(1, -1), name, tokens, context, warnings);
     } else {
       const literal = /^`[^`]*`$/.test(value.trim()) ? templateString(value.trim()) : undefined;
       if (literal === null) {
-        warnings.push(`Skipped dynamic value: ${context} ${name} = ${value.trim()}`);
+        skip(value.trim());
         continue;
       }
       const cleaned = literal ?? value.replace(/^['"]|['"]$/g, "").trim();
       if (cleaned && cleaned !== "...") {
         // Skip dynamic calls like theme() or require(), but allow CSS values that contain parentheses like rgb()
         const isDynamicCall = /(?:theme|require|resolve|fn)\s*\(/.test(cleaned);
-        if (isDynamicCall) {
-          warnings.push(`Skipped dynamic value: ${context} ${name} = ${cleaned}`);
-        } else if (!isWrittenOut(value)) {
-          warnings.push(`Skipped dynamic value: ${context} ${name} = ${value.trim()}`);
-        } else {
-          tokens.push({ name, value: cleaned, group: prefix || undefined });
-        }
+        if (isDynamicCall) skip(cleaned);
+        else if (!isWrittenOut(value)) skip(value.trim());
+        else tokens.push({ name, value: cleaned, group: prefix || undefined });
       }
     }
   }
 }
 
+/** The key extractKeyValuePairs lists a spread under. */
+const SPREAD = "...";
+
+/**
+ * An object's keys and their values, as written, in order. A shorthand key,
+ * as the `brand` in `{ brand, ink: "#111" }`, is its own value, and a
+ * spread is one under SPREAD.
+ */
 function extractKeyValuePairs(block: string): [string, string][] {
-  const pairs: [string, string][] = [];
+  const pairs: { at: number; pair: [string, string] }[] = [];
+  let at = 0;
+  for (const entry of splitTopLevel(block, ",")) {
+    const text = entry.trim().replace(/\s+/g, " ");
+    if (/^[A-Za-z_$][\w$]*$/.test(text)) pairs.push({ at, pair: [text, text] });
+    else if (text.startsWith("...")) pairs.push({ at, pair: [SPREAD, text] });
+    at += entry.length + 1;
+  }
   // Match key: value or 'key': value or "key": value (keys can contain dots like '0.5')
   const regex = /(?:^|[\s,])['"]?([\w.-]+)['"]?\s*:\s*/g;
   let m: RegExpExecArray | null;
@@ -1815,7 +1855,7 @@ function extractKeyValuePairs(block: string): [string, string][] {
     if (block[valueStart] === "{" || block[valueStart] === "[") {
       // Nested object, or array value
       const end = closingIndex(block, valueStart);
-      pairs.push([key, block.slice(valueStart, end)]);
+      pairs.push({ at: m.index, pair: [key, block.slice(valueStart, end)] });
       regex.lastIndex = end;
     } else {
       // Simple value - read until unbalanced comma, newline, or closing brace
@@ -1842,12 +1882,12 @@ function extractKeyValuePairs(block: string): [string, string][] {
       }
       const raw = block.slice(valueStart, i).trim();
       if (raw) {
-        pairs.push([key, raw]);
+        pairs.push({ at: m.index, pair: [key, raw] });
         regex.lastIndex = i;
       }
     }
   }
-  return pairs;
+  return pairs.sort((a, b) => a.at - b.at).map(({ pair }) => pair);
 }
 
 // --- Tailwind v4 @theme extraction ---
@@ -2339,6 +2379,11 @@ function extractFromTheme(filePath: string): Extraction {
   const content = stripComments(readFileSync(filePath, "utf8"));
   const warnings: string[] = [];
   const collections: TokenCollection[] = [];
+  const add = (category: TokenCategory, block: string, name: string) => {
+    const tokens: ReadToken[] = [];
+    flattenObject(block, "", tokens, name, warnings);
+    collections.push(...readCollections([{ category, tokens }]));
+  };
 
   // Look for exported objects: export const colors = { ... }
   const exportPattern = /export\s+(?:const|let|var)\s+(\w+)\s*(?::\s*[^=]+)?\s*=\s*\{/g;
@@ -2350,11 +2395,7 @@ function extractFromTheme(filePath: string): Extraction {
     const block = content.slice(open + 1, closingIndex(content, open) - 1);
 
     const category = mapNameToCategory(name);
-    if (category) {
-      const tokens: TokenValue[] = [];
-      flattenObject(block, "", tokens, name, warnings);
-      if (tokens.length) collections.push({ category, tokens });
-    }
+    if (category) add(category, block, name);
   }
 
   // Also try: export default { colors: { ... }, spacing: { ... } }
@@ -2365,10 +2406,7 @@ function extractFromTheme(filePath: string): Extraction {
         const propBlock = findPropertyBlock(outerBlock, key);
         if (!propBlock) continue;
         const category = mapNameToCategory(key);
-        if (!category) continue;
-        const tokens: TokenValue[] = [];
-        flattenObject(propBlock, "", tokens, key, warnings);
-        if (tokens.length) collections.push({ category, tokens });
+        if (category) add(category, propBlock, key);
       }
     }
   }

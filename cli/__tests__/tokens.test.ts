@@ -1857,6 +1857,40 @@ test("Tailwind: a key set in both theme and theme.extend is read from both, exte
   assert.deepEqual(tokenTable(extractTokens(nested)), [["colors", [["mark", "#ffff00"]]]]);
 });
 
+test("Tailwind: a value extend sets in another shape replaces theme's own, as Tailwind merges only an object with an object", () => {
+  // `brand` was listed beside extend's `brand/500`, and the other way round.
+  for (const [key, theme, extend, expected] of [
+    ["colors", `brand: "#111111"`, `brand: { 500: "#333333" }`, { "brand/500": "#333333" }],
+    ["colors", `brand: { 500: "#111111", 600: "#121212" }`, `brand: "#222222"`, { brand: "#222222" }],
+    ["colors", `brand: { 500: "#111111" }`, `brand: { 600: "#222222" }`, { "brand/500": "#111111", "brand/600": "#222222" }],
+    ["colors", `brand: { deep: { 1: "#111111" }, pale: "#eeeeee" }, brandish: "#444444"`, `brand: { deep: "#222222" }`, { "brand/pale": "#eeeeee", brandish: "#444444", "brand/deep": "#222222" }],
+    ["borderRadius", `card: "4px"`, `card: { sm: "2px" }`, { "card/sm": "2px" }],
+    // One the text can't read replaces it too, though a spread only adds to an object.
+    ["colors", `brand: "#111111", ink: "#000000"`, `brand: tint(2)`, { ink: "#000000" }],
+    ["colors", `brand: { 500: "#111111" }, ink: "#000000"`, "brand: `${tint}`", { ink: "#000000" }],
+    ["colors", `brand: { 500: "#111111" }, ink: "#000000"`, `brand: { ...tints, 600: "#222222" }`, { "brand/500": "#111111", ink: "#000000", "brand/600": "#222222" }],
+    ["colors", `brand: "#111111", ink: "#000000"`, `brand: { ...tints }`, { ink: "#000000" }],
+    // A size's line height is part of it.
+    ["fontSize", `sm: ["0.875rem", "1.25rem"], lg: ["1.125rem", "1.75rem"]`, `sm: "0.8rem"`, { lg: "1.125rem", sm: "0.8rem", "leading/lg": "1.75rem" }],
+  ] as [string, string, string, Record<string, string>][]) {
+    const read = (files: Record<string, string>) => Object.fromEntries(extractTokens(makeProject(files)).collections.flatMap((c) => c.tokens.map((t) => [t.name, t.value])));
+    const own = `module.exports = { theme: { ${key}: { ${theme} }, extend: { ${key}: { ${extend} } } } };`;
+    assert.deepEqual(read({ "tailwind.config.js": own }), expected, own);
+    // The same over a preset's.
+    for (const base of [`${key}: { ${theme} }`, `extend: { ${key}: { ${theme} } }`]) {
+      const config = `module.exports = { presets: [require("./base.js")], theme: { extend: { ${key}: { ${extend} } } } };`;
+      assert.deepEqual(read({ "tailwind.config.js": config, "base.js": `module.exports = { theme: { ${base} } };` }), expected, `${extend} over the preset's ${base}`);
+    }
+  }
+
+  // A line height of its own isn't the size's to take along.
+  const dir = makeProject({
+    "tailwind.config.js": `module.exports = { presets: [require("./base.js")], theme: { extend: { fontSize: { sm: "0.8rem" } } } };`,
+    "base.js": `module.exports = { theme: { extend: { fontSize: { sm: ["0.875rem", "1.25rem"] }, lineHeight: { sm: "1.2" }, fontFamily: { weight: "Inter" }, fontWeight: { sm: "450" } } } };`,
+  });
+  assert.deepEqual(tokenTable(extractTokens(dir)), [["typography", [["font/weight", "Inter"], ["font/weight/sm", "450"], ["leading/sm", "1.2"], ["sm", "0.8rem"]]]]);
+});
+
 test("Tailwind and theme files: a key nested in another isn't read for one of its name at the top", () => {
   // The first `colors: {` at any depth was read, so a plugin's above the
   // theme's own was listed in its place, and beside extend's too.
