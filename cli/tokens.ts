@@ -1242,6 +1242,9 @@ function splitTopLevel(text: string, separator: string): string[] {
  * escapes what follows it outside quotes too: in CSS, as Tailwind's
  * `.after\:content-\[\'\'\]` class does, and in a config's regex.
  * Read as the start of a string, that `'` hid every rule after it.
+ * In a config a `'` or `"` string ends at its line's end, as JavaScript's
+ * do, so an apostrophe in a comment stripComments left in place, as after a
+ * regex that holds a quote, can't hide the bracket that closes the block.
  */
 function closingIndex(text: string, open: number, css = false): number {
   const [opener, closer] = text[open] === "[" ? ["[", "]"] : ["{", "}"];
@@ -1251,7 +1254,7 @@ function closingIndex(text: string, open: number, css = false): number {
     const ch = text[i];
     if (quote) {
       if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
+      else if (ch === quote || (ch === "\n" && quote !== "`" && !css)) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || (ch === "`" && !css)) quote = ch;
     else if (ch === opener) depth++;

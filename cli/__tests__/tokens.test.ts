@@ -2102,6 +2102,26 @@ test("Tailwind and theme files: a bracket inside a quoted string doesn't end the
   }
 });
 
+test("Tailwind: an apostrophe in a comment left after a quote-holding regex doesn't hide a block's end", () => {
+  // stripComments takes the regex's quote for a string's start and leaves the
+  // comment in. Its apostrophe then hid the closing brace, so spacing and
+  // radius were read as colors, under wrong names and with no warning.
+  const dir = makeProject({
+    "tailwind.config.js": `const strip = (s) => s.replace(/"/g, "");
+module.exports = { theme: { extend: {
+  colors: {
+    // the brand's red
+    brand: '#ff0000',
+  },
+  spacing: { gap: '4px' },
+} } };`,
+  });
+  assert.deepEqual(
+    extractTokens(dir, "tailwind").collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]),
+    [["colors", [["brand", "#ff0000"]]], ["spacing", [["gap", "4px"]]]],
+  );
+});
+
 test("Tailwind: a config's font families, weights, line heights and letter spacing are read as a CSS theme's, and push as Figma's family", () => {
   // coder's config: its fontFamily was skipped, with no warning, so the push
   // made no font family variable, and each size's line height and weight
