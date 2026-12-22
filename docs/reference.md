@@ -194,7 +194,7 @@ Options:
   --strict-warnings      Implies --strict, and also fails on warnings
 ```
 
-snap writes `<out>/styles.json` and `<out>/meta.json`. `--screenshots` also saves PNGs under `<out>/<component>/`. A variant slug too long for a file name gets a shortened, hashed screenshot name.
+snap writes `<out>/styles.json` and `<out>/meta.json`. `--screenshots` also saves PNGs under `<out>/<component>/`. A variant slug too long for a file name gets a shortened, hashed screenshot name, and a component whose title has letters outside ASCII, such as `部品/ボタン`, a hash of the title in its directory's name.
 
 ### `storysync figma`
 
