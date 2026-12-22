@@ -28,7 +28,7 @@ import type { Palette } from "./palette.js";
 import type { LayoutChild, LayoutPlan } from "./figma-layout.js";
 import { figmaSize, nodeStyle, outsideInsets, textSizesItself } from "./figma-map.js";
 import type { BoundByDefault, FigmaStyle, MapContext, NotBuilt, Unbound } from "./figma-map.js";
-import { READBACK_TPL, parseReadResult, readBefore, readTimes, readbackCall } from "./figma-results.js";
+import { parseReadResult, readBefore, readTimes, readbackCall } from "./figma-results.js";
 import type { ReadSlice } from "./figma-results.js";
 import { MAX_CALL_CHARS, MAX_UPLOADS_PER_CALL, SPIKE, USE_FIGMA_CODE_LIMIT } from "./figma-spike.js";
 import type { Spike } from "./figma-spike.js";
@@ -40,7 +40,7 @@ import { componentKey, selectComponents, selectEach } from "./storybook.js";
 import type { ComponentEntry } from "./storybook.js";
 import { alphaCalls } from "./figma-tokens.js";
 import type { TokenExtractionResult } from "./tokens.js";
-import { absoluteBoxes, expandTree, outlineDraws, parentKey, rootWithStyles, transformedAround, treeDigest } from "./tree-types.js";
+import { absoluteBoxes, callNumber, expandTree, outlineDraws, parentKey, rootWithStyles, round2, sides, transformedAround, treeDigest } from "./tree-types.js";
 import type { Box, ComponentTree, FigmaPlan, PlanAlpha, PlanBinding, PlanCall, TreeDelta, TreeNode } from "./tree-types.js";
 import { VERSION } from "./version.js";
 
@@ -102,9 +102,6 @@ export interface FigmaCodeOptions {
 }
 
 export type TemplateName = "build" | "images" | "label" | "readback" | "variables";
-
-/** The readback template a read call is written for (section 9.1), which refuses a call written for another. */
-export { READBACK_TPL };
 
 /**
  * The constants each kind of call writes before its template, which the
@@ -232,9 +229,6 @@ interface CompiledComponent {
   /** The default the last push's build gave each property dropped since and not pinned, so the build keeps its variant at that value. */
   od?: Record<string, string>;
 }
-
-const round2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
-const sides = <T>(value: T | [T, T, T, T]): [T, T, T, T] => (Array.isArray(value) ? value : [value, value, value, value]) as [T, T, T, T];
 
 /** A variant's Figma name, from its combination, as 0.4.0 named variants: `size=sm, disabled=false`. */
 export function variantName(combination: Record<string, string>): string {
@@ -776,7 +770,7 @@ function deltaOf(base: Interned[], records: Interned[]): unknown {
  */
 function header(seq: number, kind: string, page: string): string {
   const name = page.replace(/[\r\n\u2028\u2029]+/g, " ");
-  return `// storysync figma code, call ${pad(seq)}: ${kind}${name ? ` on page "${name}"` : ""}. Send this file unchanged as use_figma's code.\n`;
+  return `// storysync figma code, call ${callNumber(seq)}: ${kind}${name ? ` on page "${name}"` : ""}. Send this file unchanged as use_figma's code.\n`;
 }
 
 /**
@@ -803,8 +797,6 @@ function buildCode(seq: number, page: string, parts: Part[], template: string, f
   });
   return `${header(seq, "build", page)}${callCode([["DATA", { page, S: table.values, sets }]], template, "figma code", carry)}`;
 }
-
-const pad = (seq: number) => String(seq).padStart(2, "0");
 
 /** A page's name as part of a file name. */
 export function pageSlug(page: string): string {
@@ -853,12 +845,12 @@ const PLAN_FILES: Record<"calls" | "results", RegExp> = {
 };
 
 /**
- * Removes an earlier plan's calls and results under `out`, and nothing else:
- * a result saved for an earlier plan's call would otherwise be read as this
+ * Removes an earlier plan's calls and results under `out`, those `files`
+ * names (figma tokens has its own), and nothing else: a result saved for an earlier plan's call would otherwise be read as this
  * plan's, while `out` may be a directory the user keeps other files in.
  */
-function clearPlanFiles(out: string): void {
-  for (const [dir, pattern] of Object.entries(PLAN_FILES)) {
+export function clearPlanFiles(out: string, files = PLAN_FILES): void {
+  for (const [dir, pattern] of Object.entries(files)) {
     const at = join(out, dir);
     if (!existsSync(at) || !lstatSync(at).isDirectory()) continue;
     for (const name of readdirSync(at)) {
@@ -933,6 +925,30 @@ function keepEarlierPlan(out: string): string | null {
 type Prop = SnapComponent["variantProperties"][number];
 
 /**
+ * Visits each build call with a saved result, of the plan under `out` and
+ * those kept under `out/earlier/`, the newest first, each plan's calls the
+ * latest first. `result` reads the call's response, null where it holds
+ * none. An error, a visit's included, ends that plan's calls alone.
+ */
+function eachAnsweredBuild(out: string, visit: (at: string, call: PlanCall, result: () => ReturnType<typeof parseCallResult>) => void): void {
+  const dir = resolve(out);
+  const earlier = join(dir, EARLIER_PLANS_DIR);
+  const kept = existsSync(earlier) ? readdirSync(earlier).map((d) => join(earlier, d)).filter((d) => existsSync(join(d, "plan.json"))) : [];
+  kept.sort((a, b) => statSync(join(b, "plan.json")).mtimeMs - statSync(join(a, "plan.json")).mtimeMs);
+  for (const at of [...(existsSync(join(dir, "plan.json")) ? [dir] : []), ...kept]) {
+    try {
+      const plan = JSON.parse(readFileSync(join(at, "plan.json"), "utf8")) as FigmaPlan;
+      for (const call of [...plan.calls].reverse()) {
+        if (call.kind !== "build" || !existsSync(join(at, call.result))) continue;
+        visit(at, call, () => parseCallResult(readFileSync(join(at, call.result), "utf8")));
+      }
+    } catch {
+      // Not a plan, or calls or results, this storysync wrote: nothing to go by.
+    }
+  }
+}
+
+/**
  * The variant properties the last build Figma answered of each set built it
  * with, none where it built one plain component, by storysync id: from the plan
  * under `out` and those kept under `out/earlier/`, the newest first, each
@@ -940,27 +956,15 @@ type Prop = SnapComponent["variantProperties"][number];
  * and didn't refuse the set.
  */
 export function builtShapes(out: string): Map<string, Prop[]> {
-  const dir = resolve(out);
-  const earlier = join(dir, EARLIER_PLANS_DIR);
-  const kept = existsSync(earlier) ? readdirSync(earlier).map((d) => join(earlier, d)).filter((d) => existsSync(join(d, "plan.json"))) : [];
-  kept.sort((a, b) => statSync(join(b, "plan.json")).mtimeMs - statSync(join(a, "plan.json")).mtimeMs);
   const shapes = new Map<string, Prop[]>();
-  for (const at of [...(existsSync(join(dir, "plan.json")) ? [dir] : []), ...kept]) {
-    try {
-      const plan = JSON.parse(readFileSync(join(at, "plan.json"), "utf8")) as FigmaPlan;
-      for (const call of [...plan.calls].reverse()) {
-        if (call.kind !== "build" || !existsSync(join(at, call.result)) || !existsSync(join(at, call.file))) continue;
-        const result = parseCallResult(readFileSync(join(at, call.result), "utf8"));
-        const refused = new Set(((result?.sets ?? []) as { component?: string; refused?: string }[]).filter((r) => r.refused).map((r) => r.component));
-        const data = /\nconst DATA = (.*);\n/.exec(readFileSync(join(at, call.file), "utf8"));
-        for (const set of data ? (JSON.parse(data[1]) as { sets: { id: string; props: Prop[] }[] }).sets : []) {
-          if (!shapes.has(set.id) && !refused.has(set.id)) shapes.set(set.id, set.props);
-        }
-      }
-    } catch {
-      // Not a plan, or calls, this storysync wrote: nothing to go by.
+  eachAnsweredBuild(out, (at, call, read) => {
+    if (!existsSync(join(at, call.file))) return;
+    const refused = new Set(((read()?.sets ?? []) as { component?: string; refused?: string }[]).filter((r) => r.refused).map((r) => r.component));
+    const data = /\nconst DATA = (.*);\n/.exec(readFileSync(join(at, call.file), "utf8"));
+    for (const set of data ? (JSON.parse(data[1]) as { sets: { id: string; props: Prop[] }[] }).sets : []) {
+      if (!shapes.has(set.id) && !refused.has(set.id)) shapes.set(set.id, set.props);
     }
-  }
+  });
   return shapes;
 }
 
@@ -974,29 +978,17 @@ export function builtShapes(out: string): Map<string, Prop[]> {
  * is `file`, for the builds to check they run in that file.
  */
 export function builtExtras(out: string): { counts: Map<string, number>; file?: string } {
-  const dir = resolve(out);
-  const earlier = join(dir, EARLIER_PLANS_DIR);
-  const kept = existsSync(earlier) ? readdirSync(earlier).map((d) => join(earlier, d)).filter((d) => existsSync(join(d, "plan.json"))) : [];
-  kept.sort((a, b) => statSync(join(b, "plan.json")).mtimeMs - statSync(join(a, "plan.json")).mtimeMs);
   const extras = new Map<string, number>();
   let file: unknown = null;
-  for (const at of [...(existsSync(join(dir, "plan.json")) ? [dir] : []), ...kept]) {
-    try {
-      const plan = JSON.parse(readFileSync(join(at, "plan.json"), "utf8")) as FigmaPlan;
-      for (const call of [...plan.calls].reverse()) {
-        if (call.kind !== "build" || !existsSync(join(at, call.result))) continue;
-        const result = parseCallResult(readFileSync(join(at, call.result), "utf8"));
-        if (!result) continue;
-        if (file === null) file = result.file;
-        if (result.file !== file) continue;
-        for (const set of (result?.sets ?? []) as { component?: string; refused?: string; stashed?: number; extra?: number }[]) {
-          if (set.component && !set.refused && !set.stashed && !extras.has(set.component)) extras.set(set.component, set.extra ?? 0);
-        }
-      }
-    } catch {
-      // Not a plan, or results, this storysync wrote: nothing to go by.
+  eachAnsweredBuild(out, (_at, _call, read) => {
+    const result = read();
+    if (!result) return;
+    if (file === null) file = result.file;
+    if (result.file !== file) return;
+    for (const set of (result.sets ?? []) as { component?: string; refused?: string; stashed?: number; extra?: number }[]) {
+      if (set.component && !set.refused && !set.stashed && !extras.has(set.component)) extras.set(set.component, set.extra ?? 0);
     }
-  }
+  });
   return { counts: extras, ...(typeof file === "string" ? { file } : {}) };
 }
 
@@ -1078,14 +1070,14 @@ export async function runFigmaCode(opts: FigmaCodeOptions): Promise<{ plan: Figm
     const seq = calls.length + 1;
     const text = code(seq);
     const named = call.page || call.collection;
-    const file = `calls/${pad(seq)}-${call.kind}${named ? `-${pageSlug(named)}` : ""}.js`;
+    const file = `calls/${callNumber(seq)}-${call.kind}${named ? `-${pageSlug(named)}` : ""}.js`;
     const kind = call.kind === "read" ? "readback" : call.kind;
     assertCompiles(text, file, kind, templates[kind]);
     assertWithinLimit(text, file);
     calls.push({
       seq, kind: call.kind, page: call.page, components: call.components,
       ...(call.collection ? { collection: call.collection } : {}),
-      file, result: `results/${pad(seq)}.json`,
+      file, result: `results/${callNumber(seq)}.json`,
       description: call.description, chars: text.length,
       ...(call.nodes !== undefined ? { nodes: call.nodes } : {}),
       ...(call.slices ? { slices: call.slices } : {}),
@@ -1148,7 +1140,7 @@ export async function runFigmaCode(opts: FigmaCodeOptions): Promise<{ plan: Figm
     if (opts.inlineTemplates) return undefined;
     const from = first[kind];
     const name = kind === "read" ? "readback" : kind;
-    return from === undefined || seq <= from ? { kind: name, store: true } : { kind: name, from: pad(from) };
+    return from === undefined || seq <= from ? { kind: name, store: true } : { kind: name, from: callNumber(from) };
   };
   const code = (seq: number, page: string, parts: Part[], storing?: boolean) =>
     buildCode(seq, page, parts.map((p) => ({ ...p, end: isEnd(p) })), templates.build, flags, storing === false ? { kind: "build", from: "00" } : carry("build", seq));
@@ -1166,7 +1158,7 @@ export async function runFigmaCode(opts: FigmaCodeOptions): Promise<{ plan: Figm
       );
       const call = calls[calls.length - 1];
       first.build ??= call.seq;
-      if (!done[0].chunk && nodes > maxNodes) warnings.push(`call ${pad(call.seq)} holds one variant of ${nodes} nodes, over --max-nodes ${maxNodes}`);
+      if (!done[0].chunk && nodes > maxNodes) warnings.push(`call ${callNumber(call.seq)} holds one variant of ${nodes} nodes, over --max-nodes ${maxNodes}`);
     };
     for (const component of components.filter((c) => c.page === page)) {
       for (const variant of component.variants) {
@@ -1232,7 +1224,7 @@ export async function runFigmaCode(opts: FigmaCodeOptions): Promise<{ plan: Figm
         chunks.forEach((chunk, k) => {
           const p: [number, number] = [k + 1, chunks.length];
           parts = [{ component, variants: [variant], chunk: { records: chunk, p, o: offsets[k], h: hashes[k], e: hashes.slice(0, k), ...(k ? { calls: seqs.join(", ") } : {}) } }];
-          seqs.push(pad(calls.length + 1));
+          seqs.push(callNumber(calls.length + 1));
           flush();
         });
       }
@@ -1440,7 +1432,6 @@ export function formatTokens(n: number): string {
   return `${(Math.round(n / 100_000) / 10).toFixed(1)}M`;
 }
 
-/** The estimate as one line: what the calls send and return, and the tokens to plan on. */
 /**
  * A binding no class showed, as `figma code` prints it: by the base
  * style's rule, or as tokens alike in every mode, with the ones the classes
@@ -1454,6 +1445,7 @@ export function describeBinding(b: PlanBinding): string {
   return `${b.component}: ${b.property} ${b.value} bound to ${b.variable}, ${named}, ${why} (${layers})`;
 }
 
+/** The estimate as one line: what the calls send and return, and the tokens to plan on. */
 export function describeEstimate(e: PushEstimate): string {
   const n = (v: number) => v.toLocaleString("en-US");
   const returned = e.charsReturned ? ` and read back about ${n(Math.round(e.charsReturned / 1000) * 1000)}` : "";
@@ -1568,7 +1560,7 @@ export async function runFigmaNext(opts: { plan: string; seq: number; minify?: b
   const plan = readPlan(opts.plan);
   const call = plan.calls.find((c) => c.seq === opts.seq);
   if (!call) throw new Error(`${opts.plan} has no call ${opts.seq}`);
-  if (call.kind !== "read") throw new Error(`call ${pad(opts.seq)} is a ${call.kind} call: only a read call continues`);
+  if (call.kind !== "read") throw new Error(`call ${callNumber(opts.seq)} is a ${call.kind} call: only a read call continues`);
   const dir = dirname(opts.plan);
   let suffix = "";
   let read = call.result;
@@ -1588,12 +1580,12 @@ export async function runFigmaNext(opts: { plan: string; seq: number; minify?: b
     const index = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
     const asked = (s: unknown[]) => (call.slices ?? []).some(([id, first, last]) => id === s[0] && first <= (s[1] as number) && (s[2] as number) <= last);
     if (slices.some((s: unknown[]) => !index(s[1]) || !index(s[2]) || (s.length === 4 && !index(s[3])) || (s[1] as number) > (s[2] as number) || !asked(s))) {
-      throw new Error(`${read} has a "more" whose slices aren't within the ones call ${pad(call.seq)} read: send call ${pad(call.seq)} again and save its response unchanged`);
+      throw new Error(`${read} has a "more" whose slices aren't within the ones call ${callNumber(call.seq)} read: send call ${callNumber(call.seq)} again and save its response unchanged`);
     }
     suffix = suffix ? String.fromCharCode(suffix.charCodeAt(0) + 1) : "b";
-    if (suffix > "z") throw new Error(`call ${pad(opts.seq)} has continued more than 25 times`);
-    const file = `calls/${pad(call.seq)}${suffix}-read-${pageSlug(call.page)}.js`;
-    const resultFile = `results/${pad(call.seq)}${suffix}.json`;
+    if (suffix > "z") throw new Error(`call ${callNumber(opts.seq)} has continued more than 25 times`);
+    const file = `calls/${callNumber(call.seq)}${suffix}-read-${pageSlug(call.page)}.js`;
+    const resultFile = `results/${callNumber(call.seq)}${suffix}.json`;
     let again = false;
     if (existsSync(join(dir, resultFile))) {
       const saved = readCallResult(opts.plan, resultFile, "read");
@@ -1623,10 +1615,10 @@ export async function runFigmaNext(opts: { plan: string; seq: number; minify?: b
     const written = /\nconst LIMIT = (\d+);/.exec(parent);
     const limit = written ? Number(written[1]) : DEFAULT_READ_LIMIT + READ_GUARD_MARGIN;
     const ids = [...new Set((slices as [string][]).map((s) => s[0]))];
-    const description = `Continue reading back ${ids.join(", ")} on page "${call.page}" (call ${pad(call.seq)}${suffix})`;
+    const description = `Continue reading back ${ids.join(", ")} on page "${call.page}" (call ${callNumber(call.seq)}${suffix})`;
     const lastRead = plan.calls.filter((c) => c.kind === "read").pop();
-    const carry = stored ? { kind: "readback", from: pad(firstRead!.seq), ...(lastRead?.seq === call.seq ? { clear: true as const } : {}) } : undefined;
-    const code = readCode(call.seq, call.page, slices as [string, number, number, number][], limit, template, "figma next", carry).replace(`call ${pad(call.seq)}:`, `call ${pad(call.seq)}${suffix}:`);
+    const carry = stored ? { kind: "readback", from: callNumber(firstRead!.seq), ...(lastRead?.seq === call.seq ? { clear: true as const } : {}) } : undefined;
+    const code = readCode(call.seq, call.page, slices as [string, number, number, number][], limit, template, "figma next", carry).replace(`call ${callNumber(call.seq)}:`, `call ${callNumber(call.seq)}${suffix}:`);
     assertCompiles(code, file, "readback", template);
     assertWithinLimit(code, file);
     assertNoLinks(dir, file);

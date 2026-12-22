@@ -16,8 +16,9 @@ import type { BindDecision, Binder, PaintRole, Scheme } from "./figma-bind.js";
 import { SPIKE } from "./figma-spike.js";
 import { figmaFamily, standInFor } from "./fonts.js";
 import type { Spike } from "./figma-spike.js";
-import { borderBuiltInside, borderPaintsNothing, builtTurn, insideStrokeDrawsBorder, outlineDraws, textHugs, turnOf, unturnedBecause } from "./tree-types.js";
-import type { Box, PlanAlpha, Sides, TreeNode, TurnContext } from "./tree-types.js";
+import { splitTopLevel } from "./snap-normalize.js";
+import { borderBuiltInside, borderPaintsNothing, builtTurn, insideStrokeDrawsBorder, outlineDraws, round2, sides, textHugs, turnOf, unturnedBecause } from "./tree-types.js";
+import type { Box, PlanAlpha, TreeNode, TurnContext } from "./tree-types.js";
 
 /**
  * A paint as the template sets it: `#rrggbb` alone for an opaque, unbound
@@ -197,10 +198,6 @@ export interface MapContext {
   around?: TurnContext;
 }
 
-const round2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
-
-const sides = <T>(value: Sides<T>): [T, T, T, T] => (Array.isArray(value) ? value : [value, value, value, value]) as [T, T, T, T];
-
 /** One value where all four are equal, else the four. */
 const collapse = (values: [number, number, number, number]): number | [number, number, number, number] =>
   values.every((v) => v === values[0]) ? values[0] : values;
@@ -213,6 +210,9 @@ export function splitHex(hex: string): [string, number] {
 }
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+/** An alpha as an alpha variable holds it: its nearest byte's, to 0.001. */
+const byteAlpha = (alpha: number): number => round3(alphaByte(alpha) / 255);
 
 /**
  * A solid paint for a measured color, bound where its value and classes
@@ -248,7 +248,7 @@ export function darkOnlyFill(node: TreeNode, ctx: MapContext): FigmaPaint | null
   const hex = dark && (dark.hex ?? ctx.binder.hexOf(dark.name));
   if (!dark || !hex || alphaByte(dark.alpha * (hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1)) === 0) return null;
   const variable = alphaVariableName(dark.name, 0, dark.alpha);
-  record(ctx, { variable, token: dark.name, alpha: 0, dark: round3(alphaByte(dark.alpha) / 255), ...(dark.hex ? { palette: { [dark.name]: dark.hex } } : {}) });
+  record(ctx, { variable, token: dark.name, alpha: 0, dark: byteAlpha(dark.alpha), ...(dark.hex ? { palette: { [dark.name]: dark.hex } } : {}) });
   return dark.hex ? [hex.slice(0, 7), 0, variable] : [hex.slice(0, 7), 0, variable, dark.name];
 }
 
@@ -274,8 +274,7 @@ function perMode(light: string, alpha: number, ctx: MapContext, role: PaintRole,
   const palette: Record<string, string> = {};
   if (!ctx.binder.isToken(light) && lightHex) palette[light] = lightHex;
   if (dark.hex) palette[dark.name] = dark.hex;
-  const at = (a: number) => round3(alphaByte(a) / 255);
-  record(ctx, { variable, token: light, alpha: at(alpha), darkToken: dark.name, dark: at(dark.alpha), ...(Object.keys(palette).length ? { palette } : {}) });
+  record(ctx, { variable, token: light, alpha: byteAlpha(alpha), darkToken: dark.name, dark: byteAlpha(dark.alpha), ...(Object.keys(palette).length ? { palette } : {}) });
   return variable;
 }
 
@@ -302,8 +301,7 @@ function boundTo(token: string, alpha: number, ctx: MapContext, role: PaintRole,
   const dark = named === undefined || alphaByte(named) === alphaByte(alpha) ? undefined : named;
   if (!ctx.binder.opaque(token, scheme) || (alpha >= 1 && dark === undefined)) return [token];
   const variable = alphaVariableName(token, alpha, dark);
-  const at = (a: number) => round3(alphaByte(a) / 255);
-  record(ctx, { variable, token, alpha: at(alpha), ...(dark !== undefined ? { dark: at(dark) } : {}) });
+  record(ctx, { variable, token, alpha: byteAlpha(alpha), ...(dark !== undefined ? { dark: byteAlpha(dark) } : {}) });
   return [variable, token];
 }
 
@@ -330,7 +328,7 @@ function angleOf(text: string): number | null {
 export function linearGradient(layer: string, w: number, h: number): FigmaPaint | null {
   const m = /^linear-gradient\((.*)\)$/i.exec(layer.trim());
   if (!m) return null;
-  const parts = splitArgs(m[1]);
+  const parts = splitTopLevel(m[1]);
   let angle = 180;
   const first = parts[0]?.trim() ?? "";
   const to = /^to\s+(.+)$/i.exec(first);
@@ -387,23 +385,6 @@ function longHex(hex: string): string {
   const d = hex.slice(1);
   const full = d.length <= 4 ? [...d].map((c) => c + c).join("") : d;
   return `#${full.length === 6 ? `${full}ff` : full}`;
-}
-
-/** Comma-separated arguments at the top level of a CSS function. */
-function splitArgs(text: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "(") depth++;
-    else if (text[i] === ")") depth--;
-    else if (text[i] === "," && depth === 0) {
-      out.push(text.slice(start, i));
-      start = i + 1;
-    }
-  }
-  out.push(text.slice(start));
-  return out.map((s) => s.trim()).filter(Boolean);
 }
 
 // --- Strokes, radii, effects ------------------------------------------------
@@ -734,7 +715,7 @@ export function nodeStyle(node: TreeNode, ctx: MapContext, markup?: string): Omi
     }
     if (node.bgi) {
       // CSS lists the top layer first; Figma's fills run bottom to top.
-      const layers = splitArgs(node.bgi).reverse();
+      const layers = splitTopLevel(node.bgi).reverse();
       for (const layer of layers) {
         const [w, h] = figmaSize(node);
         const paint = linearGradient(layer, w, h);
