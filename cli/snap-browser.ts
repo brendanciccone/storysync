@@ -1331,9 +1331,9 @@ export async function atRestInPage({ ms, frames }: { ms: number; frames: number 
 
 /**
  * Brings the page to rest, so styles are stable and an image is measured as
- * it ends up: ends its animations (endAnimationsInPage), waits for fonts and
- * any image still loading, draws its text in the stand-ins Figma will set it
- * in, and waits for what scripts animate (atRestInPage), then does the same
+ * it ends up: ends its animations (endAnimationsInPage), waits for any image
+ * still loading and for fonts, draws its text in the stand-ins Figma will set
+ * it in, and waits for what scripts animate (atRestInPage), then does the same
  * for what that brought in.
  *
  * An image is waited for while an `<img>` is incomplete or a request for one
@@ -1348,17 +1348,21 @@ async function settle(page: Page, images: ImageRequests, { timeoutMs, standIns }
   const css = onAllDrawn("animation-name: none !important; transition: none !important; caret-color: transparent !important;");
   const loadMs = Math.min(timeoutMs, LOAD_WAIT_MS);
   const loadBy = Date.now() + loadMs;
+  const imagesLoading = async () => Date.now() < loadBy && (images.pending() > 0 || await page.evaluate(imagesLoadingInPage));
   let restBy = 0;
   for (;;) {
     await page.evaluate(endAnimationsInPage, { css, soonMs: REST_WAIT_MS }).catch(() => { /* measured as they stand */ });
-    const hung: unknown = await page.evaluate(fontsLoadingInPage, { ms: timeoutMs, shares: hungFonts });
-    // Only a stand-in for a page lists none.
-    for (const font of Array.isArray(hung) ? hung as string[] : []) {
-      hungFonts[font] = (hungFonts[font] ?? 1) / 2;
-      // Playwright waits for fonts too, before each picture, and would wait for this one until it gave up.
-      process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY = "1";
-    }
-    while ((images.pending() > 0 || await page.evaluate(imagesLoadingInPage)) && Date.now() < loadBy) await sleep(50);
+    do {
+      // Images first: what one brings in as it loads, or fails, may be the first text in a font.
+      while (await imagesLoading()) await sleep(50);
+      const hung: unknown = await page.evaluate(fontsLoadingInPage, { ms: timeoutMs, shares: hungFonts });
+      // Only a stand-in for a page lists none.
+      for (const font of Array.isArray(hung) ? hung as string[] : []) {
+        hungFonts[font] = (hungFonts[font] ?? 1) / 2;
+        // Playwright waits for fonts too, before each picture, and would wait for this one until it gave up.
+        process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY = "1";
+      }
+    } while (await imagesLoading());
     if (standIns) await drawStandIns(page, loadMs);
     restBy ||= Date.now() + Math.min(timeoutMs, REST_WAIT_MS);
     const ms = restBy - Date.now();

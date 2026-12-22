@@ -2361,6 +2361,37 @@ test("captureStory: a font that never loads is waited for within --timeout, less
   }
 });
 
+test("captureStory: a font first asked for once an image has loaded is waited for", async () => {
+  // As for the name in a card that is a skeleton until its photo is there,
+  // or an avatar's letters: they were measured in the fallback font.
+  const font = { family: "Late", status: "unloaded" };
+  const seen: string[] = [];
+  const { page } = measuredPage({ x: 0, y: 0, width: 40, height: 20 }, async () => {
+    seen.push(font.status);
+    return Buffer.from("png");
+  });
+  const listeners = new Map<string, (request: unknown) => void>();
+  const stand = page as unknown as { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> };
+  const evaluate = stand.evaluate;
+  const photo = { resourceType: () => "image" };
+  Object.assign(stand, {
+    on: (event: string, fn: (request: unknown) => void) => listeners.set(event, fn),
+    goto: async () => {
+      listeners.get("request")!(photo);
+      setTimeout(() => {
+        font.status = "loading";
+        listeners.get("requestfinished")!(photo);
+        setTimeout(() => { font.status = "loaded"; }, 100);
+      }, 30);
+      return null;
+    },
+    evaluate: async (fn: unknown, arg?: unknown) => (fn === fontsLoadingInPage ? fontsLoadingInPage(arg as { ms: number; shares: Record<string, number> }) : evaluate(fn, arg)),
+  });
+  const result = await withFonts([font], () => captureStory(page, "http://localhost:6006/iframe.html?id=x", SHOT));
+  assert.equal(result.status, "ok", result.error ?? "");
+  assert.deepEqual(seen, ["loaded"]);
+});
+
 test("atRestInPage: waits out the animations that end, not one that repeats forever, then for markup, boxes and canvases that stay as they are, and says whether they did all along", async () => {
   const scope = globalThis as unknown as { requestAnimationFrame?: (cb: () => void) => void };
   scope.requestAnimationFrame = (cb) => { setTimeout(cb, 1); };
