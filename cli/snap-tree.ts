@@ -129,8 +129,14 @@ export interface RawTreeElement {
   svgElements?: number;
   /** `picked` where a srcset or a `<picture>` chose the source, whose own pixels `natural` may not be. */
   img?: { src: string; natural: [number, number]; picked?: true };
-  /** An input's, a textarea's or a select's: its value (a select's chosen option's label), placeholder, and how wide the one shown draws. */
-  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number };
+  /**
+   * An input's, a textarea's or a select's: its value (a select's chosen
+   * option's label), placeholder, and how wide the one shown draws. `drawn`
+   * where it shows a text of the browser's own instead, in its language,
+   * which no page can read: a date or time input's fields, or the label of a
+   * submit or reset input with no value.
+   */
+  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number; drawn?: true };
 }
 
 /** A run of text: its characters as the DOM holds them, and its line rects. */
@@ -215,6 +221,8 @@ export interface PendingRaster {
   key: string;
   path: number[];
   why: string;
+  /** The part of the element it shows, in CSS px from its border box, where that isn't all of it. */
+  clip?: Box;
 }
 
 export interface BuiltTree {
@@ -495,11 +503,11 @@ function elementPaints(el: RawTreeElement): boolean {
  * Whether an input, textarea or select shows its value or placeholder as
  * text: not a native control, which is a picture, nor a checkbox, radio,
  * range, color or file input restyled, whose value (a checkbox's `on`) is
- * never drawn.
+ * never drawn. Or a text of the browser's own (`drawn`), kept as a picture.
  */
 function showsValue(el: RawTreeElement): boolean {
   if (!el.input || isNativeControl(el) || (el.tag === "input" && NATIVE_INPUTS.has(el.input.type))) return false;
-  return el.input.value !== "" || el.input.placeholder !== "";
+  return el.input.drawn === true || el.input.value !== "" || el.input.placeholder !== "";
 }
 
 /**
@@ -1098,6 +1106,18 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
     const holder = item.css!;
     const text = item.run?.style ?? item.el!.text ?? {};
     let node: TreeNode;
+    if (item.kind === "value" && item.el!.input!.drawn) {
+      // The browser's own text, `01/15/2026` or `Submit`: a picture of the
+      // content box, whatever the input's appearance, as restyled it still
+      // draws that text. Not of the whole input, whose frame has its paint
+      // already, and which may be the root, no picture itself.
+      const el = item.el!;
+      node = { k: key, t: "I", el: "#value", box: rel(item.box), raster: 1 };
+      if (holder("visibility") !== "visible") node.vis = 0;
+      const clip: Box = [r2(item.box[0] - el.box[0]), r2(item.box[1] - el.box[1]), item.box[2], item.box[3]];
+      ctx.rasters.push({ key, path: el.path, why: el.input!.type, clip });
+      return node;
+    }
     if (item.kind === "text") {
       const run = item.run!;
       const ink = inkOf(run.rects);

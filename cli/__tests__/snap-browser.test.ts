@@ -543,6 +543,39 @@ test("captureTree: an image a srcset picked is cropped by its file's own pixels,
   assert.deepEqual(Object.values(undecoded.images).map((i) => i.crop.src), [[0, 0, 40, 40]]);
 });
 
+test("captureTree: the text a date input draws itself is the part of the input's screenshot its content box covers", async () => {
+  // 100x20 at a scale of 2, on a page that puts the input half a pixel off the grid: 101 CSS px across.
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000ca000000280806000000", "hex");
+  const text = Buffer.from("89504e470d0a1a0a0000000d49484452000000b4000000280806000000", "hex");
+  const cut: unknown[] = [];
+  const page = {
+    evaluate: async (fn: unknown, args: Parameters<typeof thumbnailInPage>[0]) => {
+      assert.equal(fn, thumbnailInPage);
+      cut.push(args.src, args.size, args.encoding.opaque);
+      return { mime: "image/png", base64: text.toString("base64") };
+    },
+  };
+  const capture = {
+    root: {
+      k: "e", tag: "input", box: [0, 0, 100, 20], cs: { "padding-left": "10px" }, path: [], kids: [], text: {},
+      input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true },
+    },
+    fonts: {},
+  };
+  const target = {
+    evaluate: async () => capture,
+    evaluateHandle: async () => ({
+      asElement: () => ({ boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), screenshot: async () => png, dispose: async () => {} }),
+      dispose: async () => {},
+    }),
+  };
+  const tree = await captureTree(page as unknown as Page, target as never, null, 1000);
+  const value = tree.nodes[1];
+  assert.deepEqual([value.k, value.t, value.raster, value.box], ["#value", "I", 1, [10, 0, 90, 20]]);
+  assert.deepEqual(cut, [[21, 0, 180, 40], [180, 40], "image/png"]);
+  assert.equal(value.img, imageAssetId(text, "raster:0,0,180,40"));
+});
+
 test("captureTree: an image whose bytes throw as they are read is a screenshot of it, not a variant that failed", async () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000400000002080600000000", "hex");
   const capture = {
@@ -967,6 +1000,18 @@ test("captureTreeInPage: says which images a srcset or a <picture> picked", () =
   const raw = readTree({ tag: "div", rect: [0, 0, 120, 40], kids: [image(), image({ srcset: "b.png 2x" }), { tag: "picture", rect: [0, 0, 40, 40], kids: [image()] }] });
   const [plain, srcset, picture] = raw.root.kids as RawTreeElement[];
   assert.deepEqual([plain, srcset, picture.kids[0] as RawTreeElement].map((k) => k.img!.picked), [undefined, true, true]);
+});
+
+test("captureTreeInPage: says which inputs draw a text of the browser's own", () => {
+  const input = (attrs: Record<string, string>): FakeElementSpec => ({ tag: "input", attrs, rect: [0, 0, 100, 20] });
+  const raw = readTree({ tag: "div", rect: [0, 0, 300, 40], kids: [input({ type: "date" }), input({ type: "submit" }), input({ type: "submit", value: "" }), input({ type: "text" })] });
+  assert.deepEqual((raw.root.kids as RawTreeElement[]).map((k) => k.input!.drawn), [true, true, undefined, undefined]);
+});
+
+test("drawingElementInPage: an input whose text is the browser's own draws, though it has no value or placeholder", () => {
+  const story = (attrs: Record<string, string>): FakeElementSpec => ({ tag: "div", rect: [0, 0, 100, 20], attrs: { id: "storybook-root" }, kids: [{ tag: "div", rect: [0, 0, 100, 20], style: { "background-color": "rgb(255, 0, 0)" }, kids: [{ tag: "input", attrs, rect: [0, 0, 100, 20] }] }] });
+  const found = (attrs: Record<string, string>) => inFakePage(story(attrs), (root) => drawingElementInPage(root.children[0].children[0], ["#storybook-root"]).tagName);
+  assert.deepEqual([{ type: "date" }, { type: "reset" }, { type: "reset", value: "" }, { type: "text" }].map((a) => found(a as Record<string, string>)), ["INPUT", "INPUT", "DIV", "DIV"]);
 });
 
 test("captureTreeInPage: an SVG shape's CSS transform about its origin, which its attributes don't say, as a matrix", () => {

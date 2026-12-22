@@ -399,6 +399,17 @@ test("buildTree: a native checkbox is kept as a picture of itself; one restyled 
   assert.equal(buildTree(tree(el("div", [0, 0, 16, 16], {}, [floating]))).nodes[1]?.raster, 1);
 });
 
+test("buildTree: a date input is its frame with a picture of the text the browser draws in it, restyled or the root alike", () => {
+  const date = (value: string, appearance: string) => el("input", [0, 0, 160, 36], { ...BORDER, "padding-left": "12px", appearance }, [], {
+    path: [], text: TEXT, input: { type: "date", value, placeholder: "", advance: 0, drawn: true },
+  });
+  for (const input of [date("2026-01-15", "auto"), date("", "none")]) {
+    const built = buildTree(tree(input));
+    assert.deepEqual(built.nodes.slice(1), [{ k: "#value", t: "I", el: "#value", box: [13, 1, 146, 34], raster: 1 }]);
+    assert.deepEqual(built.rasters, [{ key: "#value", path: [], why: "date", clip: [13, 1, 146, 34] }]);
+  }
+});
+
 test("buildTree: a select is a picture of itself, or restyled, its chosen option's label; options, which have no box, are never nodes", () => {
   const select = (cs: Record<string, string>) => el("select", [0, 0, 120, 36], { ...BORDER, "padding-left": "12px", ...cs }, [], {
     path: [0], text: TEXT, input: { type: "select", value: "Banana", placeholder: "", advance: 42 },

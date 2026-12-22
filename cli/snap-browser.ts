@@ -23,7 +23,7 @@ import type { ArgRejection, StoryArgsCheck, StoryArgsSnapshot, StoryArgType } fr
 import type { FigmaVariantProperty } from "./mapper.js";
 import type { StoryOwn } from "./snap-stories.js";
 import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements } from "./snap-tree.js";
-import type { PendingImage, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
+import type { PendingImage, PendingRaster, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
 import {
   SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING,
   decodeDataUrl, imageAssetId, imageCrop, pngSize, sniffImageType, thumbnailSize,
@@ -3117,6 +3117,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
+      if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null))) node.input.drawn = true;
       if (!value && placeholder) node.input.placeholderColor = getComputedStyle(el, "::placeholder").color;
       return node;
     }
@@ -3287,14 +3288,32 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
   return element as ElementHandle<Element> | null;
 }
 
-/** A screenshot of the element at `path`, or null when it has no box to take one of. */
-async function rasterOf(root: ElementHandle<Element>, path: number[], timeoutMs: number): Promise<Buffer | null> {
+/**
+ * A screenshot of the element at `path`, or null when it has no box to take
+ * one of: of all of it, or of the part `clip` gives, cut from it in `page`
+ * as a PNG, as a JPEG would blur the text it is of.
+ */
+async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
   if (!element) return null;
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
-    return await element.screenshot({ type: "png", timeout: timeoutMs });
+    const png = await element.screenshot({ type: "png", timeout: timeoutMs });
+    const size = clip ? pngSize(png) : null;
+    if (!clip || !size) return png;
+    // Playwright takes the whole CSS pixels the element's box touches.
+    const at = await element.boundingBox() ?? box;
+    const [left, top] = [Math.floor(at.x + 1e-3), Math.floor(at.y + 1e-3)];
+    const scale = size[0] / (Math.ceil(at.x + at.width - 1e-3) - left);
+    const [w, h] = [clip[2] * scale, clip[3] * scale];
+    if (!(w >= 1 && h >= 1)) return null;
+    const cut: Parameters<typeof thumbnailInPage>[0] = {
+      url: dataUrl(png, "image/png"), src: [(at.x - left + clip[0]) * scale, (at.y - top + clip[1]) * scale, w, h], dst: [0, 0, 1, 1],
+      size: [Math.round(w), Math.round(h)], encoding: { ...THUMBNAIL_ENCODING, opaque: "image/png" },
+    };
+    const drawn = await page.evaluate(thumbnailInPage, cut);
+    return Buffer.from(drawn.base64, "base64");
   } catch {
     return null;
   } finally {
@@ -3337,9 +3356,9 @@ export async function captureTree(
   const byKey = new Map(built.nodes.map((node) => [node.k, node]));
   const images: Record<string, CapturedImage> = {};
 
-  const raster = async (key: string, path: number[]) => {
+  const raster = async (key: string, path: number[], clip?: PendingRaster["clip"]) => {
     const node = byKey.get(key)!;
-    const png = await rasterOf(target, path, timeoutMs);
+    const png = await rasterOf(page, target, path, timeoutMs, clip);
     const size = png ? pngSize(png) : null;
     if (!png || !size) {
       // Nothing to keep a picture of: a frame its size, saying so.
@@ -3389,7 +3408,7 @@ export async function captureTree(
     const kept = await image(pending).catch(() => false);
     if (!kept) await raster(pending.key, pending.path);
   }
-  for (const pending of built.rasters) await raster(pending.key, pending.path);
+  for (const pending of built.rasters) await raster(pending.key, pending.path, pending.clip);
   return {
     nodes: built.nodes,
     ...(built.truncated ? { truncated: built.truncated } : {}),
@@ -3467,7 +3486,7 @@ export async function makeThumbnail(page: Page, image: CapturedImage): Promise<{
  * nearest element around it inside the story's root that does (section 6.1
  * of the design). Draws: a fill, picture, border, shadow or outline of its
  * own, an `<svg>`, `<img>`, `<canvas>` or `<video>`, text, or an input
- * showing a value or placeholder.
+ * showing a value, a placeholder or a text of the browser's own.
  */
 export function drawingElementInPage(el: Element, containers: readonly string[]): Element {
   // rgba() with alpha 0, or the slash syntax's `/ 0`: not rgb(r, g, 0), which is opaque.
@@ -3476,6 +3495,8 @@ export function drawingElementInPage(el: Element, containers: readonly string[])
     const tag = e.tagName.toLowerCase();
     if (["svg", "img", "canvas", "video"].includes(tag)) return true;
     if ((tag === "input" || tag === "textarea") && ((e as HTMLInputElement).value || e.getAttribute("placeholder"))) return true;
+    // A text of the browser's own, as captureTreeInPage's `drawn`.
+    if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test((e as HTMLInputElement).type) || (/^(?:submit|reset)$/.test((e as HTMLInputElement).type) && e.getAttribute("value") === null))) return true;
     if (!clear(cs.backgroundColor) || cs.backgroundImage !== "none") return true;
     if (["Top", "Right", "Bottom", "Left"].some((s) => parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`)) > 0)) return true;
     if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) return true;

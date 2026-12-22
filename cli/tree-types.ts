@@ -86,7 +86,8 @@ export interface TextFacts {
  *
  * - `k` is the node's key, a `/`-joined path of `data-slot`s (else tags) from
  *   the root, whose own key is `""`; `#text` for a run of text beside
- *   elements, `#value` for an input's value, `::before` and `::after`; a
+ *   elements, `#value` for an input's value (a raster where the browser
+ *   writes it, as a date), `::before` and `::after`; a
  *   repeated segment among siblings is numbered `:2`, `:3`, in DOM order.
  * - `el` names the element for people reading a tree or a Figma layer list:
  *   its tag with its `data-slot` or `role` in a selector without quotes,
