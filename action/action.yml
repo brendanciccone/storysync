@@ -870,7 +870,13 @@ runs:
           # One an earlier release opened has no comment, so it is taken over
           # by the first project to drift, the only one in most repositories.
           EXISTING=$(find_issue '[.[] | select((.title == env.TITLE or .title == env.LEGACY_TITLE) and (.body | contains("<!-- storysync-drift: ") | not))][0].number')
-          RETITLE=(--title "$TITLE")
+          if [ -n "$EXISTING" ]; then
+            RETITLE=(--title "$TITLE")
+          else
+            # Renamed since, it is known by how each release's report starts,
+            # and keeps its name.
+            EXISTING=$(find_issue '[.[] | select(.body | test("^## (Token drift|Storybook to Figma drift detected)\r?\n") and (contains("<!-- storysync-drift: ") | not))][0].number')
+          fi
         fi
 
         {

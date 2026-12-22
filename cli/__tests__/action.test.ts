@@ -494,6 +494,22 @@ writeFileSync(process.env.ISSUES, JSON.stringify(issues));
   file(".", "root drift");
   assert.deepEqual(shown(), [["storysync: drift detected in packages/a", "a-Button drift"], ["storysync: drift detected", "root drift"]]);
 
+  // Renamed since, it is known by how each release's report starts, and
+  // keeps its name. An issue someone labeled themselves is left alone, one
+  // whose heading only starts as a report's does included.
+  for (const heading of ["## Token drift", "## Storybook to Figma drift detected"]) {
+    const own = { title: "Watch for drift", body: `${heading} policy\n\nour-own drift\n` };
+    // GitHub's editor saves CRLF line endings.
+    for (const eol of ["\n", "\r\n"]) {
+      start(own, { title: "Button is out of date", body: `${heading}\n\nold drift\n`.replaceAll("\n", eol) });
+      file("packages/a", "a-Button drift");
+      file(".", "root drift");
+      assert.deepEqual(shown(), [
+        ["Watch for drift", "our-own drift"], ["Button is out of date", "a-Button drift"], ["storysync: drift detected", "root drift"],
+      ], heading);
+    }
+  }
+
   // A directory's name is only ever text, to the shell, jq and the issue.
   start();
   const odd = `it's "$(touch pwned)" --> \\(1)`;
