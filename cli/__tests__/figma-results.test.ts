@@ -4,9 +4,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { loadTreeFixture } from "./mock-figma.js";
 import { assemble, buildFixture, newFigma, readBack } from "./tree-harness.js";
 import { addReadResult, continuationResult, loadPlanResults, parseReadResult } from "../figma-results.js";
@@ -14,13 +13,14 @@ import type { ReadResult } from "../figma-results.js";
 import type { ReadbackFile } from "../verify.js";
 import type { FigmaPlan, PlanCall } from "../tree-types.js";
 import { verify } from "../verify.js";
+import { makeTempDir } from "./temp.js";
 
 const call = (seq: number, kind: PlanCall["kind"], result: string): PlanCall => ({
   seq, kind, page: "Components", components: [], file: `calls/${result.slice(8, -5)}-${kind}.js`, result, description: "", chars: 0,
 });
 
 function planDir(calls: PlanCall[]): { dir: string; plan: string } {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-results-"));
+  const dir = makeTempDir("storysync-results-");
   mkdirSync(join(dir, "figma", "results"), { recursive: true });
   const plan: FigmaPlan = { version: 1, storysyncVersion: "test", snap: { path: "snaps/styles.json", measuredAt: "", digest: "" }, calls };
   writeFileSync(join(dir, "figma", "plan.json"), JSON.stringify(plan));
@@ -71,40 +71,36 @@ test("results: verify --plan reads every saved result, follows continuations, wr
     call(3, "read", "results/03.json"),
     call(4, "read", "results/04.json"),
   ]);
-  try {
-    const results = join(dir, "figma", "results");
-    writeFileSync(join(results, "01.json"), JSON.stringify({ kind: "build" }));
-    writeFileSync(join(results, "02.json"), JSON.stringify(cardReads[0]));
-    // Saved as the tool's text holds a string: parsed twice.
-    writeFileSync(join(results, "02b.json"), JSON.stringify(JSON.stringify(cardReads[1])));
-    writeFileSync(join(results, "03.json"), `use_figma returned:\n${JSON.stringify(toggleRead)}`);
-    const loaded = loadPlanResults(plan);
-    assert.deepEqual(loaded.notRead, [4]);
-    assert.match(loaded.problems.join("\n"), /call 4: no result saved at/);
-    assert.equal(loaded.written, join(dir, "figma-readback.json"));
-    const written = readFileSync(loaded.written, "utf8");
-    assert.deepEqual(JSON.parse(written), loaded.readback);
-    assert.deepEqual(Object.keys(loaded.readback.components), ["ui/base/Card", "ui/base/Toggle"]);
-    // Entries as the template sealed them, byte for byte.
-    assert.deepEqual(loaded.readback.components["ui/base/Card"].variants["size-sm"], cardReads[1].sets[0].entries["size-sm"]);
-    // The same results give the same file.
-    assert.equal(readFileSync(loadPlanResults(plan).written, "utf8"), written);
+  const results = join(dir, "figma", "results");
+  writeFileSync(join(results, "01.json"), JSON.stringify({ kind: "build" }));
+  writeFileSync(join(results, "02.json"), JSON.stringify(cardReads[0]));
+  // Saved as the tool's text holds a string: parsed twice.
+  writeFileSync(join(results, "02b.json"), JSON.stringify(JSON.stringify(cardReads[1])));
+  writeFileSync(join(results, "03.json"), `use_figma returned:\n${JSON.stringify(toggleRead)}`);
+  const loaded = loadPlanResults(plan);
+  assert.deepEqual(loaded.notRead, [4]);
+  assert.match(loaded.problems.join("\n"), /call 4: no result saved at/);
+  assert.equal(loaded.written, join(dir, "figma-readback.json"));
+  const written = readFileSync(loaded.written, "utf8");
+  assert.deepEqual(JSON.parse(written), loaded.readback);
+  assert.deepEqual(Object.keys(loaded.readback.components), ["ui/base/Card", "ui/base/Toggle"]);
+  // Entries as the template sealed them, byte for byte.
+  assert.deepEqual(loaded.readback.components["ui/base/Card"].variants["size-sm"], cardReads[1].sets[0].entries["size-sm"]);
+  // The same results give the same file.
+  assert.equal(readFileSync(loadPlanResults(plan).written, "utf8"), written);
 
-    const scored = verify(card, loaded.readback, 0.5, { notRead: loaded.notRead });
-    assert.equal(scored.elementFidelity, 1);
-    assert.deepEqual(scored.notRead, [4]);
+  const scored = verify(card, loaded.readback, 0.5, { notRead: loaded.notRead });
+  assert.equal(scored.elementFidelity, 1);
+  assert.deepEqual(scored.notRead, [4]);
 
-    // A continuation the plan asks for but nobody saved, and a result that holds an error.
-    rmSync(join(results, "02b.json"));
-    writeFileSync(join(results, "04.json"), "Error: Script exceeded time limit");
-    const partial = loadPlanResults(plan);
-    assert.deepEqual(partial.notRead, [2, 4]);
-    assert.match(partial.problems.join("\n"), /call 2: no result saved at .*02b\.json, where `storysync figma next` asks for one/);
-    assert.match(partial.problems.join("\n"), /call 4: results\/04\.json holds no read result/);
-    assert.deepEqual(Object.keys(partial.readback.components["ui/base/Card"].variants), ["size-default"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // A continuation the plan asks for but nobody saved, and a result that holds an error.
+  rmSync(join(results, "02b.json"));
+  writeFileSync(join(results, "04.json"), "Error: Script exceeded time limit");
+  const partial = loadPlanResults(plan);
+  assert.deepEqual(partial.notRead, [2, 4]);
+  assert.match(partial.problems.join("\n"), /call 2: no result saved at .*02b\.json, where `storysync figma next` asks for one/);
+  assert.match(partial.problems.join("\n"), /call 4: results\/04\.json holds no read result/);
+  assert.deepEqual(Object.keys(partial.readback.components["ui/base/Card"].variants), ["size-default"]);
 });
 
 test("results: a continuation read before the result it continues is left out, with what it reads, as not read", async () => {
@@ -117,23 +113,19 @@ test("results: a continuation read before the result it continues is left out, w
   // The read call sent again after a change in Figma; its continuation not.
   const [again] = await readBack(figma, [[built.component, 0, 1, 0]], { limit: 5000 });
   const { dir, plan } = planDir([call(1, "read", "results/01.json")]);
-  try {
-    const results = join(dir, "figma", "results");
-    writeFileSync(join(results, "01.json"), JSON.stringify(before[0]));
-    writeFileSync(join(results, "01b.json"), JSON.stringify(before[1]));
-    const whole = loadPlanResults(plan);
-    assert.deepEqual([whole.notRead, whole.problems], [[], []], "a chain read in order is read whole");
-    writeFileSync(join(results, "01.json"), JSON.stringify(again));
-    const stale = loadPlanResults(plan);
-    assert.deepEqual(stale.notRead, [1]);
-    assert.deepEqual(stale.problems, ["call 1: results/01b.json was read before results/01.json, which it continues, so it holds Figma as it was: `storysync figma next` asks for it again"]);
-    // Only what the call read this time: nothing from the reading before.
-    const kept = Object.keys(stale.readback.components["ui/base/Card"].variants);
-    assert.deepEqual(kept, Object.keys(again.sets[0].entries).sort());
-    for (const key of kept) assert.deepEqual(stale.readback.components["ui/base/Card"].variants[key], again.sets[0].entries[key]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const results = join(dir, "figma", "results");
+  writeFileSync(join(results, "01.json"), JSON.stringify(before[0]));
+  writeFileSync(join(results, "01b.json"), JSON.stringify(before[1]));
+  const whole = loadPlanResults(plan);
+  assert.deepEqual([whole.notRead, whole.problems], [[], []], "a chain read in order is read whole");
+  writeFileSync(join(results, "01.json"), JSON.stringify(again));
+  const stale = loadPlanResults(plan);
+  assert.deepEqual(stale.notRead, [1]);
+  assert.deepEqual(stale.problems, ["call 1: results/01b.json was read before results/01.json, which it continues, so it holds Figma as it was: `storysync figma next` asks for it again"]);
+  // Only what the call read this time: nothing from the reading before.
+  const kept = Object.keys(stale.readback.components["ui/base/Card"].variants);
+  assert.deepEqual(kept, Object.keys(again.sets[0].entries).sort());
+  for (const key of kept) assert.deepEqual(stale.readback.components["ui/base/Card"].variants[key], again.sets[0].entries[key]);
 });
 
 test("results: an entry read twice keeps the first reading, and the file is in key order whatever order the calls came in", async () => {
@@ -147,25 +139,21 @@ test("results: an entry read twice keeps the first reading, and the file is in k
   await new Promise((resolve) => setTimeout(resolve, 5));
   const [again] = await readBack(figma, [[builtSwitch.component, 0, 1, 0]]);
   const { dir, plan } = planDir([call(1, "read", "results/01.json"), call(2, "read", "results/02.json"), call(3, "read", "results/03.json")]);
-  try {
-    const results = join(dir, "figma", "results");
-    writeFileSync(join(results, "01.json"), JSON.stringify(toggleRead));
-    writeFileSync(join(results, "02.json"), JSON.stringify(first));
-    writeFileSync(join(results, "03.json"), JSON.stringify(again));
-    const loaded = loadPlanResults(plan);
-    assert.deepEqual(loaded.problems, [
-      "results/03.json reads ui/base/Switch size-default again; the first reading is kept",
-      "results/03.json reads ui/base/Switch size-sm again; the first reading is kept",
-    ]);
-    assert.deepEqual(loaded.readback.components["ui/base/Switch"].variants["size-sm"], first.sets[0].entries["size-sm"]);
-    const written = readFileSync(loaded.written, "utf8");
-    assert.deepEqual(Object.keys(JSON.parse(written).components), ["ui/base/Switch", "ui/base/Toggle"]);
-    assert.deepEqual(Object.keys(JSON.parse(written).components["ui/base/Switch"]), ["nodeId", "total", "unbuilt", "variants"]);
-    assert.deepEqual(Object.keys(JSON.parse(written).components["ui/base/Switch"].variants), ["size-default", "size-sm"]);
-    assert.deepEqual(JSON.parse(written).components["ui/base/Switch"].total, 2);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const results = join(dir, "figma", "results");
+  writeFileSync(join(results, "01.json"), JSON.stringify(toggleRead));
+  writeFileSync(join(results, "02.json"), JSON.stringify(first));
+  writeFileSync(join(results, "03.json"), JSON.stringify(again));
+  const loaded = loadPlanResults(plan);
+  assert.deepEqual(loaded.problems, [
+    "results/03.json reads ui/base/Switch size-default again; the first reading is kept",
+    "results/03.json reads ui/base/Switch size-sm again; the first reading is kept",
+  ]);
+  assert.deepEqual(loaded.readback.components["ui/base/Switch"].variants["size-sm"], first.sets[0].entries["size-sm"]);
+  const written = readFileSync(loaded.written, "utf8");
+  assert.deepEqual(Object.keys(JSON.parse(written).components), ["ui/base/Switch", "ui/base/Toggle"]);
+  assert.deepEqual(Object.keys(JSON.parse(written).components["ui/base/Switch"]), ["nodeId", "total", "unbuilt", "variants"]);
+  assert.deepEqual(Object.keys(JSON.parse(written).components["ui/base/Switch"].variants), ["size-default", "size-sm"]);
+  assert.deepEqual(JSON.parse(written).components["ui/base/Switch"].total, 2);
 });
 
 test("results: one component read from two sets is reported, not merged", async () => {
@@ -179,12 +167,8 @@ test("results: one component read from two sets is reported, not merged", async 
 });
 
 test("results: a plan that isn't one says so", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-results-"));
-  try {
-    assert.throws(() => loadPlanResults(join(dir, "plan.json")), /Could not read the plan .* Run `storysync figma code` first/);
-    writeFileSync(join(dir, "plan.json"), "{}");
-    assert.throws(() => loadPlanResults(join(dir, "plan.json")), /has no "calls"/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-results-");
+  assert.throws(() => loadPlanResults(join(dir, "plan.json")), /Could not read the plan .* Run `storysync figma code` first/);
+  writeFileSync(join(dir, "plan.json"), "{}");
+  assert.throws(() => loadPlanResults(join(dir, "plan.json")), /has no "calls"/);
 });

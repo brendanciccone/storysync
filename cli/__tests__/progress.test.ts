@@ -3,19 +3,18 @@
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { StatusLine, Progress, isInteractive, progressMode, widenZeroWidthTerminal } from "../progress.js";
 import { runSnap } from "../snap.js";
+import { CLI, runCli } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
-const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
 const CLEAR = "\r\u001b[2K";
 
 /** A stream that records what is written to it. */
@@ -187,31 +186,27 @@ test("Progress: names the command, the component and the variant", () => {
 });
 
 test("runSnap: says as each component, and each of its variants, starts", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-progress-"));
+  const dir = makeTempDir("storysync-progress-");
   const steps: string[] = [];
-  try {
-    await runSnap({ storybookUrl: "http://localhost:6006", outDir: dir, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
-      storybook: {
-        listComponents: async () => [
-          { id: "forms-button", name: "Button", title: "Forms/Button" },
-          { id: "forms-card", name: "Card" },
-        ],
-        getComponent: async (id: string) => id === "forms-button"
-          ? { name: "Button", props: [{ name: "size", type: { name: "string" }, control: { type: "select", options: ["sm", "lg"] } }], stories: [{ id: "forms-button--default", name: "Default" }] }
-          : { name: "Card", props: [], stories: [{ id: "forms-card--default", name: "Default" }] },
-      } as never,
-      // A page that renders nothing: each variant still starts.
-      launch: async () => ({
-        via: "stub",
-        browser: { newContext: async () => ({ newPage: async () => ({}), close: async () => {} }), close: async () => {} },
-      }) as never,
-      onComponentStart: (position, total, label) => steps.push(`${position}/${total} ${label}`),
-      onVariantStart: (position, total) => steps.push(`  ${position}/${total}`),
-    });
-    assert.deepEqual(steps, ["1/2 Forms/Button", "  1/2", "  2/2", "2/2 Card", "  1/1"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await runSnap({ storybookUrl: "http://localhost:6006", outDir: dir, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
+    storybook: {
+      listComponents: async () => [
+        { id: "forms-button", name: "Button", title: "Forms/Button" },
+        { id: "forms-card", name: "Card" },
+      ],
+      getComponent: async (id: string) => id === "forms-button"
+        ? { name: "Button", props: [{ name: "size", type: { name: "string" }, control: { type: "select", options: ["sm", "lg"] } }], stories: [{ id: "forms-button--default", name: "Default" }] }
+        : { name: "Card", props: [], stories: [{ id: "forms-card--default", name: "Default" }] },
+    } as never,
+    // A page that renders nothing: each variant still starts.
+    launch: async () => ({
+      via: "stub",
+      browser: { newContext: async () => ({ newPage: async () => ({}), close: async () => {} }), close: async () => {} },
+    }) as never,
+    onComponentStart: (position, total, label) => steps.push(`${position}/${total} ${label}`),
+    onVariantStart: (position, total) => steps.push(`  ${position}/${total}`),
+  });
+  assert.deepEqual(steps, ["1/2 Forms/Button", "  1/2", "  2/2", "2/2 Card", "  1/1"]);
 });
 
 // --- map --json on a terminal ---
@@ -288,21 +283,18 @@ function runEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 
 /** Writes a --require preload for a run, returning its path and a cleanup. */
 function preloadFile(source: string): { path: string; remove: () => void } {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-tty-"));
+  const dir = makeTempDir("storysync-tty-");
   const path = join(dir, "tty.cjs");
   writeFileSync(path, source);
   return { path, remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 /** Runs the CLI with stderr made to look like a terminal, or not, and CI unset. */
-function run(tty: boolean | { columns: number }, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ status: number; stdout: string; stderr: string }> {
+async function run(tty: boolean | { columns: number }, args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
   const preload = preloadFile(tty === false ? "" : ttyPreload(tty === true ? 120 : tty.columns));
-  return new Promise((resolve) => {
-    execFile(process.execPath, ["--require", preload.path, CLI, ...args], { encoding: "utf8", env: runEnv(extraEnv), timeout: 25_000, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
-      preload.remove();
-      resolve({ status: err ? Number((err as { code?: unknown }).code ?? -1) : 0, stdout, stderr });
-    });
-  });
+  const r = await runCli(args, { node: ["--require", preload.path], env: runEnv(extraEnv) });
+  preload.remove();
+  return r;
 }
 
 test("map CLI: --json says which component it's on, on a terminal's stderr, and keeps stdout to the JSON", { timeout: 30_000 }, async () => {
@@ -331,23 +323,19 @@ test("map CLI: --json says which component it's on, on a terminal's stderr, and 
 
 test("diff CLI: --json says which component it's mapping, on a terminal, or a line each when asked", { timeout: 30_000 }, async () => {
   const url = await storybook();
-  const project = mkdtempSync(join(tmpdir(), "storysync-diff-progress-"));
-  try {
-    const args = ["diff", "--figma", `${url}/mcp`, "--file-key", "x", "--storybook", url, "--project", project, "--json"];
-    const onTerminal = await run(true, args);
-    assert.equal(onTerminal.status, 0, onTerminal.stderr);
-    assert.ok(onTerminal.stderr.includes(`${CLEAR}diff 1/2 Forms/Button`), onTerminal.stderr);
-    assert.ok(onTerminal.stderr.endsWith(CLEAR), JSON.stringify(onTerminal.stderr));
-    assert.equal((JSON.parse(onTerminal.stdout) as { storybookReadFailed: boolean }).storybookReadFailed, false);
+  const project = makeTempDir("storysync-diff-progress-");
+  const args = ["diff", "--figma", `${url}/mcp`, "--file-key", "x", "--storybook", url, "--project", project, "--json"];
+  const onTerminal = await run(true, args);
+  assert.equal(onTerminal.status, 0, onTerminal.stderr);
+  assert.ok(onTerminal.stderr.includes(`${CLEAR}diff 1/2 Forms/Button`), onTerminal.stderr);
+  assert.ok(onTerminal.stderr.endsWith(CLEAR), JSON.stringify(onTerminal.stderr));
+  assert.equal((JSON.parse(onTerminal.stdout) as { storybookReadFailed: boolean }).storybookReadFailed, false);
 
-    const piped = await run(false, args);
-    assert.equal(piped.stderr, "");
-    const asked = await run(false, args, { STORYSYNC_PROGRESS: "1" });
-    assert.equal(asked.stderr, "diff 1/2 Forms/Button\ndiff 2/2 Data Display/Card\n");
-    assert.equal(asked.stdout, piped.stdout);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const piped = await run(false, args);
+  assert.equal(piped.stderr, "");
+  const asked = await run(false, args, { STORYSYNC_PROGRESS: "1" });
+  assert.equal(asked.stderr, "diff 1/2 Forms/Button\ndiff 2/2 Data Display/Card\n");
+  assert.equal(asked.stdout, piped.stdout);
 });
 
 test("map CLI: Ctrl-C clears the status line, and the run still ends by SIGINT", { timeout: 30_000, skip: process.platform === "win32" }, async () => {

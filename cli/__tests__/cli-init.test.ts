@@ -5,13 +5,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, readdirSync, renameSync, realpathSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, readdirSync, renameSync, realpathSync } from "node:fs";
 import { join, dirname, basename, delimiter } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-
-const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
+import { runCliSync } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
 const MAIN_WITHOUT_ADDON = `export default { framework: "@storybook/react-vite", addons: [] };\n`;
 const MAIN_WITH_ADDON = `export default { framework: "@storybook/react-vite", addons: ["@storybook/addon-mcp"] };\n`;
@@ -25,7 +22,7 @@ interface Fixture {
 
 /** A pnpm project with Storybook installed, and addon-mcp if `addon` is given. */
 function withProject(fixture: Fixture, fn: (dir: string) => void): void {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-init-cli-"));
+  const dir = makeTempDir("storysync-init-cli-");
   const files: Record<string, string> = {
     ".storybook/main.ts": fixture.addon ? MAIN_WITH_ADDON : MAIN_WITHOUT_ADDON,
     "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
@@ -38,21 +35,16 @@ function withProject(fixture: Fixture, fn: (dir: string) => void): void {
   if (fixture.addon) {
     files["node_modules/@storybook/addon-mcp/package.json"] = JSON.stringify({ name: "@storybook/addon-mcp", version: fixture.addon });
   }
-  try {
-    for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      writeFileSync(join(dir, path), content);
-    }
-    fn(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
   }
+  fn(dir);
 }
 
 /** Runs init on `project`, from `cwd`: by default the project itself. */
 function init(project: string, answers: string, env: NodeJS.ProcessEnv = process.env, cwd = project) {
-  const r = spawnSync(process.execPath, [CLI, "init", "--project", project], { input: answers, encoding: "utf8", env, cwd });
-  return { status: r.status, out: `${r.stdout}${r.stderr}`.replace(/\u001b\[[0-9;]*m/g, "") };
+  return runCliSync(["init", "--project", project], { input: answers, env, cwd });
 }
 
 test("init CLI: Storybook 10.5 is offered addon-mcp 0.7, quoted for the shell", () => {
@@ -170,15 +162,11 @@ test("init CLI: run from another directory, the commands it prints change into t
 });
 
 test("init CLI: with no Storybook config, the hint to set one up changes into the project", () => {
-  const root = mkdtempSync(join(tmpdir(), "storysync-init-cli-"));
-  try {
-    mkdirSync(join(root, "app"));
-    const r = init("app", "", process.env, realpathSync(root));
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /Initialize Storybook first: cd app && npx storybook init$/m);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const root = makeTempDir("storysync-init-cli-");
+  mkdirSync(join(root, "app"));
+  const r = init("app", "", process.env, realpathSync(root));
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /Initialize Storybook first: cd app && npx storybook init$/m);
 });
 
 test("init CLI: an invalid package.json is reported by name, without a stack trace", () => {

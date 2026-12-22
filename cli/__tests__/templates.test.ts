@@ -2,12 +2,11 @@
 // every call must keep.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { callCode, callConstants, templateLiteral } from "../checksum.js";
 import type { TemplateCarry } from "../checksum.js";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CALL_CONSTANTS, loadTemplate, runFigmaNext } from "../figma-code.js";
 import { runFigmaTokens } from "../figma-tokens.js";
@@ -15,6 +14,7 @@ import { MAX_CALL_CHARS, USE_FIGMA_CODE_LIMIT } from "../figma-spike.js";
 import type { TemplateName } from "../figma-code.js";
 import { SHADCN_TOKENS, codeFor } from "./figma-build-harness.js";
 import { loadTreeFixture, treeFixtureNames } from "./mock-figma.js";
+import { makeTempDir } from "./temp.js";
 
 /**
  * Most characters each minified template may take (section 8.2 sets the
@@ -169,7 +169,7 @@ test("templates: figma code, figma next and figma tokens refuse to write a call 
   const read = coded.plan.calls.find((c) => c.kind === "read")!;
   writeFileSync(join(coded.out, read.result), JSON.stringify({ kind: "read", tpl: 3, page: read.page, sets: [], more: { slices: [["ui-base-switch", 0, 0, 0]] } }));
   await assert.rejects(runFigmaNext({ plan: join(coded.out, "plan.json"), seq: read.seq, templates: { readback: huge } }), /more than use_figma takes/);
-  const dir = mkdtempSync(join(tmpdir(), "storysync-limit-"));
+  const dir = makeTempDir("storysync-limit-");
   writeFileSync(join(dir, "tokens.json"), JSON.stringify(SHADCN_TOKENS));
   assert.throws(() => runFigmaTokens({ tokens: join(dir, "tokens.json"), out: join(dir, "out"), templates: { variables: huge } }), /more than use_figma takes/);
 });

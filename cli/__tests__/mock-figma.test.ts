@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fnv1a32Bytes } from "../checksum.js";
@@ -14,6 +13,7 @@ import {
   estimateAdvance, figmaFonts, fixtureVariants, imageSize, loadTreeFixture, measureFromTrees, parseSvg, svgShapeBoxes, treeFixtureAsset,
 } from "./mock-figma.js";
 import type { MockFont, MockRun, NodeView } from "./mock-figma.js";
+import { makeTempDir } from "./temp.js";
 
 // The mock is what B's build, C's readback and D's end-to-end tests run
 // plugin code against, so what it gets wrong they would pass on. These pin
@@ -993,7 +993,7 @@ test("templates: the calls Tokens step 3 sends make a collection in Light and Da
   // Light; a token without one keeps its light value there.
   const read = skillBlocks().filter((b) => /^Read all variable collections/.test(b.description));
   assert.equal(read.length, 1);
-  const dir = mkdtempSync(join(tmpdir(), "storysync-skill-tokens-"));
+  const dir = makeTempDir("storysync-skill-tokens-");
   const colors = [
     { name: "background", value: "#ffffff", hex: "#ffffff", dark: { value: "#0a0a0a", hex: "#0a0a0a" } },
     { name: "primary", value: "#171717", hex: "#171717", dark: { value: "#e5e5e5", hex: "#e5e5e5" } },

@@ -2395,7 +2395,7 @@ async function mockFigma() {
  * `more` is continued with `figma next`. Returns the plan and the mock, so a
  * check can change Figma and send the read calls again.
  */
-async function treePush(snapPath, out, { tokens = null, mock: given = null } = {}) {
+async function treePush(snapPath, out, { tokens = null } = {}) {
   const { M, expandTree } = await mockFigma();
   const r = cli(["figma", "code", "--snap", snapPath, "--out", out, "--json", ...(tokens ? ["--tokens", tokens] : [])]);
   assert(r.status === 0, `figma code exited ${r.status}\n${r.out.trim()}`);
@@ -2405,7 +2405,7 @@ async function treePush(snapPath, out, { tokens = null, mock: given = null } = {
   const trees = snap.components.flatMap((c) => c.variants.filter((v) => v.status === "ok").map((v) => expandTree(c.tree, v.treeDelta)));
   // Text as wide as Figma sets it in its own fonts, the widths snap
   // measured for any other family.
-  const mock = given ?? new M.MockFigma({ measure: M.figmaFonts(M.measureFromTrees(trees)), moveNeedsFonts: true });
+  const mock = new M.MockFigma({ measure: M.figmaFonts(M.measureFromTrees(trees)), moveNeedsFonts: true });
   const send = async (file, result) => {
     const code = readFileSync(file, "utf8");
     assert(code.length <= MAX_CALL_CHARS, `${file} is ${code.length} characters, over ${MAX_CALL_CHARS}`);

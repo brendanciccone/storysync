@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -16,8 +16,8 @@ import type { TokenExtractionResult } from "../tokens.js";
 import type { PlanAlpha } from "../tree-types.js";
 import { SHADCN_TOKENS, codeFor, mockFor, runPlan, variantsBySlug } from "./figma-build-harness.js";
 import { MockFigma, loadTreeFixture } from "./mock-figma.js";
-
-const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "index.js");
+import { CLI } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
 interface Result {
   kind: string; collection: string; part: [number, number]; createdCollection: boolean;
@@ -65,7 +65,7 @@ interface Planned {
  * alpha variables of a plan figma code wrote, and runs figma tokens over it.
  */
 function planFor(tokens: object, options: Partial<FigmaTokensOptions> = {}, alphas?: PlanAlpha[]): Planned {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-figma-tokens-"));
+  const dir = makeTempDir("storysync-figma-tokens-");
   writeFileSync(join(dir, "tokens.json"), JSON.stringify(tokens));
   if (alphas) {
     mkdirSync(join(dir, "figma"), { recursive: true });
@@ -495,7 +495,7 @@ test("alphaCalls: the data of a call per collection that makes only a plan's alp
 });
 
 test("CLI: figma tokens writes the plan, and says what it left out", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-figma-tokens-cli-"));
+  const dir = makeTempDir("storysync-figma-tokens-cli-");
   const tokens = { ...copy(TOKENS), collections: [...copy(TOKENS.collections), { category: "shadows", tokens: [{ name: "sm", value: "0 1px 2px black" }] }] };
   writeFileSync(join(dir, "tokens.json"), JSON.stringify(tokens));
   const out = JSON.parse(execFileSync(process.execPath, [CLI, "figma", "tokens", "--tokens", join(dir, "tokens.json"), "--out", join(dir, "out"), "--remove", "Radius/DEFAULT", "--json"], { encoding: "utf8" })) as { calls: { description: string }[]; leftOut: { name: string }[] };

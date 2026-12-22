@@ -9,14 +9,14 @@ import { describeMeasurementNotes, describeIdenticalVariants, describeNoOpProper
 import type { ReadbackFile } from "../verify.js";
 import type { NormalizedStyles } from "../snap-normalize.js";
 import type { SnapResult } from "../snap.js";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { headlineFidelity, slugOfKey, formatElementReport } from "../verify.js";
 import { SPIKE } from "../verify-tree.js";
 import { buildAndRead, reread } from "./tree-harness.js";
 import { loadTreeFixture } from "./mock-figma.js";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "./temp.js";
 
 const BASE: NormalizedStyles = {
   display: "inline-flex",
@@ -336,7 +336,7 @@ test("formatAge: scales the unit to the magnitude", () => {
 // --- readSnapAge ---
 
 function snapDir(meta?: unknown): string {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-age-"));
+  const dir = makeTempDir("storysync-age-");
   writeFileSync(join(dir, "styles.json"), "{}");
   if (meta !== undefined) writeFileSync(join(dir, "meta.json"), JSON.stringify(meta));
   return dir;
@@ -346,21 +346,17 @@ const NOW = Date.parse("2026-03-04T12:00:00.000Z");
 
 test("readSnapAge: reports age from a well-formed sidecar", () => {
   const dir = snapDir({ measuredAt: "2026-03-04T11:00:00.000Z", storybookUrl: "http://localhost:6006" });
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-    assert.equal(age.known, true);
-    assert.equal(age.known && age.ageMs, 3_600_000);
-    assert.equal(age.known && age.storybookUrl, "http://localhost:6006");
-    assert.equal(age.known && age.stale, false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+  assert.equal(age.known, true);
+  assert.equal(age.known && age.ageMs, 3_600_000);
+  assert.equal(age.known && age.storybookUrl, "http://localhost:6006");
+  assert.equal(age.known && age.stale, false);
 });
 
 test("readSnapAge: marks a snap past the limit stale", () => {
   const dir = snapDir({ measuredAt: "2026-03-04T06:00:00.000Z" });
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-    assert.equal(age.known && age.stale, true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+  assert.equal(age.known && age.stale, true);
 });
 
 test("readSnapAge: scoring some components of a merged snap, it is as old as the oldest of those", () => {
@@ -369,29 +365,25 @@ test("readSnapAge: scoring some components of a merged snap, it is as old as the
     measuredAt: "2026-03-04T06:00:00.000Z",
     componentsMeasuredAt: { "Forms/A": "2026-03-04T06:00:00.000Z", "Forms/B": "2026-03-04T11:50:00.000Z", "Forms/C": "2026-03-04T11:00:00.000Z" },
   });
-  try {
-    const path = join(dir, "styles.json");
-    const whole = readSnapAge(path, 2 * 3_600_000, NOW);
-    assert.equal(whole.known && whole.stale, true);
-    const plan = readSnapAge(path, 2 * 3_600_000, NOW, ["Forms/B", "Forms/C"]);
-    assert.equal(plan.known && plan.measuredAt, "2026-03-04T11:00:00.000Z");
-    assert.equal(plan.known && plan.ageMs, 3_600_000);
-    assert.equal(plan.known && plan.stale, false);
-    // One with no time of its own is held to the snap's.
-    const untimed = readSnapAge(path, 2 * 3_600_000, NOW, ["Forms/B", "Forms/D"]);
-    assert.equal(untimed.known && untimed.stale, true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const path = join(dir, "styles.json");
+  const whole = readSnapAge(path, 2 * 3_600_000, NOW);
+  assert.equal(whole.known && whole.stale, true);
+  const plan = readSnapAge(path, 2 * 3_600_000, NOW, ["Forms/B", "Forms/C"]);
+  assert.equal(plan.known && plan.measuredAt, "2026-03-04T11:00:00.000Z");
+  assert.equal(plan.known && plan.ageMs, 3_600_000);
+  assert.equal(plan.known && plan.stale, false);
+  // One with no time of its own is held to the snap's.
+  const untimed = readSnapAge(path, 2 * 3_600_000, NOW, ["Forms/B", "Forms/D"]);
+  assert.equal(untimed.known && untimed.stale, true);
 });
 
 // meta.json is the file a consuming project is most likely to gitignore, so an
 // absent sidecar must read as "unknown", never as "fresh".
 test("readSnapAge: a missing sidecar is unknown, not fresh", () => {
   const dir = snapDir();
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-    assert.equal(age.known, false);
-    assert.match(age.known === false ? age.reason : "", /no meta\.json/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+  assert.equal(age.known, false);
+  assert.match(age.known === false ? age.reason : "", /no meta\.json/);
 });
 
 test("readSnapAge: malformed sidecars are unknown, with a reason", () => {
@@ -402,11 +394,9 @@ test("readSnapAge: malformed sidecars are unknown, with a reason", () => {
     [{ measuredAt: "not-a-date" }, /unparseable measuredAt/],
   ] as const) {
     const dir = snapDir(meta);
-    try {
-      const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-      assert.equal(age.known, false, `${JSON.stringify(meta)} should be unknown`);
-      assert.match(age.known === false ? age.reason : "", pattern);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+    assert.equal(age.known, false, `${JSON.stringify(meta)} should be unknown`);
+    assert.match(age.known === false ? age.reason : "", pattern);
   }
 });
 
@@ -414,28 +404,22 @@ test("readSnapAge: malformed sidecars are unknown, with a reason", () => {
 // fresh — the wrong way to be wrong.
 test("readSnapAge: a future measuredAt is unknown, not maximally fresh", () => {
   const dir = snapDir({ measuredAt: "2026-03-04T21:00:00.000Z" });
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-    assert.equal(age.known, false);
-    assert.match(age.known === false ? age.reason : "", /in the future/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+  assert.equal(age.known, false);
+  assert.match(age.known === false ? age.reason : "", /in the future/);
 });
 
 test("readSnapAge: tolerates trivial clock skew", () => {
   const dir = snapDir({ measuredAt: "2026-03-04T12:00:10.000Z" }); // 10s ahead
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
-    assert.equal(age.known, true);
-    assert.equal(age.known && age.ageMs, 0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
+  assert.equal(age.known, true);
+  assert.equal(age.known && age.ageMs, 0);
 });
 
 test("readSnapAge: no limit means never stale", () => {
   const dir = snapDir({ measuredAt: "2020-01-01T00:00:00.000Z" });
-  try {
-    const age = readSnapAge(join(dir, "styles.json"), null, NOW);
-    assert.equal(age.known && age.stale, false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const age = readSnapAge(join(dir, "styles.json"), null, NOW);
+  assert.equal(age.known && age.stale, false);
 });
 
 // --- provenance ---
@@ -1495,16 +1479,16 @@ test("unsaidWarnings: a warning whose caveat the measurements don't bear out is 
 
 test("readSnapAge: carries a merged snap's time for each component, leaving out any that isn't a time", () => {
   const dir = snapDir({ measuredAt: "2026-03-04T11:00:00.000Z", componentsMeasuredAt: { "Forms/A": "2026-03-04T11:00:00.000Z", "Forms/B": "2026-03-04T11:30:00.000Z", "Forms/C": "soon" } });
-  try {
+  {
     const age = readSnapAge(join(dir, "styles.json"), 2 * 3_600_000, NOW);
     assert.deepEqual(age.known && age.componentsMeasuredAt, { "Forms/A": "2026-03-04T11:00:00.000Z", "Forms/B": "2026-03-04T11:30:00.000Z" });
     assert.equal(age.known && age.ageMs, 3_600_000);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
   const plain = snapDir({ measuredAt: "2026-03-04T11:00:00.000Z" });
-  try {
+  {
     const age = readSnapAge(join(plain, "styles.json"), null, NOW);
     assert.equal(age.known && "componentsMeasuredAt" in age, false);
-  } finally { rmSync(plain, { recursive: true, force: true }); }
+  }
 });
 
 // --- How Figma fits the text ---

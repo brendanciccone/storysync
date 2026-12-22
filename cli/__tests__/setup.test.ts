@@ -1,19 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
 import { runSetup } from "../setup.js";
 import { extractTokens } from "../tokens.js";
 import { variablesFromTokens } from "../figma-tokens.js";
 import type { Client } from "../setup.js";
 import { COMPARABLE_PROPERTIES, READBACK_FIELDS, READBACK_LATER_FIELDS, READBACK_SCORED_IF_PRESENT, readbackChecksum, checkReadback } from "../verify.js";
 import type { ReadbackFile } from "../verify.js";
+import { plain } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
-function tempProject(): string {
-  return mkdtempSync(join(tmpdir(), "storysync-setup-"));
-}
+const tempProject = () => makeTempDir("storysync-setup-");
 
 /** Runs setup and returns what it printed, without color codes. */
 function setupOutput(project: string, force: boolean, client: Client = "claude"): string {
@@ -25,7 +24,7 @@ function setupOutput(project: string, force: boolean, client: Client = "claude")
   } finally {
     console.log = original;
   }
-  return lines.join("\n").replace(/\u001b\[[0-9;]*m/g, "");
+  return plain(lines.join("\n"));
 }
 
 const CLAUDE_SKILL = join(".claude", "skills", "storysync", "SKILL.md");
@@ -40,12 +39,8 @@ let installed: ReadonlyMap<string, string> | undefined;
 function installedText(path: string): string {
   if (!installed) {
     const project = tempProject();
-    try {
-      for (const client of ["claude", "codex", "cursor"] as const) setupOutput(project, false, client);
-      installed = new Map([CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, PUSH_COMMAND, DIFF_COMMAND].map((file) => [file, readFileSync(join(project, file), "utf8")]));
-    } finally {
-      rmSync(project, { recursive: true, force: true });
-    }
+    for (const client of ["claude", "codex", "cursor"] as const) setupOutput(project, false, client);
+    installed = new Map([CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, PUSH_COMMAND, DIFF_COMMAND].map((file) => [file, readFileSync(join(project, file), "utf8")]));
   }
   return installed.get(path)!;
 }
@@ -66,104 +61,84 @@ const installedAuditTexts = () => texts(CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, 
 
 test("setup --client claude installs the skill as a directory Claude Code loads", () => {
   const project = tempProject();
-  try {
-    setupOutput(project, false);
-    // Claude Code loads skills/<name>/SKILL.md with frontmatter; a flat
-    // skills/<name>.md is silently never loaded.
-    const skill = join(project, ".claude", "skills", "storysync", "SKILL.md");
-    assert.ok(existsSync(skill));
-    const head = readFileSync(skill, "utf8").slice(0, 400);
-    assert.ok(head.startsWith("---\n"));
-    assert.match(head, /\nname: storysync\n/);
-    assert.match(head, /\ndescription: \S/);
-    assert.equal(existsSync(join(project, ".claude", "skills", "storysync.md")), false);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  setupOutput(project, false);
+  // Claude Code loads skills/<name>/SKILL.md with frontmatter; a flat
+  // skills/<name>.md is silently never loaded.
+  const skill = join(project, ".claude", "skills", "storysync", "SKILL.md");
+  assert.ok(existsSync(skill));
+  const head = readFileSync(skill, "utf8").slice(0, 400);
+  assert.ok(head.startsWith("---\n"));
+  assert.match(head, /\nname: storysync\n/);
+  assert.match(head, /\ndescription: \S/);
+  assert.equal(existsSync(join(project, ".claude", "skills", "storysync.md")), false);
 });
 
 test("setup: every path an installed command sends the agent to exists", () => {
   // Moving the skill without updating the commands leaves /storysync-push
   // pointing at nothing — the command runs, the agent never finds the procedure.
   const project = tempProject();
-  try {
-    setupOutput(project, false);
-    const dir = join(project, ".claude", "commands");
-    const files = readdirSync(dir);
-    assert.ok(files.includes("storysync-push.md"));
-    let references = 0;
-    for (const file of files) {
-      for (const [, path] of readFileSync(join(dir, file), "utf8").matchAll(/`(\.claude\/[^`\s]+)`/g)) {
-        references++;
-        assert.ok(existsSync(join(project, path)), `${file} points at ${path}, which setup did not create`);
-      }
+  setupOutput(project, false);
+  const dir = join(project, ".claude", "commands");
+  const files = readdirSync(dir);
+  assert.ok(files.includes("storysync-push.md"));
+  let references = 0;
+  for (const file of files) {
+    for (const [, path] of readFileSync(join(dir, file), "utf8").matchAll(/`(\.claude\/[^`\s]+)`/g)) {
+      references++;
+      assert.ok(existsSync(join(project, path)), `${file} points at ${path}, which setup did not create`);
     }
-    assert.ok(references > 0);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
   }
+  assert.ok(references > 0);
 });
 
 test("setup: re-running over an earlier install says to update the commands before removing the old skill", () => {
   const project = tempProject();
-  try {
-    // What an earlier version left behind: the flat skill, and a command that
-    // points at it.
-    mkdirSync(join(project, ".claude", "skills"), { recursive: true });
-    mkdirSync(join(project, ".claude", "commands"), { recursive: true });
-    writeFileSync(join(project, ".claude", "skills", "storysync.md"), "# old skill\n");
-    const stale = "Use the storysync skill at `.claude/skills/storysync.md`.\n";
-    writeFileSync(join(project, ".claude", "commands", "storysync-push.md"), stale);
+  // What an earlier version left behind: the flat skill, and a command that
+  // points at it.
+  mkdirSync(join(project, ".claude", "skills"), { recursive: true });
+  mkdirSync(join(project, ".claude", "commands"), { recursive: true });
+  writeFileSync(join(project, ".claude", "skills", "storysync.md"), "# old skill\n");
+  const stale = "Use the storysync skill at `.claude/skills/storysync.md`.\n";
+  writeFileSync(join(project, ".claude", "commands", "storysync-push.md"), stale);
 
-    const out = setupOutput(project, false);
+  const out = setupOutput(project, false);
 
-    // Without --force the stale command is kept, so removing the old skill
-    // first would leave it pointing at nothing.
-    assert.equal(readFileSync(join(project, ".claude", "commands", "storysync-push.md"), "utf8"), stale);
-    assert.match(out, /storysync-push\.md still point at \.claude\/skills\/storysync\.md\. Re-run with --force/);
-    assert.match(out, /Then remove \.claude\/skills\/storysync\.md/);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  // Without --force the stale command is kept, so removing the old skill
+  // first would leave it pointing at nothing.
+  assert.equal(readFileSync(join(project, ".claude", "commands", "storysync-push.md"), "utf8"), stale);
+  assert.match(out, /storysync-push\.md still point at \.claude\/skills\/storysync\.md\. Re-run with --force/);
+  assert.match(out, /Then remove \.claude\/skills\/storysync\.md/);
 });
 
 test("setup --force updates commands from an earlier install", () => {
   const project = tempProject();
-  try {
-    mkdirSync(join(project, ".claude", "commands"), { recursive: true });
-    writeFileSync(join(project, ".claude", "commands", "storysync-push.md"), "at `.claude/skills/storysync.md`\n");
+  mkdirSync(join(project, ".claude", "commands"), { recursive: true });
+  writeFileSync(join(project, ".claude", "commands", "storysync-push.md"), "at `.claude/skills/storysync.md`\n");
 
-    const out = setupOutput(project, true);
+  const out = setupOutput(project, true);
 
-    const updated = readFileSync(join(project, ".claude", "commands", "storysync-push.md"), "utf8");
-    assert.equal(updated.includes(".claude/skills/storysync.md"), false);
-    assert.equal(/Re-run with --force/.test(out), false);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const updated = readFileSync(join(project, ".claude", "commands", "storysync-push.md"), "utf8");
+  assert.equal(updated.includes(".claude/skills/storysync.md"), false);
+  assert.equal(/Re-run with --force/.test(out), false);
 });
 
 test("setup: a storysync folder or a dangling link among the commands is not taken for a stale command", () => {
   const project = tempProject();
-  try {
-    const commands = join(project, ".claude", "commands");
-    // Claude Code reads a folder of commands as a namespace: /storysync:release.
-    mkdirSync(join(commands, "storysync"), { recursive: true });
-    writeFileSync(join(commands, "storysync", "release.md"), "# release\n");
-    mkdirSync(join(commands, "storysync-archive.md"));
-    if (process.platform !== "win32") symlinkSync(join(project, "nowhere.md"), join(commands, "storysync-old.md"));
-    // A real stale command beside them is still reported.
-    writeFileSync(join(commands, "storysync-push.md"), "at `.claude/skills/storysync.md`\n");
+  const commands = join(project, ".claude", "commands");
+  // Claude Code reads a folder of commands as a namespace: /storysync:release.
+  mkdirSync(join(commands, "storysync"), { recursive: true });
+  writeFileSync(join(commands, "storysync", "release.md"), "# release\n");
+  mkdirSync(join(commands, "storysync-archive.md"));
+  if (process.platform !== "win32") symlinkSync(join(project, "nowhere.md"), join(commands, "storysync-old.md"));
+  // A real stale command beside them is still reported.
+  writeFileSync(join(commands, "storysync-push.md"), "at `.claude/skills/storysync.md`\n");
 
-    const out = setupOutput(project, false);
+  const out = setupOutput(project, false);
 
-    assert.match(out, /wrote \.claude\/skills\/storysync\/SKILL\.md/);
-    assert.match(out, /^\s+storysync-push\.md still point at \.claude\/skills\/storysync\.md\. Re-run with --force/m);
-    assert.match(out, /Next steps:/);
-    assert.equal(readFileSync(join(commands, "storysync", "release.md"), "utf8"), "# release\n");
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  assert.match(out, /wrote \.claude\/skills\/storysync\/SKILL\.md/);
+  assert.match(out, /^\s+storysync-push\.md still point at \.claude\/skills\/storysync\.md\. Re-run with --force/m);
+  assert.match(out, /Next steps:/);
+  assert.equal(readFileSync(join(commands, "storysync", "release.md"), "utf8"), "# release\n");
 });
 
 /** The YAML frontmatter of a rule or skill file, as key → raw value. */
@@ -180,42 +155,34 @@ function frontmatter(text: string): Map<string, string> {
 
 test("setup --client cursor installs a rule Cursor applies when the request matches", () => {
   const project = tempProject();
-  try {
-    setupOutput(project, false, "cursor");
-    // Cursor reads project rules only as .mdc under .cursor/rules; a plain .md
-    // there is ignored.
-    const rule = join(project, ".cursor", "rules", "storysync.mdc");
-    assert.ok(existsSync(rule));
-    const fields = frontmatter(readFileSync(rule, "utf8"));
-    // "Apply Intelligently": a description, alwaysApply false, and no globs.
-    // Globs would make it attach by file pattern instead, and without a
-    // description it applies only when @-mentioned.
-    assert.equal(fields.get("alwaysApply"), "false");
-    assert.equal(fields.has("globs"), false);
-    const description = fields.get("description") ?? "";
-    // Each magic phrase has to match it: push, verify, and audit.
-    for (const word of [/push/i, /scor/i, /drift|audit/i]) assert.match(description, word);
-    // A ": " inside an unquoted YAML value ends the scalar early.
-    assert.equal(description.includes(": "), false);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  setupOutput(project, false, "cursor");
+  // Cursor reads project rules only as .mdc under .cursor/rules; a plain .md
+  // there is ignored.
+  const rule = join(project, ".cursor", "rules", "storysync.mdc");
+  assert.ok(existsSync(rule));
+  const fields = frontmatter(readFileSync(rule, "utf8"));
+  // "Apply Intelligently": a description, alwaysApply false, and no globs.
+  // Globs would make it attach by file pattern instead, and without a
+  // description it applies only when @-mentioned.
+  assert.equal(fields.get("alwaysApply"), "false");
+  assert.equal(fields.has("globs"), false);
+  const description = fields.get("description") ?? "";
+  // Each magic phrase has to match it: push, verify, and audit.
+  for (const word of [/push/i, /scor/i, /drift|audit/i]) assert.match(description, word);
+  // A ": " inside an unquoted YAML value ends the scalar early.
+  assert.equal(description.includes(": "), false);
 });
 
 test("setup --client cursor prints a .cursor/mcp.json entry for Storybook", () => {
   const project = tempProject();
-  try {
-    const out = setupOutput(project, false, "cursor");
-    assert.match(out, /\.cursor\/mcp\.json/);
-    const snippet = out.split("\n").map((line) => line.trim()).find((line) => line.startsWith("{"));
-    assert.ok(snippet, "no JSON printed");
-    // Cursor's remote-server shape: mcpServers.<name>.url, no transport field.
-    const config = JSON.parse(snippet) as { mcpServers: Record<string, { url?: string }> };
-    assert.equal(config.mcpServers.storybook?.url, "http://localhost:6006/mcp");
-    assert.match(out, /\/add-plugin figma/);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const out = setupOutput(project, false, "cursor");
+  assert.match(out, /\.cursor\/mcp\.json/);
+  const snippet = out.split("\n").map((line) => line.trim()).find((line) => line.startsWith("{"));
+  assert.ok(snippet, "no JSON printed");
+  // Cursor's remote-server shape: mcpServers.<name>.url, no transport field.
+  const config = JSON.parse(snippet) as { mcpServers: Record<string, { url?: string }> };
+  assert.equal(config.mcpServers.storybook?.url, "http://localhost:6006/mcp");
+  assert.match(out, /\/add-plugin figma/);
 });
 
 test("the Cursor rule asks for every readback property the Claude template returns", () => {
@@ -272,18 +239,14 @@ test("setup --client cursor says when Cursor will also load another editor's cop
   // Cursor loads .agents/skills and .claude/skills too, so the Codex or Claude
   // copy reaches its agent with setup lines meant for that editor.
   const project = tempProject();
-  try {
-    const alone = setupOutput(project, false, "cursor");
-    assert.equal(/Cursor also loads/.test(alone), false);
+  const alone = setupOutput(project, false, "cursor");
+  assert.equal(/Cursor also loads/.test(alone), false);
 
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "claude");
-    const out = setupOutput(project, false, "cursor");
-    assert.match(out, /Cursor also loads \.agents\/skills\/storysync, the Codex copy of this skill/);
-    assert.match(out, /Cursor also loads \.claude\/skills\/storysync, the Claude Code copy of this skill/);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  setupOutput(project, false, "codex");
+  setupOutput(project, false, "claude");
+  const out = setupOutput(project, false, "cursor");
+  assert.match(out, /Cursor also loads \.agents\/skills\/storysync, the Codex copy of this skill/);
+  assert.match(out, /Cursor also loads \.claude\/skills\/storysync, the Claude Code copy of this skill/);
 });
 
 test("the Cursor rule names no step Cursor can't take", () => {
@@ -807,75 +770,59 @@ test("the Codex skill says how to raise the tool timeout however Figma was added
 
 test("setup --client codex installs a skill Codex discovers and leaves AGENTS.md alone", () => {
   const project = tempProject();
-  try {
-    // AGENTS.md is the project's own instructions. Writing the skill there was
-    // skipped whenever one existed, and --force replaced it.
-    const own = "# Team rules\n\n- Run the tests.\n";
-    writeFileSync(join(project, "AGENTS.md"), own);
-    for (const force of [false, true]) {
-      setupOutput(project, force, "codex");
-      assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), own);
-    }
-    // Codex scans .agents/skills/<name>/SKILL.md and needs a name and description.
-    const head = readFileSync(join(project, ".agents", "skills", "storysync", "SKILL.md"), "utf8").slice(0, 1200);
-    const frontmatter = head.match(/^---\nname: ([a-z0-9-]{1,64})\ndescription: (.+)\n---\n/);
-    assert.ok(frontmatter, "SKILL.md has no name/description frontmatter");
-    assert.equal(frontmatter[1], "storysync");
-    assert.ok(frontmatter[2].length <= 1024);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  // AGENTS.md is the project's own instructions. Writing the skill there was
+  // skipped whenever one existed, and --force replaced it.
+  const own = "# Team rules\n\n- Run the tests.\n";
+  writeFileSync(join(project, "AGENTS.md"), own);
+  for (const force of [false, true]) {
+    setupOutput(project, force, "codex");
+    assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), own);
   }
+  // Codex scans .agents/skills/<name>/SKILL.md and needs a name and description.
+  const head = readFileSync(join(project, ".agents", "skills", "storysync", "SKILL.md"), "utf8").slice(0, 1200);
+  const frontmatter = head.match(/^---\nname: ([a-z0-9-]{1,64})\ndescription: (.+)\n---\n/);
+  assert.ok(frontmatter, "SKILL.md has no name/description frontmatter");
+  assert.equal(frontmatter[1], "storysync");
+  assert.ok(frontmatter[2].length <= 1024);
 });
 
 test("setup --client codex prints MCP setup Codex accepts", () => {
   const project = tempProject();
-  try {
-    const out = setupOutput(project, false, "codex");
-    // Codex reads [mcp_servers.<name>] with a url; [mcp.<name>] with a type is
-    // not its config, and the servers it described were never registered.
-    assert.match(out, /codex mcp add storybook --url http:\/\/localhost:6006\/mcp/);
-    assert.match(out, /codex mcp add figma --url https:\/\/mcp\.figma\.com\/mcp/);
-    assert.equal(/\[mcp\./.test(out), false);
-    assert.equal(/AGENTS\.md/.test(out), false);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const out = setupOutput(project, false, "codex");
+  // Codex reads [mcp_servers.<name>] with a url; [mcp.<name>] with a type is
+  // not its config, and the servers it described were never registered.
+  assert.match(out, /codex mcp add storybook --url http:\/\/localhost:6006\/mcp/);
+  assert.match(out, /codex mcp add figma --url https:\/\/mcp\.figma\.com\/mcp/);
+  assert.equal(/\[mcp\./.test(out), false);
+  assert.equal(/AGENTS\.md/.test(out), false);
 });
 
 test("setup --client codex --force refreshes the skill with Codex's own setup", () => {
   // An earlier install, or one edited by hand, is replaced with --force, and
   // what replaces it tells Codex how to add the servers and use its sandbox.
   const project = tempProject();
-  try {
-    const skill = join(project, ".agents", "skills", "storysync", "SKILL.md");
-    mkdirSync(join(project, ".agents", "skills", "storysync"), { recursive: true });
-    writeFileSync(skill, "stale");
-    setupOutput(project, true, "codex");
-    const text = readFileSync(skill, "utf8");
-    assert.notEqual(text, "stale");
-    const tokens = text.indexOf("\n## Tokens\n");
-    assert.ok(tokens > 0, "the skill has no Tokens section");
-    const head = text.slice(0, tokens);
-    assert.match(head, /codex mcp add/);
-    assert.match(head, /\n## Codex's sandbox\n/);
-    assert.equal(head.includes("[mcp."), false);
-    assert.equal(head.includes('type = "http"'), false);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const skill = join(project, ".agents", "skills", "storysync", "SKILL.md");
+  mkdirSync(join(project, ".agents", "skills", "storysync"), { recursive: true });
+  writeFileSync(skill, "stale");
+  setupOutput(project, true, "codex");
+  const text = readFileSync(skill, "utf8");
+  assert.notEqual(text, "stale");
+  const tokens = text.indexOf("\n## Tokens\n");
+  assert.ok(tokens > 0, "the skill has no Tokens section");
+  const head = text.slice(0, tokens);
+  assert.match(head, /codex mcp add/);
+  assert.match(head, /\n## Codex's sandbox\n/);
+  assert.equal(head.includes("[mcp."), false);
+  assert.equal(head.includes('type = "http"'), false);
 });
 
 test("setup --client codex says to remove the copy an earlier setup wrote to AGENTS.md", () => {
   const project = tempProject();
-  try {
-    const old = "# storysync — Storybook to Figma\n\nRead components from Storybook MCP.\n";
-    writeFileSync(join(project, "AGENTS.md"), old);
-    const out = setupOutput(project, false, "codex");
-    assert.match(out, /Remove the storysync instructions from AGENTS\.md/);
-    assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), old);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const old = "# storysync — Storybook to Figma\n\nRead components from Storybook MCP.\n";
+  writeFileSync(join(project, "AGENTS.md"), old);
+  const out = setupOutput(project, false, "codex");
+  assert.match(out, /Remove the storysync instructions from AGENTS\.md/);
+  assert.equal(readFileSync(join(project, "AGENTS.md"), "utf8"), old);
 });
 
 test("setup: the Codex skill carries the same procedure as the Claude skill", () => {
@@ -884,22 +831,18 @@ test("setup: the Codex skill carries the same procedure as the Claude skill", ()
   // the variant naming rule, the readback's property names and its source
   // default. Only the client setup above the procedure may differ.
   const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    const procedure = (path: string) => {
-      const text = readFileSync(join(project, path), "utf8");
-      const start = text.indexOf("\n## Tokens\n");
-      assert.ok(start > 0, `${path} has no Tokens section`);
-      return text.slice(start);
-    };
-    assert.equal(
-      procedure(join(".agents", "skills", "storysync", "SKILL.md")),
-      procedure(join(".claude", "skills", "storysync", "SKILL.md")),
-    );
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  setupOutput(project, false, "claude");
+  setupOutput(project, false, "codex");
+  const procedure = (path: string) => {
+    const text = readFileSync(join(project, path), "utf8");
+    const start = text.indexOf("\n## Tokens\n");
+    assert.ok(start > 0, `${path} has no Tokens section`);
+    return text.slice(start);
+  };
+  assert.equal(
+    procedure(join(".agents", "skills", "storysync", "SKILL.md")),
+    procedure(join(".claude", "skills", "storysync", "SKILL.md")),
+  );
 });
 
 type Seal = (setId: string, slug: string, fields: object) => Record<string, unknown>;
@@ -1260,17 +1203,13 @@ test("skills: the variable scopes name one for every typography token tokens rea
   ];
   for (const [files, expected] of projects) {
     const project = tempProject();
-    try {
-      for (const [file, text] of Object.entries(files)) writeFileSync(join(project, file), text);
-      const tokens = extractTokens(project);
-      const typography = tokens.collections.filter((c) => c.category === "typography").flatMap((c) => c.tokens.map((t) => t.name));
-      assert.deepEqual(Object.fromEntries(typography.map((name) => [name, scopeOf(name)])), expected, JSON.stringify(files));
-      // And `figma tokens` sets them so, a variable for each token it can push.
-      const pushed = variablesFromTokens(tokens).collections.find((c) => c.name === "Typography")?.variables ?? [];
-      assert.deepEqual(Object.fromEntries(pushed.map((v) => [v.name, v.scopes.join()])), Object.fromEntries(Object.entries(expected).filter(([name]) => name !== "tracking/wide")), JSON.stringify(files));
-    } finally {
-      rmSync(project, { recursive: true, force: true });
-    }
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(project, file), text);
+    const tokens = extractTokens(project);
+    const typography = tokens.collections.filter((c) => c.category === "typography").flatMap((c) => c.tokens.map((t) => t.name));
+    assert.deepEqual(Object.fromEntries(typography.map((name) => [name, scopeOf(name)])), expected, JSON.stringify(files));
+    // And `figma tokens` sets them so, a variable for each token it can push.
+    const pushed = variablesFromTokens(tokens).collections.find((c) => c.name === "Typography")?.variables ?? [];
+    assert.deepEqual(Object.fromEntries(pushed.map((v) => [v.name, v.scopes.join()])), Object.fromEntries(Object.entries(expected).filter(([name]) => name !== "tracking/wide")), JSON.stringify(files));
   }
   // Cursor's step 3 says the same in a sentence.
   const cursor = readFileSync(join(root, "skills", "cursor.mdc"), "utf8");

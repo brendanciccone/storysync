@@ -8,21 +8,20 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { DEFAULT_REQUEST_TIMEOUT_MS, connectFailure, requestLimit } from "../mcp-connect.js";
 import { runSnap } from "../snap.js";
+import { CLI, runCli } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
 // Regex-escape a literal, backslashes included.
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
 
 const servers: Server[] = [];
 after(() => {
@@ -40,18 +39,9 @@ async function listen(handler: (req: IncomingMessage, res: ServerResponse) => vo
 }
 
 /** Runs the CLI without blocking, since the stand-ins share this process. */
-function run(...args: string[]): Promise<{ status: number; stdout: string; stderr: string; out: string }> {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 25_000, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
-      const status = err ? Number((err as { code?: unknown }).code ?? -1) : 0;
-      resolve({ status, stdout, stderr, out: `${stdout}${stderr}`.replace(/\u001b\[[0-9;]*m/g, "") });
-    });
-  });
-}
+const run = (...args: string[]) => runCli(args);
 
-function emptyProject(): string {
-  return mkdtempSync(join(tmpdir(), "storysync-connect-"));
-}
+const emptyProject = () => makeTempDir("storysync-connect-");
 
 // --- A server that answers the connection with an HTTP error ---
 
@@ -80,22 +70,18 @@ test("diff CLI: a Figma MCP that needs signing in reports its 401, not the SSE f
   // the skill on a 401 the output never showed.
   const url = `${await listen(needsSignIn)}/mcp`;
   const project = emptyProject();
-  try {
-    const json = await run("diff", "--figma", url, "--file-key", "x", "--project", project, "--json");
-    assert.equal(json.status, 1, json.out);
-    const error = (JSON.parse(json.stdout) as { error: string }).error;
-    assert.match(error, new RegExp(`^Error: Failed to connect to Figma MCP at ${escapeRe(url)}: ${escapeRe(url)} answered HTTP 401 Unauthorized \\(\\{"error":"invalid_token"`));
-    assert.match(error, /It needs you signed in to Figma, which the CLI can't do\. Use the skill's audit flow in a client that's signed in \(\/storysync-diff in Claude Code\)/);
-    assert.match(error, /\(The SSE fallback failed too: Non-200 status code \(405\)\.\)$/);
+  const json = await run("diff", "--figma", url, "--file-key", "x", "--project", project, "--json");
+  assert.equal(json.status, 1, json.out);
+  const error = (JSON.parse(json.stdout) as { error: string }).error;
+  assert.match(error, new RegExp(`^Error: Failed to connect to Figma MCP at ${escapeRe(url)}: ${escapeRe(url)} answered HTTP 401 Unauthorized \\(\\{"error":"invalid_token"`));
+  assert.match(error, /It needs you signed in to Figma, which the CLI can't do\. Use the skill's audit flow in a client that's signed in \(\/storysync-diff in Claude Code\)/);
+  assert.match(error, /\(The SSE fallback failed too: Non-200 status code \(405\)\.\)$/);
 
-    const text = await run("diff", "--figma", url, "--file-key", "x", "--project", project);
-    assert.equal(text.status, 1, text.out);
-    assert.match(text.out, /Failed to connect to Figma MCP/);
-    assert.match(text.out, /answered HTTP 401 Unauthorized/);
-    assert.doesNotMatch(text.out, /^Error: SSE error/m);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const text = await run("diff", "--figma", url, "--file-key", "x", "--project", project);
+  assert.equal(text.status, 1, text.out);
+  assert.match(text.out, /Failed to connect to Figma MCP/);
+  assert.match(text.out, /answered HTTP 401 Unauthorized/);
+  assert.doesNotMatch(text.out, /^Error: SSE error/m);
 });
 
 test("list and map CLI: a Storybook with no /mcp endpoint reports the 404 and says to run init", async () => {
@@ -294,21 +280,17 @@ test("list, map, inspect, snap and diff CLI: a request slower than --connect-tim
   const { url } = await slowStandIn({ "docs-list": 1200, "docs-show": 1200, use_figma: 1200 });
   const project = emptyProject();
   const out = join(project, "snaps");
-  try {
-    const commands = [["list", "--json"], ["map", "--json", "--strict"], ["inspect", "--component", "Button"], ["diff", "--figma", `${url}/mcp`, "--file-key", "x", "--project", project, "--json"]];
-    for (const command of commands) {
-      const r = await run(...command, "--storybook", url, "--connect-timeout", "500");
-      assert.doesNotMatch(r.out, /didn't answer/, command[0]);
-      if (command[0] !== "diff") assert.equal(r.status, 0, `${command[0]}: ${r.out}`);
-    }
-    // And each says which flag raises a request's limit when one runs out:
-    // snap's first request too, before it starts a browser.
-    for (const command of [...commands, ["snap", "--out", out, "--json"]]) {
-      const r = await run(...command, "--storybook", url, "--request-timeout", "300");
-      assert.match(r.out, /MCP didn't answer (docs-list|use_figma) within 0\.3s; raise --request-timeout if it needs longer/, command[0]);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const commands = [["list", "--json"], ["map", "--json", "--strict"], ["inspect", "--component", "Button"], ["diff", "--figma", `${url}/mcp`, "--file-key", "x", "--project", project, "--json"]];
+  for (const command of commands) {
+    const r = await run(...command, "--storybook", url, "--connect-timeout", "500");
+    assert.doesNotMatch(r.out, /didn't answer/, command[0]);
+    if (command[0] !== "diff") assert.equal(r.status, 0, `${command[0]}: ${r.out}`);
+  }
+  // And each says which flag raises a request's limit when one runs out:
+  // snap's first request too, before it starts a browser.
+  for (const command of [...commands, ["snap", "--out", out, "--json"]]) {
+    const r = await run(...command, "--storybook", url, "--request-timeout", "300");
+    assert.match(r.out, /MCP didn't answer (docs-list|use_figma) within 0\.3s; raise --request-timeout if it needs longer/, command[0]);
   }
 });
 
@@ -332,39 +314,31 @@ test("list and map CLI: a request is held to --request-timeout, not to the limit
       resolve({ status: err ? Number((err as { code?: unknown }).code ?? -1) : 0, out: `${stdout}${stderr}` });
     });
   });
-  try {
-    for (const stream of [false, true]) {
-      const { url } = await slowStandIn({ "docs-list": 1200, "docs-show": 1200 }, { stream });
-      // Node's limits, so shortened, stop a plain fetch of the answer.
-      const call = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "docs-list" } });
-      const plain = await runShort("-e", `fetch(${JSON.stringify(`${url}/mcp`)}, { method: "POST", body: ${JSON.stringify(call)} }).then((r) => r.text()).then(() => console.log("answered"), (e) => console.log(e.cause?.code ?? String(e)))`);
-      assert.match(plain.out, stream ? /UND_ERR_BODY_TIMEOUT/ : /UND_ERR_HEADERS_TIMEOUT/);
-      const list = await runShort(CLI, "list", "--storybook", url, "--json", "--request-timeout", "5000");
-      assert.equal(list.status, 0, `${stream ? "streamed" : "whole"}: ${list.out}`);
-      assert.deepEqual((JSON.parse(list.out) as { components: { id: string }[] }).components.map((c) => c.id), ["forms-button"]);
-      const map = await runShort(CLI, "map", "--storybook", url, "--json", "--strict");
-      assert.equal(map.status, 0, `${stream ? "streamed" : "whole"}: ${map.out}`);
-      // And --request-timeout still holds each request.
-      const short = await runShort(CLI, "list", "--storybook", url, "--json", "--request-timeout", "600");
-      assert.match(short.out, /didn't answer docs-list within 0\.6s; raise --request-timeout/, stream ? "streamed" : "whole");
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  for (const stream of [false, true]) {
+    const { url } = await slowStandIn({ "docs-list": 1200, "docs-show": 1200 }, { stream });
+    // Node's limits, so shortened, stop a plain fetch of the answer.
+    const call = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "docs-list" } });
+    const plain = await runShort("-e", `fetch(${JSON.stringify(`${url}/mcp`)}, { method: "POST", body: ${JSON.stringify(call)} }).then((r) => r.text()).then(() => console.log("answered"), (e) => console.log(e.cause?.code ?? String(e)))`);
+    assert.match(plain.out, stream ? /UND_ERR_BODY_TIMEOUT/ : /UND_ERR_HEADERS_TIMEOUT/);
+    const list = await runShort(CLI, "list", "--storybook", url, "--json", "--request-timeout", "5000");
+    assert.equal(list.status, 0, `${stream ? "streamed" : "whole"}: ${list.out}`);
+    assert.deepEqual((JSON.parse(list.out) as { components: { id: string }[] }).components.map((c) => c.id), ["forms-button"]);
+    const map = await runShort(CLI, "map", "--storybook", url, "--json", "--strict");
+    assert.equal(map.status, 0, `${stream ? "streamed" : "whole"}: ${map.out}`);
+    // And --request-timeout still holds each request.
+    const short = await runShort(CLI, "list", "--storybook", url, "--json", "--request-timeout", "600");
+    assert.match(short.out, /didn't answer docs-list within 0\.6s; raise --request-timeout/, stream ? "streamed" : "whole");
   }
 });
 
 test("diff CLI: a use_figma that never answers fails the Figma read within --request-timeout", { timeout: 30_000 }, async () => {
   const { url } = await slowStandIn({ use_figma: Infinity });
   const project = emptyProject();
-  try {
-    const r = await run("diff", "--figma", `${url}/mcp`, "--file-key", "x", "--project", project, "--request-timeout", "1500", "--strict");
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /Failed to read Figma variables/);
-    assert.match(r.out, /Figma MCP didn't answer use_figma within 1\.5s; raise --request-timeout if it needs longer/);
-    assert.match(r.out, /Figma read failed, so the diff results above are partial/);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const r = await run("diff", "--figma", `${url}/mcp`, "--file-key", "x", "--project", project, "--request-timeout", "1500", "--strict");
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /Failed to read Figma variables/);
+  assert.match(r.out, /Figma MCP didn't answer use_figma within 1\.5s; raise --request-timeout if it needs longer/);
+  assert.match(r.out, /Figma read failed, so the diff results above are partial/);
 });
 
 test("requestLimit: --request-timeout where given, else five minutes, or --connect-timeout's where that is longer", () => {
@@ -390,47 +364,43 @@ for (const [signal, code] of [["SIGTERM", 143], ["SIGHUP", 129], ["SIGINT", 130]
     // The docs request in flight never answers, so the run stops at once,
     // not when the request gives up.
     const { url, calls } = await slowStandIn({ "docs-show": Infinity });
-    const out = mkdtempSync(join(tmpdir(), "storysync-sigterm-"));
+    const out = makeTempDir("storysync-sigterm-");
     // stderr made to look like a terminal, so the status line is drawn.
     const preload = join(out, "tty.cjs");
     writeFileSync(preload, "Object.defineProperty(process.stderr, 'isTTY', { value: true }); process.stderr.columns = 120;\n");
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: "xterm-256color" };
     delete env.CI;
     delete env.STORYSYNC_PROGRESS;
-    try {
-      const child = spawn(process.execPath, ["--require", preload, CLI, "snap", "--storybook", url, "--out", out, "--json", "--connect-timeout", "20000"], { env, stdio: ["ignore", "pipe", "pipe"] });
-      let output = "";
-      child.stdout.on("data", (d) => { output += d; });
-      child.stderr.on("data", (d) => { output += d; });
-      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+    const child = spawn(process.execPath, ["--require", preload, CLI, "snap", "--storybook", url, "--out", out, "--json", "--connect-timeout", "20000"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => { output += d; });
+    child.stderr.on("data", (d) => { output += d; });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
 
-      // The browser is up once snap asks for a component's docs. A busy CI
-      // runner can take more than 15 seconds to start Chromium.
-      const deadline = Date.now() + 40_000;
-      while (!calls.includes("docs-show") && child.exitCode === null && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      if (!calls.includes("docs-show")) {
-        child.kill("SIGKILL");
-        await exited;
-        if (/Could not find a Chromium-based browser|needs Node 20 or newer/.test(output)) {
-          t.skip("no browser for snap here");
-          return;
-        }
-        assert.fail(`snap never read a component: ${output}`);
-      }
-
-      child.kill(signal);
-      const exit = await exited;
-      assert.equal(exit.code, code, output);
-      assert.equal(existsSync(join(out, "styles.json")), false, "a stopped snap must not write styles.json");
-      assert.equal(existsSync(join(out, "meta.json")), false);
-      // The line was drawn, then cleared before snap said it stopped.
-      assert.ok(output.includes(`${CLEAR}snap 1/1 Forms/Button`), JSON.stringify(output));
-      assert.ok(output.endsWith(`${CLEAR}snap was stopped by ${signal} before it finished, so styles.json and meta.json in ${out} were left as they were.\n`), JSON.stringify(output));
-    } finally {
-      rmSync(out, { recursive: true, force: true });
+    // The browser is up once snap asks for a component's docs. A busy CI
+    // runner can take more than 15 seconds to start Chromium.
+    const deadline = Date.now() + 40_000;
+    while (!calls.includes("docs-show") && child.exitCode === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    if (!calls.includes("docs-show")) {
+      child.kill("SIGKILL");
+      await exited;
+      if (/Could not find a Chromium-based browser|needs Node 20 or newer/.test(output)) {
+        t.skip("no browser for snap here");
+        return;
+      }
+      assert.fail(`snap never read a component: ${output}`);
+    }
+
+    child.kill(signal);
+    const exit = await exited;
+    assert.equal(exit.code, code, output);
+    assert.equal(existsSync(join(out, "styles.json")), false, "a stopped snap must not write styles.json");
+    assert.equal(existsSync(join(out, "meta.json")), false);
+    // The line was drawn, then cleared before snap said it stopped.
+    assert.ok(output.includes(`${CLEAR}snap 1/1 Forms/Button`), JSON.stringify(output));
+    assert.ok(output.endsWith(`${CLEAR}snap was stopped by ${signal} before it finished, so styles.json and meta.json in ${out} were left as they were.\n`), JSON.stringify(output));
   });
 }
 
@@ -470,32 +440,28 @@ test("snap CLI: a signal once the run has written everything doesn't say it stop
   // A Storybook with only a docs page: no component, so no browser, and the
   // run finishes at once.
   const { url } = await slowStandIn({}, { list: "# Docs\n- Introduction (introduction--docs)" });
-  const out = mkdtempSync(join(tmpdir(), "storysync-finished-"));
-  try {
-    const preload = join(out, "slow-disconnect.mjs");
-    writeFileSync(preload, [
-      "const { Client } = await import(process.env.SDK_CLIENT_URL);",
-      "const close = Client.prototype.close;",
-      "Client.prototype.close = async function (...args) {",
-      "  process.stderr.write('TEST: disconnecting\\n');",
-      "  await new Promise((resolve) => setTimeout(resolve, 5000));",
-      "  return close.apply(this, args);",
-      "};",
-    ].join("\n"));
-    const env: NodeJS.ProcessEnv = { ...process.env, SDK_CLIENT_URL: import.meta.resolve("@modelcontextprotocol/sdk/client/index.js") };
-    delete env.STORYSYNC_PROGRESS;
-    const run = spawnCli(["--import", pathToFileURL(preload).href], ["snap", "--storybook", url, "--out", join(out, "snaps"), "--json"], env);
-    assert.ok(await run.printed("TEST: disconnecting"), JSON.stringify(run.output));
-    run.child.kill("SIGTERM");
-    const exit = await run.exited;
-    assert.ok(exit.signal === "SIGTERM" || exit.code === 143, JSON.stringify(exit));
-    assert.doesNotMatch(run.output.stderr, /stopped by SIGTERM before it finished/);
-    assert.equal(JSON.parse(run.output.stdout).summary.components, 0);
-    assert.ok(existsSync(join(out, "snaps", "styles.json")));
-    assert.ok(existsSync(join(out, "snaps", "meta.json")));
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const out = makeTempDir("storysync-finished-");
+  const preload = join(out, "slow-disconnect.mjs");
+  writeFileSync(preload, [
+    "const { Client } = await import(process.env.SDK_CLIENT_URL);",
+    "const close = Client.prototype.close;",
+    "Client.prototype.close = async function (...args) {",
+    "  process.stderr.write('TEST: disconnecting\\n');",
+    "  await new Promise((resolve) => setTimeout(resolve, 5000));",
+    "  return close.apply(this, args);",
+    "};",
+  ].join("\n"));
+  const env: NodeJS.ProcessEnv = { ...process.env, SDK_CLIENT_URL: import.meta.resolve("@modelcontextprotocol/sdk/client/index.js") };
+  delete env.STORYSYNC_PROGRESS;
+  const run = spawnCli(["--import", pathToFileURL(preload).href], ["snap", "--storybook", url, "--out", join(out, "snaps"), "--json"], env);
+  assert.ok(await run.printed("TEST: disconnecting"), JSON.stringify(run.output));
+  run.child.kill("SIGTERM");
+  const exit = await run.exited;
+  assert.ok(exit.signal === "SIGTERM" || exit.code === 143, JSON.stringify(exit));
+  assert.doesNotMatch(run.output.stderr, /stopped by SIGTERM before it finished/);
+  assert.equal(JSON.parse(run.output.stdout).summary.components, 0);
+  assert.ok(existsSync(join(out, "snaps", "styles.json")));
+  assert.ok(existsSync(join(out, "snaps", "meta.json")));
 });
 
 // Its preload loads playwright-core itself, which exits on Node 18 before
@@ -505,49 +471,45 @@ test("snap CLI --screenshots: a signal while the browser closes leaves the last 
   // while it closed replaced them beside the last run's styles.json, and
   // the notice said they were left as they were.
   const { url } = await slowStandIn({}, { story: true });
-  const out = mkdtempSync(join(tmpdir(), "storysync-closing-"));
-  try {
-    writeFileSync(join(out, "styles.json"), "last good snap\n");
-    mkdirSync(join(out, "forms-button"));
-    writeFileSync(join(out, "forms-button", "size-sm.png"), "last png");
-    const preload = join(out, "slow-close.cjs");
-    writeFileSync(preload, [
-      "const { chromium } = require(process.env.PLAYWRIGHT_CORE);",
-      "const launch = chromium.launch.bind(chromium);",
-      "chromium.launch = async (...args) => {",
-      "  const browser = await launch(...args);",
-      "  const close = browser.close.bind(browser);",
-      "  browser.close = async (...a) => {",
-      "    process.stderr.write('TEST: closing the browser\\n');",
-      "    await new Promise((resolve) => setTimeout(resolve, 5000));",
-      "    return close(...a);",
-      "  };",
-      "  return browser;",
-      "};",
-    ].join("\n"));
-    const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_CORE: createRequire(CLI).resolve("playwright-core") };
-    delete env.STORYSYNC_PROGRESS;
-    const run = spawnCli(["--require", preload], ["snap", "--storybook", url, "--out", out, "--screenshots", "--json"], env);
-    if (!(await run.printed("TEST: closing the browser"))) {
-      run.child.kill("SIGKILL");
-      await run.exited;
-      if (/Could not find a Chromium-based browser|needs Node 20 or newer/.test(run.output.stdout + run.output.stderr)) {
-        t.skip("no browser for snap here");
-        return;
-      }
-      assert.fail(`snap never closed its browser: ${JSON.stringify(run.output)}`);
+  const out = makeTempDir("storysync-closing-");
+  writeFileSync(join(out, "styles.json"), "last good snap\n");
+  mkdirSync(join(out, "forms-button"));
+  writeFileSync(join(out, "forms-button", "size-sm.png"), "last png");
+  const preload = join(out, "slow-close.cjs");
+  writeFileSync(preload, [
+    "const { chromium } = require(process.env.PLAYWRIGHT_CORE);",
+    "const launch = chromium.launch.bind(chromium);",
+    "chromium.launch = async (...args) => {",
+    "  const browser = await launch(...args);",
+    "  const close = browser.close.bind(browser);",
+    "  browser.close = async (...a) => {",
+    "    process.stderr.write('TEST: closing the browser\\n');",
+    "    await new Promise((resolve) => setTimeout(resolve, 5000));",
+    "    return close(...a);",
+    "  };",
+    "  return browser;",
+    "};",
+  ].join("\n"));
+  const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_CORE: createRequire(CLI).resolve("playwright-core") };
+  delete env.STORYSYNC_PROGRESS;
+  const run = spawnCli(["--require", preload], ["snap", "--storybook", url, "--out", out, "--screenshots", "--json"], env);
+  if (!(await run.printed("TEST: closing the browser"))) {
+    run.child.kill("SIGKILL");
+    await run.exited;
+    if (/Could not find a Chromium-based browser|needs Node 20 or newer/.test(run.output.stdout + run.output.stderr)) {
+      t.skip("no browser for snap here");
+      return;
     }
-    run.child.kill("SIGTERM");
-    const exit = await run.exited;
-    assert.equal(exit.code, 143, JSON.stringify(run.output));
-    assert.match(run.output.stderr, /snap was stopped by SIGTERM before it finished, so styles\.json, meta\.json and the screenshots in .* were left as they were\./);
-    assert.equal(readFileSync(join(out, "styles.json"), "utf8"), "last good snap\n");
-    assert.equal(existsSync(join(out, "meta.json")), false);
-    assert.deepEqual(readdirSync(join(out, "forms-button")), ["size-sm.png"]);
-    assert.equal(readFileSync(join(out, "forms-button", "size-sm.png"), "utf8"), "last png");
-  } finally {
-    rmSync(out, { recursive: true, force: true });
+    assert.fail(`snap never closed its browser: ${JSON.stringify(run.output)}`);
   }
+  run.child.kill("SIGTERM");
+  const exit = await run.exited;
+  assert.equal(exit.code, 143, JSON.stringify(run.output));
+  assert.match(run.output.stderr, /snap was stopped by SIGTERM before it finished, so styles\.json, meta\.json and the screenshots in .* were left as they were\./);
+  assert.equal(readFileSync(join(out, "styles.json"), "utf8"), "last good snap\n");
+  assert.equal(existsSync(join(out, "meta.json")), false);
+  assert.deepEqual(readdirSync(join(out, "forms-button")), ["size-sm.png"]);
+  assert.equal(readFileSync(join(out, "forms-button", "size-sm.png"), "utf8"), "last png");
 });
 
 test("runSnap: a browser that goes partway through twice stops the run, leaving the last styles.json as it was", async () => {
@@ -556,114 +518,102 @@ test("runSnap: a browser that goes partway through twice stops the run, leaving 
   // styles.json and meta.json, and exited 0. It is launched once more now,
   // and a second loss stops the run. Here the browsers say so only by their
   // disconnected event.
-  const out = mkdtempSync(join(tmpdir(), "storysync-lost-"));
+  const out = makeTempDir("storysync-lost-");
   writeFileSync(join(out, "styles.json"), "last good snap\n");
   const read: string[] = [];
   let disconnected: (() => void) | undefined;
   let launches = 0;
   let closed = 0;
-  try {
-    await assert.rejects(
-      runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
-        storybook: {
-          listComponents: async () => [
-            { id: "forms-button", name: "Button" },
-            { id: "forms-card", name: "Card" },
-            { id: "forms-input", name: "Input" },
-          ],
-          getComponent: async (id: string) => {
-            read.push(id);
-            // Each browser goes while the first component is read.
-            if (id === "forms-button") disconnected?.();
-            return { name: id, props: [], stories: [{ id: `${id}--default`, name: "Default" }] };
-          },
-        } as never,
-        launch: async () => {
-          launches++;
-          return {
-            via: "stub",
-            browser: {
-              on: (event: string, listener: () => void) => { if (event === "disconnected") disconnected = listener; },
-              newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
-              close: async () => { closed++; },
-            },
-          } as never;
+  await assert.rejects(
+    runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
+      storybook: {
+        listComponents: async () => [
+          { id: "forms-button", name: "Button" },
+          { id: "forms-card", name: "Card" },
+          { id: "forms-input", name: "Input" },
+        ],
+        getComponent: async (id: string) => {
+          read.push(id);
+          // Each browser goes while the first component is read.
+          if (id === "forms-button") disconnected?.();
+          return { name: id, props: [], stories: [{ id: `${id}--default`, name: "Default" }] };
         },
-      }),
-      /^Error: The browser closed before snap finished \(it crashed, or something stopped it\), with 0 of 3 components read\. styles\.json and meta\.json were left as they were\. Run snap again\.$/,
-    );
-    // The first component was read again with the second browser, and no
-    // more components were tried, and nothing was written.
-    assert.equal(launches, 2);
-    assert.deepEqual(read, ["forms-button", "forms-button"]);
-    assert.equal(readFileSync(join(out, "styles.json"), "utf8"), "last good snap\n");
-    assert.equal(existsSync(join(out, "meta.json")), false);
-    assert.ok(closed >= 2, `closed ${closed} browsers`);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+      } as never,
+      launch: async () => {
+        launches++;
+        return {
+          via: "stub",
+          browser: {
+            on: (event: string, listener: () => void) => { if (event === "disconnected") disconnected = listener; },
+            newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
+            close: async () => { closed++; },
+          },
+        } as never;
+      },
+    }),
+    /^Error: The browser closed before snap finished \(it crashed, or something stopped it\), with 0 of 3 components read\. styles\.json and meta\.json were left as they were\. Run snap again\.$/,
+  );
+  // The first component was read again with the second browser, and no
+  // more components were tried, and nothing was written.
+  assert.equal(launches, 2);
+  assert.deepEqual(read, ["forms-button", "forms-button"]);
+  assert.equal(readFileSync(join(out, "styles.json"), "utf8"), "last good snap\n");
+  assert.equal(existsSync(join(out, "meta.json")), false);
+  assert.ok(closed >= 2, `closed ${closed} browsers`);
 });
 
 test("runSnap: a browser found closed once a component has finished is relaunched, and the component measured again", async () => {
   // The disconnected event and the failures it causes can arrive in either
   // order, so the browser is asked too, after each component as well: the
   // component's failures may have been the browser going.
-  const out = mkdtempSync(join(tmpdir(), "storysync-lost-"));
+  const out = makeTempDir("storysync-lost-");
   const read: string[] = [];
-  try {
-    const browsers = [false, true].map((stays) => {
-      let connected = true;
-      return {
-        on: () => {},
-        isConnected: () => connected,
-        newContext: async () => ({ newPage: async () => ({}), close: async () => { if (!stays) connected = false; } }),
-        close: async () => {},
-      };
-    });
-    const result = await runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
-      storybook: {
-        listComponents: async () => [{ id: "forms-button", name: "Button" }],
-        getComponent: async (id: string) => {
-          read.push(id);
-          return { name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] };
-        },
-      } as never,
-      launch: async () => ({ via: "stub", browser: browsers.shift() }) as never,
-    });
-    assert.deepEqual(read, ["forms-button", "forms-button"]);
-    assert.equal(result.components.length, 1);
-    assert.ok(existsSync(join(out, "styles.json")));
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const browsers = [false, true].map((stays) => {
+    let connected = true;
+    return {
+      on: () => {},
+      isConnected: () => connected,
+      newContext: async () => ({ newPage: async () => ({}), close: async () => { if (!stays) connected = false; } }),
+      close: async () => {},
+    };
+  });
+  const result = await runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
+    storybook: {
+      listComponents: async () => [{ id: "forms-button", name: "Button" }],
+      getComponent: async (id: string) => {
+        read.push(id);
+        return { name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] };
+      },
+    } as never,
+    launch: async () => ({ via: "stub", browser: browsers.shift() }) as never,
+  });
+  assert.deepEqual(read, ["forms-button", "forms-button"]);
+  assert.equal(result.components.length, 1);
+  assert.ok(existsSync(join(out, "styles.json")));
 });
 
 test("runSnap: a browser found closed after the last component, twice, still writes nothing", async () => {
-  const out = mkdtempSync(join(tmpdir(), "storysync-lost-"));
-  try {
-    await assert.rejects(
-      runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
-        storybook: {
-          listComponents: async () => [{ id: "forms-button", name: "Button" }],
-          getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
-        } as never,
-        launch: async () => {
-          let connected = true;
-          return {
-            via: "stub",
-            browser: {
-              on: () => {},
-              isConnected: () => connected,
-              newContext: async () => ({ newPage: async () => ({}), close: async () => { connected = false; } }),
-              close: async () => {},
-            },
-          } as never;
-        },
-      }),
-      /with 0 of 1 components read/,
-    );
-    assert.equal(existsSync(join(out, "styles.json")), false);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const out = makeTempDir("storysync-lost-");
+  await assert.rejects(
+    runSnap({ storybookUrl: "http://localhost:6006", outDir: out, screenshots: false, timeoutMs: 1000, variants: "representative" }, {
+      storybook: {
+        listComponents: async () => [{ id: "forms-button", name: "Button" }],
+        getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
+      } as never,
+      launch: async () => {
+        let connected = true;
+        return {
+          via: "stub",
+          browser: {
+            on: () => {},
+            isConnected: () => connected,
+            newContext: async () => ({ newPage: async () => ({}), close: async () => { connected = false; } }),
+            close: async () => {},
+          },
+        } as never;
+      },
+    }),
+    /with 0 of 1 components read/,
+  );
+  assert.equal(existsSync(join(out, "styles.json")), false);
 });

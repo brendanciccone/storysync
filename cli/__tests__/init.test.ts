@@ -1,9 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   detectPackageManager,
   choosePackageManager,
@@ -21,57 +19,29 @@ import {
   addonMcpNeedsNewerStorybook,
   installCommand,
 } from "../init.js";
+import { makeTempProject } from "./temp.js";
 
-function makeProject(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-init-test-"));
-  for (const [path, content] of Object.entries(files)) {
-    const full = join(dir, path);
-    const parent = dirname(full);
-    if (parent !== dir) mkdirSync(parent, { recursive: true });
-    writeFileSync(full, content);
-  }
-  return dir;
-}
-
-function cleanup(dir: string) {
-  rmSync(dir, { recursive: true, force: true });
-}
+const makeProject = (files: Record<string, string>) => makeTempProject("storysync-init-test-", files);
 
 test("detectPackageManager: pnpm-lock.yaml -> pnpm", () => {
   const dir = makeProject({ "pnpm-lock.yaml": "lockfileVersion: 9" });
-  try {
-    assert.equal(detectPackageManager(dir), "pnpm");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(dir), "pnpm");
 });
 
 test("detectPackageManager: yarn.lock -> yarn", () => {
   const dir = makeProject({ "yarn.lock": "" });
-  try {
-    assert.equal(detectPackageManager(dir), "yarn");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(dir), "yarn");
 });
 
 test("detectPackageManager: no lockfile -> npm fallback", () => {
   const dir = makeProject({ "package.json": "{}" });
-  try {
-    assert.equal(detectPackageManager(dir), "npm");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(dir), "npm");
 });
 
 test("detectPackageManager: bun.lock or bun.lockb -> bun", () => {
   for (const lockfile of ["bun.lock", "bun.lockb"]) {
     const dir = makeProject({ [lockfile]: "" });
-    try {
-      assert.equal(detectPackageManager(dir), "bun", lockfile);
-    } finally {
-      cleanup(dir);
-    }
+    assert.equal(detectPackageManager(dir), "bun", lockfile);
   }
 });
 
@@ -81,11 +51,7 @@ test("detectPackageManager: a workspace package uses the lockfile at the workspa
       [lockfile]: "",
       "packages/ui/package.json": JSON.stringify({ dependencies: { "@acme/tokens": "workspace:*" } }),
     });
-    try {
-      assert.equal(detectPackageManager(join(dir, "packages", "ui")), pm, lockfile);
-    } finally {
-      cleanup(dir);
-    }
+    assert.equal(detectPackageManager(join(dir, "packages", "ui")), pm, lockfile);
   }
 });
 
@@ -95,11 +61,7 @@ test("detectPackageManager: the nearest lockfile wins", () => {
     "app/package.json": "{}",
     "app/package-lock.json": "{}",
   });
-  try {
-    assert.equal(detectPackageManager(join(dir, "app")), "npm");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(join(dir, "app")), "npm");
 });
 
 test("detectPackageManager: stops at the repository root", () => {
@@ -110,11 +72,7 @@ test("detectPackageManager: stops at the repository root", () => {
     "repo/.git/HEAD": "ref: refs/heads/main\n",
     "repo/packages/ui/package.json": "{}",
   });
-  try {
-    assert.equal(detectPackageManager(join(dir, "repo", "packages", "ui")), "npm");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(join(dir, "repo", "packages", "ui")), "npm");
 });
 
 test("detectPackageManager: package.json's packageManager outranks a lockfile beside it", () => {
@@ -125,12 +83,8 @@ test("detectPackageManager: package.json's packageManager outranks a lockfile be
     "package.json": JSON.stringify({ packageManager: "bun@1.4.0" }),
     "package-lock.json": "{}",
   });
-  try {
-    assert.deepEqual(choosePackageManager(dir), { pm: "bun", reason: "package.json's packageManager field names bun@1.4.0" });
-    assert.equal(detectPackageManager(dir), "bun");
-  } finally {
-    cleanup(dir);
-  }
+  assert.deepEqual(choosePackageManager(dir), { pm: "bun", reason: "package.json's packageManager field names bun@1.4.0" });
+  assert.equal(detectPackageManager(dir), "bun");
 });
 
 test("detectPackageManager: packageManager is enough with no lockfile, and is read at the workspace root", () => {
@@ -138,22 +92,14 @@ test("detectPackageManager: packageManager is enough with no lockfile, and is re
     "package.json": JSON.stringify({ private: true, packageManager: "pnpm@10.33.0+sha512.abc" }),
     "packages/ui/package.json": JSON.stringify({ name: "ui" }),
   });
-  try {
-    assert.equal(detectPackageManager(dir), "pnpm");
-    assert.deepEqual(choosePackageManager(join(dir, "packages", "ui")), { pm: "pnpm", reason: "../../package.json's packageManager field names pnpm@10.33.0+sha512.abc" });
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(detectPackageManager(dir), "pnpm");
+  assert.deepEqual(choosePackageManager(join(dir, "packages", "ui")), { pm: "pnpm", reason: "../../package.json's packageManager field names pnpm@10.33.0+sha512.abc" });
 });
 
 test("detectPackageManager: a packageManager it can't install with falls back to the lockfile", () => {
   for (const packageManager of ["deno@2.0.0", 7]) {
     const dir = makeProject({ "package.json": JSON.stringify({ packageManager }), "yarn.lock": "" });
-    try {
-      assert.deepEqual(choosePackageManager(dir), { pm: "yarn", reason: "the project has yarn.lock" }, String(packageManager));
-    } finally {
-      cleanup(dir);
-    }
+    assert.deepEqual(choosePackageManager(dir), { pm: "yarn", reason: "the project has yarn.lock" }, String(packageManager));
   }
 });
 
@@ -164,13 +110,9 @@ test("choosePackageManager: says which lockfile it went by, or that there was no
     "other/.git/HEAD": "ref: refs/heads/main\n",
     "other/package.json": "{not json",
   });
-  try {
-    assert.deepEqual(choosePackageManager(join(dir, "packages", "ui")), { pm: "bun", reason: "the project has ../../bun.lock" });
-    // An invalid package.json is init's to report, when it reads it.
-    assert.deepEqual(choosePackageManager(join(dir, "other")), { pm: "npm", reason: "the project has no lockfile and no packageManager field" });
-  } finally {
-    cleanup(dir);
-  }
+  assert.deepEqual(choosePackageManager(join(dir, "packages", "ui")), { pm: "bun", reason: "the project has ../../bun.lock" });
+  // An invalid package.json is init's to report, when it reads it.
+  assert.deepEqual(choosePackageManager(join(dir, "other")), { pm: "npm", reason: "the project has no lockfile and no packageManager field" });
 });
 
 test("choosePackageManager: the nearest directory with either decides, so a project's own lockfile beats a packageManager above it", () => {
@@ -181,11 +123,7 @@ test("choosePackageManager: the nearest directory with either decides, so a proj
     "apps/docs/package.json": JSON.stringify({ name: "docs" }),
     "apps/docs/pnpm-lock.yaml": "",
   });
-  try {
-    assert.deepEqual(choosePackageManager(join(dir, "apps", "docs")), { pm: "pnpm", reason: "the project has pnpm-lock.yaml" });
-  } finally {
-    cleanup(dir);
-  }
+  assert.deepEqual(choosePackageManager(join(dir, "apps", "docs")), { pm: "pnpm", reason: "the project has pnpm-lock.yaml" });
 });
 
 test("howItEnded: an exit code, or the signal that stopped an install that has none", () => {
@@ -198,15 +136,11 @@ test("howItEnded: an exit code, or the signal that stopped an install that has n
 
 test("isOnPath: finds a command in a directory on PATH, and only there", { skip: process.platform === "win32" }, () => {
   const dir = makeProject({ "bin/bun": "#!/bin/sh\n" });
-  try {
-    assert.equal(isOnPath("bun", { PATH: join(dir, "bin") }), true);
-    assert.equal(isOnPath("bun", { PATH: dir }), false);
-    // A directory of the name is not the command.
-    assert.equal(isOnPath("bin", { PATH: dir }), false);
-    assert.equal(isOnPath("bun", {}), false);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(isOnPath("bun", { PATH: join(dir, "bin") }), true);
+  assert.equal(isOnPath("bun", { PATH: dir }), false);
+  // A directory of the name is not the command.
+  assert.equal(isOnPath("bin", { PATH: dir }), false);
+  assert.equal(isOnPath("bun", {}), false);
 });
 
 test("findStorybookConfig: prefers main.ts over main.js", () => {
@@ -214,42 +148,26 @@ test("findStorybookConfig: prefers main.ts over main.js", () => {
     ".storybook/main.ts": "export default {}",
     ".storybook/main.js": "module.exports = {}",
   });
-  try {
-    const found = findStorybookConfig(dir);
-    assert.ok(found);
-    assert.ok(found!.path.endsWith("main.ts"));
-  } finally {
-    cleanup(dir);
-  }
+  const found = findStorybookConfig(dir);
+  assert.ok(found);
+  assert.ok(found!.path.endsWith("main.ts"));
 });
 
 test("findStorybookConfig: returns null when no config exists", () => {
   const dir = makeProject({ "package.json": "{}" });
-  try {
-    assert.equal(findStorybookConfig(dir), null);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(findStorybookConfig(dir), null);
 });
 
 test("getStorybookVersion: reads from devDependencies", () => {
   const dir = makeProject({
     "package.json": JSON.stringify({ devDependencies: { storybook: "10.3.6" } }),
   });
-  try {
-    assert.equal(getStorybookVersion(dir), "10.3.6");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getStorybookVersion(dir), "10.3.6");
 });
 
 test("getStorybookVersion: null when not installed", () => {
   const dir = makeProject({ "package.json": JSON.stringify({ devDependencies: {} }) });
-  try {
-    assert.equal(getStorybookVersion(dir), null);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getStorybookVersion(dir), null);
 });
 
 test("getStorybookVersion and hasAddonMcpInPackageJson: read a package.json that starts with a BOM", () => {
@@ -257,12 +175,8 @@ test("getStorybookVersion and hasAddonMcpInPackageJson: read a package.json that
   const dir = makeProject({
     "package.json": "﻿" + JSON.stringify({ devDependencies: { storybook: "^10.6.0", "@storybook/addon-mcp": "10.6.0" } }),
   });
-  try {
-    assert.equal(getStorybookVersion(dir), "^10.6.0");
-    assert.equal(hasAddonMcpInPackageJson(dir), true);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getStorybookVersion(dir), "^10.6.0");
+  assert.equal(hasAddonMcpInPackageJson(dir), true);
 });
 
 test("getStorybookVersion and hasAddonMcpInPackageJson: an invalid package.json is an error that names it", () => {
@@ -272,12 +186,8 @@ test("getStorybookVersion and hasAddonMcpInPackageJson: an invalid package.json 
     [`null`, /package\.json is not a JSON object/],
   ] as const) {
     const dir = makeProject({ "package.json": content });
-    try {
-      assert.throws(() => getStorybookVersion(dir), (err: Error) => problem.test(err.message) && err.message.includes(join(dir, "package.json")), content);
-      assert.throws(() => hasAddonMcpInPackageJson(dir), problem, content);
-    } finally {
-      cleanup(dir);
-    }
+    assert.throws(() => getStorybookVersion(dir), (err: Error) => problem.test(err.message) && err.message.includes(join(dir, "package.json")), content);
+    assert.throws(() => hasAddonMcpInPackageJson(dir), problem, content);
   }
 });
 
@@ -309,31 +219,19 @@ test("getStorybookVersion: falls back to @storybook/ framework package", () => {
   const dir = makeProject({
     "package.json": JSON.stringify({ devDependencies: { "@storybook/react-vite": "^10.3.0" } }),
   });
-  try {
-    assert.equal(getStorybookVersion(dir), "^10.3.0");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getStorybookVersion(dir), "^10.3.0");
 });
 
 test("hasAddonMcpInPackageJson: detects in devDependencies", () => {
   const dir = makeProject({
     "package.json": JSON.stringify({ devDependencies: { "@storybook/addon-mcp": "^0.6.0" } }),
   });
-  try {
-    assert.equal(hasAddonMcpInPackageJson(dir), true);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(hasAddonMcpInPackageJson(dir), true);
 });
 
 test("hasAddonMcpInPackageJson: false when absent", () => {
   const dir = makeProject({ "package.json": JSON.stringify({ devDependencies: { typescript: "^5" } }) });
-  try {
-    assert.equal(hasAddonMcpInPackageJson(dir), false);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(hasAddonMcpInPackageJson(dir), false);
 });
 
 test("hasAddonMcpInConfig: detects bare string addon entry", () => {
@@ -448,11 +346,7 @@ test("getInstalledStorybookVersion: reads the version from node_modules", () => 
     "package.json": JSON.stringify({ devDependencies: { storybook: "^10.5.0" } }),
     "node_modules/storybook/package.json": JSON.stringify({ name: "storybook", version: "10.6.0" }),
   });
-  try {
-    assert.equal(getInstalledStorybookVersion(dir), "10.6.0");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getInstalledStorybookVersion(dir), "10.6.0");
 });
 
 test("getInstalledStorybookVersion: finds a workspace root's hoisted install", () => {
@@ -460,20 +354,12 @@ test("getInstalledStorybookVersion: finds a workspace root's hoisted install", (
     "node_modules/storybook/package.json": JSON.stringify({ name: "storybook", version: "10.5.5" }),
     "packages/ui/package.json": JSON.stringify({ devDependencies: { storybook: "^10.5.0" } }),
   });
-  try {
-    assert.equal(getInstalledStorybookVersion(join(dir, "packages", "ui")), "10.5.5");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getInstalledStorybookVersion(join(dir, "packages", "ui")), "10.5.5");
 });
 
 test("getInstalledStorybookVersion: null before install", () => {
   const dir = makeProject({ "package.json": JSON.stringify({ devDependencies: { storybook: "^10.5.0" } }) });
-  try {
-    assert.equal(getInstalledStorybookVersion(dir), null);
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getInstalledStorybookVersion(dir), null);
 });
 
 // addon-mcp 10.6.0 peers on storybook ^10.6.0; 0.7.0 on any Storybook 10.
@@ -546,12 +432,8 @@ test("getInstalledAddonMcpVersion: reads the scoped package from node_modules", 
     "node_modules/@storybook/addon-mcp/package.json": JSON.stringify({ name: "@storybook/addon-mcp", version: "10.6.0" }),
     "packages/ui/package.json": "{}",
   });
-  try {
-    assert.equal(getInstalledAddonMcpVersion(dir), "10.6.0");
-    assert.equal(getInstalledAddonMcpVersion(join(dir, "packages", "ui")), "10.6.0");
-  } finally {
-    cleanup(dir);
-  }
+  assert.equal(getInstalledAddonMcpVersion(dir), "10.6.0");
+  assert.equal(getInstalledAddonMcpVersion(join(dir, "packages", "ui")), "10.6.0");
 });
 
 test("addonMcpNeedsNewerStorybook: a lockstep addon-mcp newer than Storybook", () => {

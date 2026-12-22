@@ -8,19 +8,16 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
-import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { useFigma, set, component, startFigmaStandIn } from "./figma-standin.js";
 import type { FileSpec, UseFigmaCall } from "./figma-standin.js";
-
-const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
+import { runCli } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
 const LIST = [
   "- Button (forms-button)",
@@ -160,25 +157,11 @@ after(() => {
   for (const s of standIns) s.server.close();
 });
 
-/**
- * Runs the CLI without blocking, since the stand-in Storybook shares this
- * process. The kill is a backstop under the 30s test timeouts: a CLI that
- * hangs (on a server that never answers, say) fails its test instead of
- * keeping the whole run alive.
- */
-function run(...args: string[]): Promise<{ status: number; stdout: string; out: string }> {
-  return runIn(process.cwd(), ...args);
-}
+/** Runs the CLI without blocking, since the stand-in Storybook shares this process. */
+const run = (...args: string[]) => runCli(args);
 
 /** Runs the CLI as run() does, in `cwd`. */
-function runIn(cwd: string, ...args: string[]): Promise<{ status: number; stdout: string; out: string }> {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 25_000, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
-      const status = err ? Number((err as { code?: unknown }).code ?? -1) : 0;
-      resolve({ status, stdout, out: `${stdout}${stderr}`.replace(/\u001b\[[0-9;]*m/g, "") });
-    });
-  });
-}
+const runIn = (cwd: string, ...args: string[]) => runCli(args, { cwd });
 
 test("map CLI: a --components name that matches nothing fails and names what exists", async () => {
   const r = await run("map", "--storybook", storybook, "--components", "Buton");
@@ -227,12 +210,8 @@ test("map CLI: --json marks a default the docs don't give, and only that one", a
  * Figma from the working stand-in and Storybook from `storybookUrl`.
  */
 async function diffWith(storybookUrl: string, ...args: string[]) {
-  const project = mkdtempSync(join(tmpdir(), "storysync-diff-cli-"));
-  try {
-    return await run("diff", "--figma", `${storybook}/mcp`, "--file-key", "x", "--storybook", storybookUrl, "--project", project, ...args);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const project = makeTempDir("storysync-diff-cli-");
+  return await run("diff", "--figma", `${storybook}/mcp`, "--file-key", "x", "--storybook", storybookUrl, "--project", project, ...args);
 }
 
 /** Runs diff against the working stand-in for both sides. */
@@ -337,12 +316,8 @@ test("diff CLI: a working Storybook reports storybookReadFailed false", async ()
 
 /** Runs diff, in a project with no tokens, against a stand-in serving both Storybook and Figma. */
 async function diffAgainst(standIn: StandIn, ...args: string[]) {
-  const project = mkdtempSync(join(tmpdir(), "storysync-diff-cli-"));
-  try {
-    return await run("diff", "--figma", `${standIn.url}/mcp`, "--file-key", "x", "--storybook", standIn.url, "--project", project, ...args);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const project = makeTempDir("storysync-diff-cli-");
+  return await run("diff", "--figma", `${standIn.url}/mcp`, "--file-key", "x", "--storybook", standIn.url, "--project", project, ...args);
 }
 
 test("diff CLI: compares the components on every page of the Figma file, not only the first", async () => {
@@ -635,40 +610,36 @@ test("list CLI: an entry whose stories name no component is listed as skipped, a
 });
 
 test("map CLI: the docs cache serves each component's docs until Storybook's index or the component's manifest entry changes; --no-cache reads them", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "storysync-cache-cli-"));
+  const cwd = makeTempDir("storysync-cache-cli-");
   const catalog: Catalog = structuredClone(TOKEN_PAGES);
   const standIn = await startStandIn(ADDON_MCP_10_6, [], FIGMA_FILE, catalog);
   standIns.push(standIn);
   const shows = () => standIn.calls.filter((c) => c === "docs-show ui-base-button").length;
-  try {
-    const map = (...more: string[]) => runIn(cwd, "map", "--storybook", standIn.url, "--no-snap", "--json", ...more);
-    const first = await map();
-    assert.equal(first.status, 0, first.out);
-    assert.equal(shows(), 1);
-    assert.ok(existsSync(join(cwd, ".storysync", "cache", "docs")));
-    const second = await map();
-    assert.equal(second.stdout, first.stdout);
-    assert.equal(shows(), 1, "the second map asked Storybook again");
-    await map("--no-cache");
-    assert.equal(shows(), 2);
-    // A prop changed: the manifest entry the docs are made from changes with it.
-    (catalog.manifest as { components: Record<string, unknown> }).components["ui-base-button"] = { id: "ui-base-button", name: "Button", props: ["size", "tone"] };
-    catalog.docs["ui-base-button"] = "```ts\nexport type Props = {\n  size?: \"sm\" | \"lg\" | \"xl\" = \"sm\";\n}\n```";
-    const changed = await map();
-    assert.equal(shows(), 3);
-    assert.deepEqual((JSON.parse(changed.stdout) as { components: { variantProperties: { values: string[] }[] }[] }).components[0].variantProperties[0].values, ["sm", "lg", "xl"]);
-    // A story added changes the index, and so every component's key.
-    (catalog.index as { entries: Record<string, unknown> }).entries["ui-base-button--outline"] = { id: "ui-base-button--outline", title: "ui/base/Button", name: "Outline", importPath: "./button.stories.tsx", componentPath: "./button.tsx", type: "story", tags: [] };
-    await map();
-    assert.equal(shows(), 4);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  const map = (...more: string[]) => runIn(cwd, "map", "--storybook", standIn.url, "--no-snap", "--json", ...more);
+  const first = await map();
+  assert.equal(first.status, 0, first.out);
+  assert.equal(shows(), 1);
+  assert.ok(existsSync(join(cwd, ".storysync", "cache", "docs")));
+  const second = await map();
+  assert.equal(second.stdout, first.stdout);
+  assert.equal(shows(), 1, "the second map asked Storybook again");
+  await map("--no-cache");
+  assert.equal(shows(), 2);
+  // A prop changed: the manifest entry the docs are made from changes with it.
+  (catalog.manifest as { components: Record<string, unknown> }).components["ui-base-button"] = { id: "ui-base-button", name: "Button", props: ["size", "tone"] };
+  catalog.docs["ui-base-button"] = "```ts\nexport type Props = {\n  size?: \"sm\" | \"lg\" | \"xl\" = \"sm\";\n}\n```";
+  const changed = await map();
+  assert.equal(shows(), 3);
+  assert.deepEqual((JSON.parse(changed.stdout) as { components: { variantProperties: { values: string[] }[] }[] }).components[0].variantProperties[0].values, ["sm", "lg", "xl"]);
+  // A story added changes the index, and so every component's key.
+  (catalog.index as { entries: Record<string, unknown> }).entries["ui-base-button--outline"] = { id: "ui-base-button--outline", title: "ui/base/Button", name: "Outline", importPath: "./button.stories.tsx", componentPath: "./button.tsx", type: "story", tags: [] };
+  await map();
+  assert.equal(shows(), 4);
 });
 
 /** A snap's styles.json in a directory of its own, as --snap takes it. */
 function snapDir(components: object[]): string {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-snap-props-"));
+  const dir = makeTempDir("storysync-snap-props-");
   writeFileSync(join(dir, "styles.json"), JSON.stringify({ version: 1, components }));
   return dir;
 }
@@ -683,48 +654,40 @@ const BUTTON_SNAP = {
 
 test("map CLI: takes the props a snap's argTypes add and leaves out what it left out, says what it can't see, and --keep-props keeps one", async () => {
   const dir = snapDir([BUTTON_SNAP]);
-  try {
-    const r = await run("map", "--storybook", storybook, "--snap", dir, "--json");
-    assert.equal(r.status, 0, r.out);
-    const data = JSON.parse(r.stdout) as { components: { id: string; variantProperties: { name: string }[]; excludedProps?: unknown }[]; props: { snap: string; argTypesUnseen: string[] } };
-    const [button, card] = data.components;
-    assert.deepEqual(button.variantProperties.map((p) => p.name), ["size", "disabled"]);
-    assert.deepEqual(button.excludedProps, [{ name: "shape", reason: "no-op", markup: "changed" }]);
-    assert.equal(card.excludedProps, undefined);
-    assert.equal(data.props.snap, join(dir, "styles.json"));
-    assert.deepEqual(data.props.argTypesUnseen, ["data-display-card"]);
+  const r = await run("map", "--storybook", storybook, "--snap", dir, "--json");
+  assert.equal(r.status, 0, r.out);
+  const data = JSON.parse(r.stdout) as { components: { id: string; variantProperties: { name: string }[]; excludedProps?: unknown }[]; props: { snap: string; argTypesUnseen: string[] } };
+  const [button, card] = data.components;
+  assert.deepEqual(button.variantProperties.map((p) => p.name), ["size", "disabled"]);
+  assert.deepEqual(button.excludedProps, [{ name: "shape", reason: "no-op", markup: "changed" }]);
+  assert.equal(card.excludedProps, undefined);
+  assert.equal(data.props.snap, join(dir, "styles.json"));
+  assert.deepEqual(data.props.argTypesUnseen, ["data-display-card"]);
 
-    const text = await run("map", "--storybook", storybook, "--snap", dir);
-    assert.match(text.out, /^ {6}left out `shape` \(every value measured the same though the markup changed with it: behavior only\); to make it a variant property again, pass --keep-props shape$/m);
-    assert.match(text.out, /can't see the argTypes of 1 of 2 components \(data-display-card\): .*styles\.json doesn't have those\./);
+  const text = await run("map", "--storybook", storybook, "--snap", dir);
+  assert.match(text.out, /^ {6}left out `shape` \(every value measured the same though the markup changed with it: behavior only\); to make it a variant property again, pass --keep-props shape$/m);
+  assert.match(text.out, /can't see the argTypes of 1 of 2 components \(data-display-card\): .*styles\.json doesn't have those\./);
 
-    const kept = await run("map", "--storybook", storybook, "--snap", dir, "--keep-props", "shape", "--json");
-    assert.deepEqual((JSON.parse(kept.stdout) as typeof data).components[0].variantProperties.map((p) => p.name), ["size", "shape", "disabled"]);
-    const both = await run("map", "--storybook", storybook, "--snap", dir, "--keep-props", "shape", "--exclude-props", "Shape", "--json");
-    assert.equal(both.status, 1);
-    assert.match((JSON.parse(both.stdout) as { error: string }).error, /--exclude-props and --keep-props both name "Shape"/);
+  const kept = await run("map", "--storybook", storybook, "--snap", dir, "--keep-props", "shape", "--json");
+  assert.deepEqual((JSON.parse(kept.stdout) as typeof data).components[0].variantProperties.map((p) => p.name), ["size", "shape", "disabled"]);
+  const both = await run("map", "--storybook", storybook, "--snap", dir, "--keep-props", "shape", "--exclude-props", "Shape", "--json");
+  assert.equal(both.status, 1);
+  assert.match((JSON.parse(both.stdout) as { error: string }).error, /--exclude-props and --keep-props both name "Shape"/);
 
-    // With no snap, the docs alone, and said so.
-    const none = await run("map", "--storybook", storybook, "--no-snap");
-    assert.match(none.out, /Without a browser, storysync can't see the stories' argTypes: there is no snap to read them from\./);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // With no snap, the docs alone, and said so.
+  const none = await run("map", "--storybook", storybook, "--no-snap");
+  assert.match(none.out, /Without a browser, storysync can't see the stories' argTypes: there is no snap to read them from\./);
 });
 
 test("inspect CLI: says which props the story's argTypes add, and which are left out and why", async () => {
   const dir = snapDir([BUTTON_SNAP]);
-  try {
-    const r = await run("inspect", "--storybook", storybook, "--component", "Button", "--snap", dir);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /shape \(union\) -> left out: every value measured the same though the markup changed with it: behavior only$/m);
-    assert.match(r.out, /disabled \(boolean\) -> BOOLEAN \[true, false\], default false \(from the story's argTypes\)$/m);
-    assert.match(r.out, /2 variant properties, 4 combinations/);
-    assert.match(r.out, /To make one a variant property again, pass --keep-props shape\./);
-    assert.doesNotMatch(r.out, /can't see/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const r = await run("inspect", "--storybook", storybook, "--component", "Button", "--snap", dir);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /shape \(union\) -> left out: every value measured the same though the markup changed with it: behavior only$/m);
+  assert.match(r.out, /disabled \(boolean\) -> BOOLEAN \[true, false\], default false \(from the story's argTypes\)$/m);
+  assert.match(r.out, /2 variant properties, 4 combinations/);
+  assert.match(r.out, /To make one a variant property again, pass --keep-props shape\./);
+  assert.doesNotMatch(r.out, /can't see/);
 });
 
 test("diff CLI: leaves out what the snap records the push left out, without --exclude-props", async () => {
@@ -733,13 +696,9 @@ test("diff CLI: leaves out what the snap records the push left out, without --ex
   });
   standIns.push(standIn);
   const dir = snapDir([BUTTON_SNAP]);
-  try {
-    const r = await diffAgainst(standIn, "--components", "Button", "--snap", dir, "--strict");
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /Components in sync/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const r = await diffAgainst(standIn, "--components", "Button", "--snap", dir, "--strict");
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Components in sync/);
 });
 
 test("list CLI: an index.json that never answers holds the listing up for seconds, not half a minute", async () => {
@@ -892,70 +851,54 @@ test("snap CLI: --stories reaches the run, which refuses a name no component has
   // A story override that names the wrong thing would measure the default
   // story under the component's name, so the run refuses it after listing
   // the components and before launching anything: no browser is needed here.
-  const out = mkdtempSync(join(tmpdir(), "storysync-stories-"));
-  try {
-    const unknown = await run("snap", "--storybook", storybook, "--out", out, "--stories", "Nope=forms-button--primary", "--json");
-    assert.equal(unknown.status, 1, unknown.out);
-    assert.match((JSON.parse(unknown.stdout) as { error?: string }).error ?? "", /--stories names "Nope", which is none of the components being measured \(forms-button, data-display-card\)/);
-    const other = await run("snap", "--storybook", storybook, "--out", out, "--stories", "forms-button=data-display-card--default");
-    assert.equal(other.status, 1, other.out);
-    assert.match(other.out, /--stories gives forms-button the story "data-display-card--default", which isn't one of its stories: forms-button--primary/);
-    // Given twice, both pairs are read: the second is the one refused.
-    const twice = await run("snap", "--storybook", storybook, "--out", out, "--stories", "Button=forms-button--primary", "--stories", "Card=nope--x");
-    assert.equal(twice.status, 1, twice.out);
-    assert.match(twice.out, /--stories gives data-display-card the story "nope--x"/);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const out = makeTempDir("storysync-stories-");
+  const unknown = await run("snap", "--storybook", storybook, "--out", out, "--stories", "Nope=forms-button--primary", "--json");
+  assert.equal(unknown.status, 1, unknown.out);
+  assert.match((JSON.parse(unknown.stdout) as { error?: string }).error ?? "", /--stories names "Nope", which is none of the components being measured \(forms-button, data-display-card\)/);
+  const other = await run("snap", "--storybook", storybook, "--out", out, "--stories", "forms-button=data-display-card--default");
+  assert.equal(other.status, 1, other.out);
+  assert.match(other.out, /--stories gives forms-button the story "data-display-card--default", which isn't one of its stories: forms-button--primary/);
+  // Given twice, both pairs are read: the second is the one refused.
+  const twice = await run("snap", "--storybook", storybook, "--out", out, "--stories", "Button=forms-button--primary", "--stories", "Card=nope--x");
+  assert.equal(twice.status, 1, twice.out);
+  assert.match(twice.out, /--stories gives data-display-card the story "nope--x"/);
 });
 
 test("snap CLI: --no-channel-args reaches the run, which records it in meta.json", async () => {
   // A Storybook with an MDX page and no components: snap writes its files without a browser.
   const empty = await startStandIn(ADDON_MCP_10_6, [], FIGMA_FILE, { list: "# Docs\n- Introduction (introduction--docs)", docs: {} });
   standIns.push(empty);
-  const out = mkdtempSync(join(tmpdir(), "storysync-channel-"));
-  try {
-    const meta = () => JSON.parse(readFileSync(join(out, "meta.json"), "utf8")) as { channelArgs?: boolean };
-    const off = await run("snap", "--storybook", empty.url, "--out", out, "--no-channel-args", "--json");
-    assert.ok(existsSync(join(out, "meta.json")), off.out);
-    assert.equal(meta().channelArgs, false);
-    await run("snap", "--storybook", empty.url, "--out", out, "--json");
-    assert.equal(meta().channelArgs, undefined, "a run that sets values through the preview says nothing of it");
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const out = makeTempDir("storysync-channel-");
+  const meta = () => JSON.parse(readFileSync(join(out, "meta.json"), "utf8")) as { channelArgs?: boolean };
+  const off = await run("snap", "--storybook", empty.url, "--out", out, "--no-channel-args", "--json");
+  assert.ok(existsSync(join(out, "meta.json")), off.out);
+  assert.equal(meta().channelArgs, false);
+  await run("snap", "--storybook", empty.url, "--out", out, "--json");
+  assert.equal(meta().channelArgs, undefined, "a run that sets values through the preview says nothing of it");
 });
 
 test("snap CLI: --no-open-overlays reaches the run, which records it in meta.json", async () => {
   const empty = await startStandIn(ADDON_MCP_10_6, [], FIGMA_FILE, { list: "# Docs\n- Introduction (introduction--docs)", docs: {} });
   standIns.push(empty);
-  const out = mkdtempSync(join(tmpdir(), "storysync-overlays-"));
-  try {
-    const meta = () => JSON.parse(readFileSync(join(out, "meta.json"), "utf8")) as { openOverlays?: boolean };
-    const off = await run("snap", "--storybook", empty.url, "--out", out, "--no-open-overlays", "--json");
-    assert.ok(existsSync(join(out, "meta.json")), off.out);
-    assert.equal(meta().openOverlays, false);
-    await run("snap", "--storybook", empty.url, "--out", out, "--json");
-    assert.equal(meta().openOverlays, undefined, "a run that opens overlays says nothing of it");
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  const out = makeTempDir("storysync-overlays-");
+  const meta = () => JSON.parse(readFileSync(join(out, "meta.json"), "utf8")) as { openOverlays?: boolean };
+  const off = await run("snap", "--storybook", empty.url, "--out", out, "--no-open-overlays", "--json");
+  assert.ok(existsSync(join(out, "meta.json")), off.out);
+  assert.equal(meta().openOverlays, false);
+  await run("snap", "--storybook", empty.url, "--out", out, "--json");
+  assert.equal(meta().openOverlays, undefined, "a run that opens overlays says nothing of it");
 });
 
 test("map, snap and diff CLI: a Storybook that can't be reached is an error that parses under --json", async () => {
   // The reason went only to stderr, so a script piping the output to jq got
   // nothing at all to parse.
   const url = await unreachable();
-  const out = mkdtempSync(join(tmpdir(), "storysync-unreachable-"));
-  try {
-    for (const command of [["map"], ["snap", "--out", out]]) {
-      const r = await run(...command, "--storybook", url, "--json");
-      assert.equal(r.status, 1, r.out);
-      const data = JSON.parse(r.stdout) as { error?: string };
-      assert.match(data.error ?? "", new RegExp(`^Error: Failed to connect to Storybook MCP at ${escapeRegExp(url)}: \\S`), command[0]);
-    }
-  } finally {
-    rmSync(out, { recursive: true, force: true });
+  const out = makeTempDir("storysync-unreachable-");
+  for (const command of [["map"], ["snap", "--out", out]]) {
+    const r = await run(...command, "--storybook", url, "--json");
+    assert.equal(r.status, 1, r.out);
+    const data = JSON.parse(r.stdout) as { error?: string };
+    assert.match(data.error ?? "", new RegExp(`^Error: Failed to connect to Storybook MCP at ${escapeRegExp(url)}: \\S`), command[0]);
   }
 
   // Figma is reached, so Storybook is the server it names.
@@ -973,17 +916,13 @@ test("diff CLI: a Figma that can't be reached is an error that parses under --js
 
 test("list, inspect, map, snap and diff CLI: a Storybook that can't be reached fails on stderr without --json", async () => {
   const url = await unreachable();
-  const out = mkdtempSync(join(tmpdir(), "storysync-unreachable-"));
-  try {
-    for (const command of [["list"], ["inspect", "--component", "Button"], ["map"], ["snap", "--out", out]]) {
-      const r = await run(...command, "--storybook", url);
-      assert.equal(r.status, 1, r.out);
-      assert.equal(r.stdout, "", command[0]);
-      assert.match(r.out, /Failed to connect to Storybook MCP/, command[0]);
-      assert.doesNotMatch(r.out, STACK, command[0]);
-    }
-  } finally {
-    rmSync(out, { recursive: true, force: true });
+  const out = makeTempDir("storysync-unreachable-");
+  for (const command of [["list"], ["inspect", "--component", "Button"], ["map"], ["snap", "--out", out]]) {
+    const r = await run(...command, "--storybook", url);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(r.stdout, "", command[0]);
+    assert.match(r.out, /Failed to connect to Storybook MCP/, command[0]);
+    assert.doesNotMatch(r.out, STACK, command[0]);
   }
 
   const r = await diffWith(url);
@@ -1023,7 +962,7 @@ const NO_ANSWER = (server: string, url: string) =>
 // fails after 30 seconds instead.
 test("map, snap and diff CLI: a Storybook that never answers fails after --connect-timeout, as JSON under --json", { timeout: 30_000 }, async () => {
   const server = await silent();
-  const out = mkdtempSync(join(tmpdir(), "storysync-silent-"));
+  const out = makeTempDir("storysync-silent-");
   try {
     for (const command of [["map"], ["snap", "--out", out]]) {
       const r = await run(...command, "--storybook", server.url, "--connect-timeout", "500", "--json");
@@ -1135,7 +1074,7 @@ test("diff CLI: the code's dark theme is compared with each variable's Dark mode
       ],
     }],
   });
-  const project = mkdtempSync(join(tmpdir(), "storysync-diff-cli-"));
+  const project = makeTempDir("storysync-diff-cli-");
   try {
     mkdirSync(join(project, "app"));
     writeFileSync(join(project, "app", "globals.css"), ":root { --background: #ffffff; --foreground: #171717; }\n.dark { --background: #0a0a0a; --foreground: #ededed; }\n");
