@@ -482,7 +482,7 @@ snap warns when all of a component's variants measure the same, or all of one pr
 - **Corner radii** as drawn, so `rounded-full` on a 32px-tall pill is 16, not `3.35544e+07px`. Percentages and `calc()` are resolved. Figma has no elliptical corners, so those keep the smaller radius.
 - **Shadows** without the empty `0 0 #0000` layers Tailwind adds, so each recorded layer is a real Figma effect.
 - **Text** with its `textTransform`, `letterSpacing`, and any opacity above it folded into its color. Where the browser wrapped the text or cut it off, `text.layout` records the width it was laid out in, the lines it drew, and whether it ends in an ellipsis. A text broken by `text-wrap: balance` or `pretty` says which.
-- **Images** once loaded. snap waits up to 5 seconds for images still loading, such as an avatar's photo.
+- **Images** once loaded. snap waits up to 5 seconds for images still loading, such as an avatar's photo. An image whose position or size snap can't read, such as one in `min()`, is kept as a screenshot.
 - **Date and time inputs, and submit and reset inputs with no `value`**, as a frame with a picture of the text the browser draws in them, which is in its own language.
 - **argTypes**: each story's argTypes as `argTypes`, with each arg's type, control, options, `if`, table marks and the story's own value, and the choices a story declares that Storybook's docs don't, such as Button's `disabled`, as `argsNotInDocs`, and the stories' own args as `storyArgs`. It records each prop it left out, and why, as `excludedProps`.
 

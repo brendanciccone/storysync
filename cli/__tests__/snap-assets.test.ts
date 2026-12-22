@@ -145,6 +145,19 @@ test("imageCrop: a picture a srcset gives more pixels than it is laid out at is 
   assert.deepEqual(imageCrop([100, 50], [67, 33.5], "none", "0% 0%", [67, 33]).src, [0, 0, 100, 50]);
 });
 
+test("imageCrop: a position or size in calc(), as Chromium computes an offset from the right or bottom edge", () => {
+  // `right 10px top 0/20px 20px` in a 100x40 box.
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "calc(100% - 10px) 0px").dst, [0.7, 0, 0.2, 0.5]);
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "0px calc(-4px + 100%)").dst, [0, 0.4, 0.2, 0.5]);
+  assert.deepEqual(imageCrop([20, 20], [100, 40], "20px 20px", "calc(25% + 2.5px) 50%").dst, [0.225, 0.25, 0.2, 0.5]);
+  // The room left over is negative for a picture larger than its box: its right edge 10px in.
+  assert.deepEqual(imageCrop([200, 40], [100, 40], "none", "calc(100% - 10px) 0px").src, [110, 0, 90, 40]);
+  assert.deepEqual(imageCrop([20, 20], [100, 90], "calc(100% - 10px) auto", "0% 0%").dst, [0, 0, 0.9, 1]);
+  // One it can't read is no guess at the middle: captureTree keeps a screenshot of the element.
+  assert.throws(() => imageCrop([20, 20], [100, 40], "20px 20px", "min(10px, 5%) 0px"), /min\(10px, 5%\)/);
+  assert.throws(() => imageCrop([20, 20], [100, 40], "min(100%, 20px) auto", "0% 0%"), /min\(100%, 20px\)/);
+});
+
 test("imageAssetId and imageAssetFile: the source's SHA-256 and the crop's FNV; a file name without the colon, and with the thumbnail's FNV", () => {
   const bytes = new Uint8Array([1, 2, 3]);
   const sha = createHash("sha256").update(bytes).digest("hex").slice(0, 12);

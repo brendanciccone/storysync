@@ -543,6 +543,26 @@ test("captureTree: an image a srcset picked is cropped by its file's own pixels,
   assert.deepEqual(Object.values(undecoded.images).map((i) => i.crop.src), [[0, 0, 40, 40]]);
 });
 
+test("captureTree: an image whose position can't be read is a screenshot of it, not a guess", async () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000400000002080600000000", "hex");
+  const capture = {
+    root: {
+      k: "e", tag: "span", box: [0, 0, 32, 32], cs: {}, path: [],
+      kids: [{ k: "e", tag: "img", box: [0, 0, 32, 32], cs: { "object-position": "min(10px, 5%) 0px" }, kids: [], path: [0], img: { src: "https://example.test/a.jpg", natural: [460, 460] } }],
+    },
+    fonts: {},
+  };
+  const target = {
+    evaluate: async () => capture,
+    evaluateHandle: async () => ({
+      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), screenshot: async () => png, dispose: async () => {} }),
+      dispose: async () => {},
+    }),
+  };
+  const tree = await captureTree({} as Page, target as never, { body: () => Promise.resolve(Buffer.from("ffd8ffe000104a464946", "hex")), stop: () => {} }, 1000);
+  assert.deepEqual([tree.nodes[1].raster, tree.nodes[1].img], [1, imageAssetId(png, "raster:0,0,4,2")]);
+});
+
 test("captureTree: the text a date input draws itself is the part of the input's screenshot its content box covers", async () => {
   // 100x20 at a scale of 2, on a page that puts the input half a pixel off the grid: 101 CSS px across.
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000ca000000280806000000", "hex");
