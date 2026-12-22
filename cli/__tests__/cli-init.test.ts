@@ -217,6 +217,30 @@ test("init CLI: at a pnpm workspace's root, the install it runs and the one it p
   });
 });
 
+test("init CLI: a Storybook that isn't installed, declared without a minor version, is unknown rather than too old", () => {
+  const declared = (version: string) => {
+    let out = "";
+    withProject({ storybook: "10.6.0" }, (dir) => {
+      rmSync(join(dir, "node_modules"), { recursive: true });
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ devDependencies: { storybook: version } }));
+      const r = init(dir, "y\ny\n", { ...process.env, PATH: pathWith(dir, {}) });
+      assert.equal(r.status, 1, r.out);
+      out = r.out;
+    });
+    return out;
+  };
+  for (const version of ["^10", "10.x", "^11", "catalog:", "latest"]) {
+    const out = declared(version);
+    assert.ok(out.includes(`it isn't in node_modules, and package.json declares it as ${version}.`), out);
+    assert.match(out, /Install the project's dependencies, then run init again\./);
+    assert.match(out, /Yarn Plug'n'Play/);
+    assert.doesNotMatch(out, /requires Storybook 10\.1\+|Upgrade:/, version);
+    // Which addon-mcp fits can't be told either: unpinned, it breaks 10.5.
+    assert.doesNotMatch(out, /Install @storybook\/addon-mcp/, version);
+  }
+  for (const version of ["^9", "9.x", "10.0.0", "^10.0.0"]) assert.match(declared(version), /requires Storybook 10\.1\+[\s\S]*Upgrade: /, version);
+});
+
 test("init CLI: addon-mcp commented out of the config isn't registered, and is added to the live addons array", () => {
   withProject({ storybook: "10.6.0", addon: "10.6.0" }, (dir) => {
     const main = join(dir, ".storybook", "main.ts");

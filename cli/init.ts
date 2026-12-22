@@ -228,6 +228,17 @@ export function isStorybookVersionOk(version: string | null): boolean {
 }
 
 /**
+ * Whether `version` is declared but doesn't say if it is new enough: a tag or
+ * protocol (`latest`, `catalog:`), or a major alone, since `^10` can be 10.0.
+ * A major alone under 10 is too old whatever its minor.
+ */
+function isStorybookVersionUnknown(version: string | null): boolean {
+  if (!version || parseStorybookVersion(version)) return false;
+  const major = version.match(/^[\^~>=<\s]*(\d+)/)?.[1];
+  return major === undefined || parseInt(major, 10) >= MIN_STORYBOOK_MAJOR;
+}
+
+/**
  * The `@storybook/addon-mcp` install spec that fits a project's Storybook
  * version: from 10.6 the addon's version equal to Storybook's, since a later
  * one would require a later Storybook; before that, 0.7. Unpinned when the
@@ -526,6 +537,7 @@ async function checkAndFix(projectInput: string): Promise<void> {
   // well be 10.6 on disk, and the addon has to match what actually runs.
   const sbVersion = getInstalledStorybookVersion(projectPath) ?? getStorybookVersion(projectPath);
   const sbOk = isStorybookVersionOk(sbVersion);
+  const sbUnknown = isStorybookVersionUnknown(sbVersion);
   const hasAddon = hasAddonMcpInPackageJson(projectPath);
   const addonVersion = hasAddon ? getInstalledAddonMcpVersion(projectPath) : null;
   // Installed, but a release for a newer Storybook, so it doesn't load.
@@ -533,13 +545,22 @@ async function checkAndFix(projectInput: string): Promise<void> {
   const inConfig = hasAddonMcpInConfig(config.content);
 
   const addonMark = addonTooNew ? chalk.red("✖") : hasAddon ? chalk.green("✔") : chalk.yellow("✖");
-  console.log(`${sbOk ? chalk.green("✔") : chalk.red("✖")} Storybook 10.1+ ${chalk.dim(sbVersion ? `(found ${sbVersion})` : "(not found)")}`);
+  console.log(`${sbOk ? chalk.green("✔") : sbUnknown ? chalk.yellow("?") : chalk.red("✖")} Storybook 10.1+ ${chalk.dim(sbVersion ? `(found ${sbVersion})` : "(not found)")}`);
   console.log(`${addonMark} @storybook/addon-mcp installed${addonVersion ? ` ${chalk.dim(`(found ${addonVersion})`)}` : ""}`);
   console.log(`${inConfig ? chalk.green("✔") : chalk.yellow("✖")} addon-mcp registered in addons array`);
   console.log("");
 
   if (sbOk && hasAddon && !addonTooNew && inConfig) {
     console.log(chalk.green("Everything looks good. Restart Storybook if it's running."));
+    return;
+  }
+
+  if (sbUnknown) {
+    // Nothing is offered: the addon-mcp to install goes by the version.
+    console.log(chalk.yellow(`Can't tell which version of Storybook this project uses: it isn't in node_modules, and package.json declares it as ${sbVersion}.`));
+    console.log(chalk.dim("  Install the project's dependencies, then run init again."));
+    console.log(chalk.dim("  With Yarn Plug'n'Play, which has no node_modules, declare storybook with its minor version, such as ^10.1.0."));
+    process.exitCode = 1;
     return;
   }
 

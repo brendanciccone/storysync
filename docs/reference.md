@@ -40,6 +40,8 @@ Options:
 
 It installs the addon-mcp that matches your Storybook: the same version for Storybook 10.6 and later, and `^0.7.0` before that. An installed addon-mcp newer than Storybook won't load, so `init` offers the matching one, and exits 1 if you decline. It uses the nearest package.json `packageManager` field or lockfile, looking up to the repo root. When both are in the same directory, `packageManager` wins. With neither, it uses npm.
 
+If Storybook isn't installed yet and package.json doesn't give its minor version (`^10`, `catalog:`), `init` can't tell which addon-mcp fits: it exits 1 and asks you to install your dependencies first.
+
 If the install fails, `init` exits 1 and prints the command to run by hand. If the package manager isn't installed, it says so and why it chose it. It still offers to register the addon, since that doesn't depend on the install.
 
 ### `storysync setup`
