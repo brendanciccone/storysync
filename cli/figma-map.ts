@@ -13,6 +13,7 @@
 
 import { alphaByte, alphaVariableName } from "./figma-bind.js";
 import type { BindDecision, Binder, PaintRole, Scheme } from "./figma-bind.js";
+import { linearGradientOf } from "./figma-gradient.js";
 import { SPIKE } from "./figma-spike.js";
 import { figmaFamily, standInFor } from "./fonts.js";
 import type { Spike } from "./figma-spike.js";
@@ -316,81 +317,25 @@ const CLEAR: FigmaPaint = ["#000000", 0];
 
 // --- Gradients --------------------------------------------------------------
 
-/** Degrees from a CSS angle, or null for something else. */
-function angleOf(text: string): number | null {
-  const m = /^(-?[\d.]+)(deg|turn|rad|grad)$/.exec(text.trim());
-  if (!m) return null;
-  const n = Number(m[1]);
-  return m[2] === "deg" ? n : m[2] === "turn" ? n * 360 : m[2] === "rad" ? (n * 180) / Math.PI : n * 0.9;
-}
-
 /**
  * A CSS `linear-gradient(...)` as a Figma GRADIENT_LINEAR paint on a w by h
- * box, or null when it isn't one this builds. Figma's transform maps the
- * node's 0-1 space to the gradient's, whose x runs along the gradient line,
- * which CSS draws through the center at the angle given, as long as the box's
- * extent along it.
+ * box, or null when it isn't one this builds (figma-gradient.ts). Figma's
+ * transform maps the node's 0-1 space to the gradient's, whose x runs along
+ * the gradient line, which CSS draws through the center at the angle given,
+ * as long as the box's extent along it.
  */
 export function linearGradient(layer: string, w: number, h: number): FigmaPaint | null {
-  const m = /^linear-gradient\((.*)\)$/i.exec(layer.trim());
-  if (!m) return null;
-  const parts = splitTopLevel(m[1]);
-  let angle = 180;
-  const first = parts[0]?.trim() ?? "";
-  const to = /^to\s+(.+)$/i.exec(first);
-  if (to) {
-    const words = to[1].toLowerCase().split(/\s+/);
-    const x = words.includes("left") ? -1 : words.includes("right") ? 1 : 0;
-    const y = words.includes("top") ? -1 : words.includes("bottom") ? 1 : 0;
-    if (x && y) {
-      // Toward a corner: perpendicular to the diagonal through the other two.
-      const a = (Math.atan2(h, w) * 180) / Math.PI;
-      angle = y < 0 ? (x > 0 ? a : 360 - a) : x > 0 ? 180 - a : 180 + a;
-    } else {
-      angle = x > 0 ? 90 : x < 0 ? 270 : y < 0 ? 0 : 180;
-    }
-    parts.shift();
-  } else if (angleOf(first) !== null) {
-    angle = angleOf(first)!;
-    parts.shift();
-  }
+  const gradient = linearGradientOf(layer, w, h);
+  if (!gradient) return null;
+  const { angle, length, stops } = gradient;
   const rad = (angle * Math.PI) / 180;
   const [dx, dy] = [Math.sin(rad), -Math.cos(rad)];
-  const length = Math.abs(w * dx) + Math.abs(h * dy) || 1;
-  const stops: [number | null, string][] = [];
-  for (const part of parts) {
-    const s = /^(#[0-9a-f]{3,8})(?:\s+(-?[\d.]+)(%|px))?$/i.exec(part.trim());
-    if (!s) return null;
-    const at = s[2] === undefined ? null : s[3] === "%" ? Number(s[2]) / 100 : Number(s[2]) / length;
-    stops.push([at, s[1].toLowerCase()]);
-  }
-  if (stops.length < 2) return null;
-  // Stops without a position spread evenly between their neighbors, as CSS does.
-  if (stops[0][0] === null) stops[0][0] = 0;
-  if (stops[stops.length - 1][0] === null) stops[stops.length - 1][0] = 1;
-  for (let i = 1; i < stops.length; i++) {
-    if (stops[i][0] !== null) {
-      stops[i][0] = Math.max(stops[i][0]!, stops[i - 1][0]!);
-      continue;
-    }
-    let j = i;
-    while (stops[j][0] === null) j++;
-    const from = stops[i - 1][0]!;
-    for (let k = i; k < j; k++) stops[k][0] = from + ((stops[j][0]! - from) * (k - i + 1)) / (j - i + 1);
-  }
   const start = [w / 2 - (dx * length) / 2, h / 2 - (dy * length) / 2];
   const g = [
     (w * dx) / length, (h * dy) / length, -(start[0] * dx + start[1] * dy) / length,
     (-w * dy) / length, (h * dx) / length, (start[0] * dy - start[1] * dx) / length + 0.5,
   ].map((n) => Math.round(n * 1e4) / 1e4 || 0);
-  return { g, s: stops.map(([at, color]) => [round3(Math.min(1, Math.max(0, at!))), longHex(color)]) };
-}
-
-/** `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` as `#rrggbbaa`. */
-function longHex(hex: string): string {
-  const d = hex.slice(1);
-  const full = d.length <= 4 ? [...d].map((c) => c + c).join("") : d;
-  return `#${full.length === 6 ? `${full}ff` : full}`;
+  return { g, s: stops };
 }
 
 // --- Strokes, radii, effects ------------------------------------------------

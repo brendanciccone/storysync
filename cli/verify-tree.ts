@@ -15,6 +15,7 @@
 // mistake the build and verify shared would otherwise build wrong and still
 // pass.
 
+import { linearGradientOf } from "./figma-gradient.js";
 import { sameFamily } from "./fonts.js";
 import { isFontKeyword, splitTopLevel } from "./snap-normalize.js";
 import type { NormalizedStyles } from "./snap-normalize.js";
@@ -226,57 +227,15 @@ export function readbackChars(chars: string): string {
 
 /**
  * One linear-gradient layer as the readback encodes one, `lin:<css angle>:
- * <#hex@position,…>`, from the CSS snap recorded, in a box of `w` by `h`;
- * null where it isn't a plain linear gradient of hex stops.
+ * <#hex@position,…>`, from the CSS snap recorded, in a box of `w` by `h`,
+ * its stops as the build sets them (figma-gradient.ts); null where
+ * the build draws none.
  */
 export function cssLinearGradient(layer: string, w: number, h: number): string | null {
-  const m = /^linear-gradient\((.*)\)$/i.exec(layer.trim());
-  if (!m) return null;
-  const args = splitTopLevel(m[1]).map((a) => a.trim());
-  let angle = 180;
-  const unit = /^(-?[\d.]+)(deg|grad|rad|turn)$/i.exec(args[0] ?? "");
-  const corner = Math.atan2(h, w) * (180 / Math.PI);
-  const to: Record<string, number> = {
-    "to top": 0, "to right": 90, "to bottom": 180, "to left": 270,
-    "to top right": corner, "to right top": corner, "to bottom right": 180 - corner, "to right bottom": 180 - corner,
-    "to bottom left": 180 + corner, "to left bottom": 180 + corner, "to top left": 360 - corner, "to left top": 360 - corner,
-  };
-  if (unit) {
-    const n = Number(unit[1]);
-    angle = { deg: n, grad: n * 0.9, rad: (n * 180) / Math.PI, turn: n * 360 }[unit[2].toLowerCase() as "deg"];
-    args.shift();
-  } else if (to[(args[0] ?? "").toLowerCase().replace(/\s+/g, " ")] !== undefined) {
-    angle = to[args.shift()!.toLowerCase().replace(/\s+/g, " ")];
-  }
-  const rad = (angle * Math.PI) / 180;
-  const length = Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad));
-  const stops: { color: string; at: number | null }[] = [];
-  for (const arg of args) {
-    const [color, ...positions] = splitTopLevel(arg, " ").map((p) => p.trim()).filter(Boolean);
-    if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color ?? "")) return null;
-    const at = (p: string) => {
-      const v = /^(-?[\d.]+)(%|px)?$/.exec(p);
-      if (!v) return NaN;
-      return v[2] === "px" ? Number(v[1]) / (length || 1) : Number(v[1]) / 100;
-    };
-    const list = positions.length ? positions.map(at) : [null];
-    if (list.some((p) => p !== null && !Number.isFinite(p))) return null;
-    for (const p of list) stops.push({ color: color.toLowerCase(), at: p });
-  }
-  if (stops.length < 2) return null;
-  // Positions left out spread evenly between the ones given, as CSS places them.
-  if (stops[0].at === null) stops[0].at = 0;
-  if (stops[stops.length - 1].at === null) stops[stops.length - 1].at = 1;
-  for (let i = 1; i < stops.length; i++) {
-    if (stops[i].at !== null) continue;
-    let j = i;
-    while (stops[j].at === null) j++;
-    const from = stops[i - 1].at!;
-    const step = (stops[j].at! - from) / (j - i + 1);
-    for (let k = i; k < j; k++) stops[k].at = from + step * (k - i + 1);
-  }
-  const deg = ((Math.round(angle) % 360) + 360) % 360;
-  return `lin:${deg}:${stops.map((s) => `${s.color}@${Math.round(s.at! * 100) / 100}`).join(",")}`;
+  const gradient = linearGradientOf(layer, w, h);
+  if (!gradient) return null;
+  const deg = ((Math.round(gradient.angle) % 360) + 360) % 360;
+  return `lin:${deg}:${gradient.stops.map(([at, color]) => `${color.replace(/ff$/, "")}@${Math.round(at * 100) / 100}`).join(",")}`;
 }
 
 /** A color that draws nothing: `#rrggbb00`. */

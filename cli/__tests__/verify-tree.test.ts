@@ -872,6 +872,14 @@ test("linear gradients: CSS angles, sides and corners, and stop positions as the
   assert.equal(cssLinearGradient("linear-gradient(90deg, red, blue)", 10, 10), null);
 });
 
+test("linear gradients: stops are expected where and as the build puts them", () => {
+  const css = (args: string) => cssLinearGradient(`linear-gradient(${args})`, 100, 50);
+  assert.equal(css("to right in oklab, #ff0000, #0000ff"), "lin:90:#ff0000@0,#0000ff@1");
+  assert.equal(css("in oklab, #ff0000, #0000ff"), "lin:180:#ff0000@0,#0000ff@1");
+  assert.equal(css("to right in oklch, #ff0000, #0000ff"), null);
+  assert.equal(css("90deg, #ff0000 50%, #00ff00, #0000ff 0px"), "lin:90:#ff0000@0.5,#00ff00@0.5,#0000ff@0.5");
+});
+
 test("linear gradients: a gradient fill reads back at the angle and stops CSS gave it", async () => {
   const figma = newFigma();
   for (const [angle, w, h] of [[90, 120, 40], [180, 40, 120], [45, 80, 80], [135, 200, 50], [300, 60, 30]] as const) {

@@ -49,6 +49,22 @@ test("linearGradient: anything but a linear gradient of hex stops is not built",
   assert.equal(linearGradient("linear-gradient(90deg, #000)", 10, 10), null);
 });
 
+/** A gradient's stops as built on a 100 by 40 box. */
+const stopsOf = (args: string) => (linearGradient(`linear-gradient(${args})`, 100, 40) as { s: [number, string][] } | null)?.s;
+
+test("linearGradient: a color space after the direction, or alone, is read past, and one blended around the hue wheel is not built", () => {
+  // Tailwind v4's bg-linear-to-r with hex colors, as Chromium computes it.
+  assert.deepEqual(linearGradient("linear-gradient(to right in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(to right, #2563eb, #7c3aed)", 100, 40));
+  assert.deepEqual(linearGradient("linear-gradient(135deg in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(135deg, #2563eb, #7c3aed)", 100, 40));
+  assert.deepEqual(linearGradient("linear-gradient(in oklab, #2563eb, #7c3aed)", 100, 40), linearGradient("linear-gradient(#2563eb, #7c3aed)", 100, 40));
+  for (const space of ["oklch", "hsl longer hue"]) assert.equal(linearGradient(`linear-gradient(to right in ${space}, #2563eb, #7c3aed)`, 100, 40), null, space);
+});
+
+test("linearGradient: a stop placed before an earlier one moves up to it, before the stops without positions spread", () => {
+  assert.deepEqual(stopsOf("90deg, #ff0000 50%, #0000ff 0px"), [[0.5, "#ff0000ff"], [0.5, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 50%, #00ff00, #0000ff 0px")!.map((s) => s[0]), [0.5, 0.5, 0.5]);
+});
+
 test("nodeStyle: a fill keeps its alpha as the paint's opacity, and binds where a class names the token", () => {
   assert.deepEqual(nodeStyle(frame({ bg: "#df22251a" }), ctx()).f, [["#df2225", 0.102]]);
   assert.deepEqual(nodeStyle(frame({ bg: "#171717" }), ctx()).f, ["#171717"]);
