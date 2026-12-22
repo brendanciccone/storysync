@@ -1253,7 +1253,8 @@ function closingIndex(text: string, open: number, css = false): number {
   for (let i = open; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === "\\") i++;
+      // A string continued on the next line goes on past both characters of a CRLF.
+      if (ch === "\\") i += text.startsWith("\r\n", i + 1) ? 2 : 1;
       else if (ch === quote || (ch === "\n" && quote !== "`" && !css)) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || (ch === "`" && !css)) quote = ch;

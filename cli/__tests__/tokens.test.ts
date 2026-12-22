@@ -2122,6 +2122,19 @@ module.exports = { theme: { extend: {
   );
 });
 
+test("Theme files: a string continued on the next line ends where it closes, with Windows line endings too", () => {
+  // The backslash skipped only the \r of a \r\n, and the \n ended the string.
+  // Its closing quote then opened another, and spacing was read as a color.
+  for (const nl of ["\n", "\r\n"]) {
+    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00" };${nl}export const spacing = { gap: "4px" };${nl}` });
+    assert.deepEqual(
+      extractTokens(dir, "theme").collections.map((c) => [c.category, c.tokens.map((t) => t.name)]),
+      [["colors", ["red"]], ["spacing", ["gap"]]],
+      JSON.stringify(nl),
+    );
+  }
+});
+
 test("Tailwind: a config's font families, weights, line heights and letter spacing are read as a CSS theme's, and push as Figma's family", () => {
   // coder's config: its fontFamily was skipped, with no warning, so the push
   // made no font family variable, and each size's line height and weight
