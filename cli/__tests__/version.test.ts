@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../version.js";
 
@@ -28,21 +29,42 @@ test("package.json's engines name only what installing the package needs", () =>
 test("every runtime dependency runs on the oldest Node package.json's engines promise", () => {
   // commander 15 asked for Node 22.12 while engines said 22, so npm would have
   // warned, or failed under engine-strict, for a user on 22.0 to 22.11.
-  const root = new URL("../../../", import.meta.url);
-  const read = (path: string) =>
-    JSON.parse(readFileSync(fileURLToPath(new URL(path, root)), "utf8")) as { engines?: { node?: string }; dependencies?: Record<string, string> };
+  type Manifest = { version?: string; engines?: { node?: string }; dependencies?: Record<string, string> };
+  const read = (path: string) => JSON.parse(readFileSync(path, "utf8")) as Manifest;
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
   const parse = (version: string) => version.split(".").map(Number).concat(0, 0).slice(0, 3);
   const minimum = (range: string): number[] => {
     const m = /^>=\s*(\d+(?:\.\d+){0,2})$/.exec(range.trim());
     assert.ok(m, `"${range}" isn't a plain ">=" range: teach this test to read it`);
     return parse(m[1]);
   };
-  const manifest = read("package.json");
+  const manifest = read(join(root, "package.json"));
   const [major, minor, patch] = minimum(manifest.engines?.node ?? "");
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    const range = read(`node_modules/${name}/package.json`).engines?.node;
-    if (!range) continue;
-    const [a, b, c] = minimum(range);
-    assert.ok(a < major || (a === major && (b < minor || (b === minor && c <= patch))), `${name} needs Node ${range}, but package.json promises ${manifest.engines?.node}`);
-  }
+  // The packages those pull in are installed with them, so they count too.
+  // Each is looked up from its dependent's real path, as Node does it, since
+  // pnpm puts a package's own dependencies beside it and not in the root.
+  const seen = new Set<string>();
+  const visit = (dir: string, dependencies: Record<string, string> = {}) => {
+    for (const name of Object.keys(dependencies)) {
+      let from = dir;
+      while (!existsSync(join(from, "node_modules", name, "package.json"))) {
+        assert.notEqual(dirname(from), from, `${name}, which ${dir} depends on, isn't installed`);
+        from = dirname(from);
+      }
+      const found = realpathSync(join(from, "node_modules", name));
+      if (seen.has(found)) continue;
+      seen.add(found);
+      const { version, engines, dependencies: own } = read(join(found, "package.json"));
+      if (engines?.node) {
+        const fits = engines.node.split("||").some((range) => {
+          const [a, b, c] = minimum(range);
+          return a < major || (a === major && (b < minor || (b === minor && c <= patch)));
+        });
+        assert.ok(fits, `${name}@${version} needs Node ${engines.node}, but package.json promises ${manifest.engines?.node}`);
+      }
+      visit(found, own);
+    }
+  };
+  visit(root, manifest.dependencies);
+  assert.ok(seen.size > Object.keys(manifest.dependencies ?? {}).length, "no transitive dependency was checked");
 });
