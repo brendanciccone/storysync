@@ -2693,9 +2693,28 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
     return out;
   };
-  const readText = (cs: CSSStyleDeclaration): Record<string, string> => {
+  // The underline or line-through around `el` that the browser draws through
+  // its text too, though no computed style but the element's own says so:
+  // `<a class="underline"><span>` underlines the span's text. The nearest
+  // up the DOM, past the root, until a box decorations stop at: an atomic
+  // inline, a float (in a flex container too) or one out of the flow.
+  const lines = /underline|line-through/;
+  const flatParent = (el: Element): Element | null => el.assignedSlot ?? el.parentElement ?? (el.parentNode as ShadowRoot | null)?.host ?? null;
+  const decorationAround = (el: Element | null, cs: CSSStyleDeclaration): string | null => {
+    let from = cs;
+    for (let at = el; at; at = flatParent(at)) {
+      if (/inline-/.test(from.display) || from.getPropertyValue("float") !== "none" || from.position === "absolute" || from.position === "fixed") return null;
+      from = getComputedStyle(at);
+      const line = from.getPropertyValue("text-decoration-line");
+      if (lines.test(line) && from.display !== "contents" && !clear(from.getPropertyValue("text-decoration-color"))) return line;
+    }
+    return null;
+  };
+  // `around` is the element its text's decoration may come from: its parent, or a pseudo-element's host.
+  const readText = (cs: CSSStyleDeclaration, around: Element | null = null): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const p of args.textProperties) out[p] = cs.getPropertyValue(p);
+    if (!lines.test(out["text-decoration-line"])) out["text-decoration-line"] = decorationAround(around, cs) ?? out["text-decoration-line"];
     if (tree && !(out["font-family"] in fonts)) fonts[out["font-family"]] = probeFonts(cs);
     return out;
   };
@@ -2953,7 +2972,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const outline = pcs.outlineStyle !== "none" && parseFloat(pcs.outlineWidth) > 0;
     if (clear(pcs.backgroundColor) && pcs.backgroundImage === "none" && !border && !shadow && !outline && !text.trim()) return null;
     const out: RawTreePseudo = { k: "p", which, cs: readCss(pcs, null), content: text, box: [0, 0, 0, 0], how: "flow" };
-    if (text.trim()) out.text = readText(pcs);
+    if (text.trim()) out.text = readText(pcs, el);
     const px = (v: string) => parseFloat(v) || 0;
     if (pcs.position === "absolute" || pcs.position === "fixed") {
       // A pseudo-element has no rect: placed from its insets and size, in
@@ -3020,7 +3039,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const run: RawTreeText = { k: "t", text: raw, rects };
         // Text in a `display: contents` element is drawn in that element's
         // style, which may not be the one whose child it becomes.
-        if (el !== owner) run.style = readText(getComputedStyle(el));
+        if (el !== owner) run.style = readText(getComputedStyle(el), flatParent(el));
         into.push(run);
         continue;
       }
@@ -3101,7 +3120,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       if (!value && placeholder) node.input.placeholderColor = getComputedStyle(el, "::placeholder").color;
       return node;
     }
-    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs);
+    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs, flatParent(el));
     const before = pseudoOf(el, "before", cs, rect);
     if (before) node.kids.push(before);
     childrenOf(el, path, depth, node.kids, el);

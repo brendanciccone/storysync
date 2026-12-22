@@ -939,6 +939,29 @@ test("captureTreeInPage: an SVG's hidden groups and shapes are left out, but not
   assert.equal(read([path("M0 0", { visibility: "hidden" })], { visibility: "hidden" }).svg!.kids!.length, 1);
 });
 
+test("captureTreeInPage: a text takes the underline or line-through of an element around it, as far as the browser draws it", () => {
+  const span = (style: Record<string, string>, attrs = {}): FakeElementSpec => ({ tag: "span", attrs, rect: [0, 0, 20, 20], style, kids: [{ text: "x", rects: [[0, 0, 20, 20]] }] });
+  const read = (outer: Record<string, string>, inner: Record<string, string>) =>
+    ((readTree({ tag: "p", rect: [0, 0, 20, 20], style: outer, kids: [span(inner)] }).root.kids[0]) as RawTreeElement).text!["text-decoration-line"];
+  const underline = { "text-decoration-line": "underline" };
+  assert.equal(read(underline, {}), "underline");
+  // The element's own box may be any: what matters is the text's way up to it.
+  assert.equal(read({ ...underline, display: "inline-flex" }, {}), "underline");
+  assert.equal(read({ "text-decoration-line": "line-through" }, { "text-decoration-line": "overline" }), "line-through");
+  assert.equal(read(underline, { "text-decoration-line": "line-through" }), "line-through");
+  for (const box of [{ display: "inline-block" }, { display: "inline-flex" }, { display: "-webkit-inline-box" }, { float: "left" }, { position: "absolute" }, { position: "fixed" }] as Record<string, string>[]) {
+    assert.equal(read(underline, box), "none", JSON.stringify(box));
+  }
+  // An underline drawn in no color, until a hover say; and one on an element with no box.
+  assert.equal(read({ ...underline, "text-decoration-color": "rgba(0, 0, 0, 0)" }, {}), "none");
+  assert.equal(read({ ...underline, display: "contents" }, {}), "none");
+  // From outside the root too, and to a pseudo-element's text from its host.
+  const link: FakeElementSpec = { tag: "a", rect: [0, 0, 20, 20], style: underline, kids: [{ ...span({}), after: { content: '"→"', position: "relative", display: "inline" } }] };
+  const raw = inFakePage(link, (el) => captureTreeInPage(el, TREE_ARGS), [], (el) => el.children[0]).root;
+  assert.equal(raw.text!["text-decoration-line"], "underline");
+  assert.equal((raw.kids[1] as RawTreePseudo).text!["text-decoration-line"], "underline");
+});
+
 test("captureTreeInPage: says which images a srcset or a <picture> picked", () => {
   const image = (attrs: Record<string, string> = {}): FakeElementSpec => ({ tag: "img", attrs: { src: "a.png", ...attrs }, rect: [0, 0, 40, 40], natural: [40, 40] });
   const raw = readTree({ tag: "div", rect: [0, 0, 120, 40], kids: [image(), image({ srcset: "b.png 2x" }), { tag: "picture", rect: [0, 0, 40, 40], kids: [image()] }] });
