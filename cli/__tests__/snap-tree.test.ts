@@ -696,6 +696,42 @@ test("buildTree: a rotate or scale set on its own turns an element as a transfor
   }
 });
 
+test("buildTree: an element the page draws at no size is left out, as an unpicked radio's dot is, less one that holds what shows or is on its way in", () => {
+  const kept = (box: [number, number, number, number], cs: Record<string, string> = {}, kids: RawTreeElement[] = [], size: [number, number] = [10, 10]) =>
+    buildTree(tree(el("div", [0, 0, 20, 20], { ...BORDER }, [el("i", box, { ...BORDER, ...cs }, kids, { size })]))).nodes.some((n) => n.k === "i");
+  // At a scale of 0, down or across, and turned on edge.
+  for (const box of [[5, 5, 0, 0], [5, 0, 0, 10], [0, 5, 10, 0], [5, 0, 6e-16, 10]] as [number, number, number, number][]) assert.equal(kept(box), false, String(box));
+  // An inline element, which has its size at any scale.
+  assert.equal(kept([0, 0, 10, 10], { transform: "matrix(0, 0, 0, 0, 0, 0)" }), true);
+  // A cube on its side, whose face is turned back.
+  assert.equal(kept([5, 0, 0, 10], {}, [el("b", [0, 0, 10, 10], { ...BORDER })]), true);
+  // Of no size to begin with, as what only holds something it places is.
+  assert.equal(kept([5, 0, 0, 10], {}, [], [0, 10]), true);
+  assert.equal(kept([5, 5, 0, 0], { "animation-fill-mode": "forwards" }), true);
+  // And all it holds, though that is turned itself: a tooltip's arrow. Not what is at none in one at its size.
+  const arrow = el("b", [5, 5, 0, 0], { ...BORDER, rotate: "45deg" }, [], { size: [8, 8] });
+  const holding = (box: [number, number, number, number]) =>
+    buildTree(tree(el("div", [0, 0, 20, 20], { ...BORDER }, [el("i", box, { ...BORDER, "animation-fill-mode": "both" }, [arrow], { size: [10, 10] })]))).nodes.map((n) => n.k);
+  assert.deepEqual([holding([5, 5, 0, 0]), holding([0, 0, 10, 10])], [["", "i", "i/b"], ["", "i"]]);
+  // The root is the component, whatever its size.
+  assert.equal(buildTree(tree(el("div", [5, 5, 0, 0], {}, [], { size: [10, 10] }))).nodes.length, 1);
+});
+
+test("buildTree: a pseudo-element at a scale of 0 is left out, less one that is inline, turned in 3D or on its way in", () => {
+  const kept = (cs: Record<string, string>) => {
+    const before: RawTreePseudo = { k: "p", which: "before", cs: { position: "absolute", ...BORDER, ...cs }, content: "", box: [0, 0, 10, 10], how: "abs" };
+    return buildTree(tree(el("div", [0, 0, 20, 20], {}, [before]))).nodes.length === 2;
+  };
+  const ZERO = { transform: "matrix(0, 0, 0, 0, 0, 0)" };
+  for (const cs of [ZERO, { transform: "matrix(1, 0, 0, 0, 4, 0)" }, { transform: "matrix(0, 0, 0, 1, 0, 0)" }, { scale: "0" }, { scale: "0 1" }, { scale: "0.5 0" }] as Record<string, string>[]) {
+    assert.equal(kept(cs), false, JSON.stringify(cs));
+  }
+  for (const cs of [
+    { transform: "matrix(0, 1, -1, 0, 0, 0)" }, { transform: "matrix(0.05, 0, 0, 0.05, 0, 0)" }, { scale: "0.5" }, { scale: "1.05" },
+    { transform: "matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)" }, { ...ZERO, display: "inline" }, { ...ZERO, display: "contents" }, { ...ZERO, "animation-fill-mode": "both" },
+  ] as Record<string, string>[]) assert.equal(kept(cs), true, JSON.stringify(cs));
+});
+
 test("buildTree: a pseudo-element's box as the page found it, flagged where it can only be approximate", () => {
   const flow: RawTreePseudo = { k: "p", which: "before", cs: { "background-color": "rgb(0, 0, 0)" }, content: "", box: [0, 0, 8, 8], how: "flow", moved: true };
   const unanchored: RawTreePseudo = { k: "p", which: "after", cs: { position: "absolute", ...BORDER }, content: "", box: [0, 0, 20, 20], how: "abs", unanchored: true };

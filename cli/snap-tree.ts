@@ -59,6 +59,8 @@ export const TREE_PROPERTY_DEFAULTS: Readonly<Record<string, string>> = {
   // What else makes an element the containing block of fixed and absolute ones: see holdsFixed.
   translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none",
   "will-change": "auto", contain: "none", "content-visibility": "visible", "transform-style": "flat",
+  // Its animations are over by then (settle, in snap-browser.ts), but this says one was to leave it as it ended: see isBroughtIn.
+  "animation-fill-mode": "none",
 };
 
 /** What the page reads off an element holding a run of text, an input, or a pseudo-element with text: all of them, every time. */
@@ -539,17 +541,18 @@ function runCharacters(text: string, whiteSpace: string): string {
 /**
  * The items an element becomes: none when pruned, its one child when it is
  * a wrapper the child's size, or itself. The root is never pruned or
- * collapsed: its box is the component's.
+ * collapsed: its box is the component's. `arriving` where what holds it is
+ * kept though it is at a scale of 0, and so is all that is in it.
  */
-function buildItem(el: RawTreeElement, isRoot: boolean): Item[] {
+function buildItem(el: RawTreeElement, isRoot: boolean, arriving = false): Item[] {
   const css = reader(el.cs);
   const box = holdsText(el) ? textBox(el.box) : roundBox(el.box);
   const item: Item = { kind: "el", box, kids: [], el, css, wrappers: [], paints: elementPaints(el) };
 
   // 1. sr-only: out of flow, a pixel or less, clipping what it holds.
   if (!isRoot && outOfFlow(css) && el.box[2] <= 1 && el.box[3] <= 1 && (clips(css) || css("clip-path") !== "none")) return [];
-  // 2. Opacity 0: nothing of it shows, and Figma would show nothing either.
-  if (!isRoot && Number(css("opacity")) === 0) return [];
+  // 2. Opacity 0: nothing of it shows, and Figma would show nothing either. At a scale of 0, Figma would show it whole.
+  if (!isRoot && (Number(css("opacity")) === 0 || (!arriving && scaledAway(el)))) return [];
 
   if (el.tag !== "svg") {
     for (const kid of el.kids) {
@@ -559,12 +562,12 @@ function buildItem(el: RawTreeElement, isRoot: boolean): Item[] {
       } else if (kid.k === "p") {
         // 5. A pseudo-element that paints nothing: Switch's hit area, say.
         const content = kid.content.trim() !== "";
-        if (!paintsOwnBox(kid.cs) && !content) continue;
+        if ((!paintsOwnBox(kid.cs) && !content) || pseudoScaledAway(reader(kid.cs))) continue;
         item.kids.push({ kind: "pseudo", box: kid.content !== "" ? textBox(kid.box) : roundBox(kid.box), kids: [], pseudo: kid, css: reader(kid.cs), wrappers: [], paints: true });
       } else if (kid.k === "cut") {
         item.kids.push({ kind: "cut", box: [0, 0, 0, 0], kids: [], wrappers: [], paints: false });
       } else {
-        item.kids.push(...buildItem(kid, false));
+        item.kids.push(...buildItem(kid, false, arriving || (!!el.size && !hasArea(el.box))));
       }
     }
   }
@@ -928,6 +931,30 @@ function transformOf(css: Css): string | null {
     scale !== "none" && !/^1(?: 1){0,2}$/.test(scale) ? `scale: ${scale}` : null,
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : null;
+}
+
+const hasArea = ([, , w, h]: Box | readonly number[]) => w > 0.01 && h > 0.01;
+
+/** Whether an animation brings it in and leaves it as it ends, not as its style without one, which is what is read. */
+const isBroughtIn = (css: Css) => /forwards|both/.test(css("animation-fill-mode"));
+
+/**
+ * Whether the page draws an element with a size of its own at none, as
+ * `scale(0)` does a radio's dot until it is picked, and all that is in it.
+ * The page is asked, as an inline element keeps its size at any scale, and
+ * one turned on edge can hold one that isn't.
+ */
+function scaledAway(el: RawTreeElement): boolean {
+  const shows = (at: RawTreeElement): boolean => hasArea(at.box) || at.kids.some((kid) => kid.k === "e" && shows(kid));
+  return !!el.size && hasArea([0, 0, ...el.size]) && !isBroughtIn(reader(el.cs)) && !shows(el);
+}
+
+/** The same of a pseudo-element, whose size on the page can't be asked for: one turned in 3D may show, and isn't told. */
+function pseudoScaledAway(css: Css): boolean {
+  // No transform applies to an inline one, or to one with no box.
+  if (/^(?:inline|contents)$/.test(css("display")) || isBroughtIn(css)) return false;
+  const [a, b, c, d] = /^matrix\(([^)]*)\)$/.exec(css("transform"))?.[1].split(",").map(Number) ?? [1, 0, 0, 1];
+  return Math.abs(a * d - b * c) < 1e-9 || /^(?:0|\S+ 0)(?: |$)/.test(css("scale"));
 }
 
 function shapeTransform(value: string): string | null {

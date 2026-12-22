@@ -1345,6 +1345,13 @@ test("captureTreeInPage: says which inputs draw a text of the browser's own", ()
   assert.deepEqual((raw.root.kids as RawTreeElement[]).map((k) => k.input!.drawn), [true, true, undefined, undefined]);
 });
 
+test("captureTreeInPage: says what a script still animates, as it may only be on its way in", () => {
+  const dot = (animated: boolean, more: Partial<FakeElementSpec> = {}): FakeElementSpec => ({ tag: "i", rect: [5, 5, 0, 0], offset: [10, 10], style: { transform: "matrix(0, 0, 0, 0, 0, 0)" }, animated, ...more });
+  const icon = { tag: "svg", svg: true, style: { transform: "matrix(0, 0, 0, 0, 0, 0)", width: "10px", height: "10px" } };
+  const read = readTree({ tag: "div", rect: [0, 0, 20, 20], kids: [dot(true), dot(false), dot(true, icon), dot(false, icon)] })!.root.kids as RawTreeElement[];
+  assert.deepEqual(read.map((el) => el.cs["animation-fill-mode"]), ["both", undefined, "both", undefined]);
+});
+
 test("captureTreeInPage: an input in an inert form, or behind an open modal dialog, is no picture of the browser's own text, as what lies over it couldn't be left out of one: a date input keeps its value", () => {
   const kids = ["date", "submit"].map((type): FakeElementSpec => ({ tag: "input", attrs: { type }, value: type === "date" ? "2026-01-15" : "", rect: [0, 0, 100, 20] }));
   const read = (...parts: FakeElementSpec[]) => readTree({ tag: "div", rect: [0, 0, 300, 40], kids: parts }).root.kids

@@ -26,6 +26,8 @@ export interface FakeElementSpec {
   offset?: [number, number];
   /** For an image: its pixel size. */
   natural?: [number, number];
+  /** Whether a script animates it. */
+  animated?: boolean;
   /** A dialog open by showModal(). */
   modal?: boolean;
   /** Kept case, as an SVG element's tagName is: `clipPath`. */
@@ -61,7 +63,7 @@ const FAKE_DEFAULTS: Record<string, string> = {
   fill: "rgb(0, 0, 0)", "fill-opacity": "1", stroke: "none", "stroke-opacity": "1", "stroke-width": "1px", "stroke-linecap": "butt",
   "stroke-linejoin": "miter", "fill-rule": "nonzero", "clip-rule": "nonzero", "stroke-dasharray": "none", "stroke-dashoffset": "0px",
   "vector-effect": "none", mask: "none", isolation: "auto", width: "auto", height: "auto", left: "auto", top: "auto",
-  translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none", "will-change": "auto",
+  translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none", "will-change": "auto", "animation-fill-mode": "none",
   contain: "none", "content-visibility": "visible", "transform-style": "flat",
 };
 
@@ -167,6 +169,7 @@ class FakeElement extends FakeNode {
     return asRect(this.spec.rect);
   }
   getClientRects(): FakeRect[] { return [this.getBoundingClientRect()]; }
+  getAnimations(): object[] { return this.spec.animated ? [{}] : []; }
   insertBefore(node: FakeElement, before: FakeNode | null): void {
     node.parentElement = this;
     const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;

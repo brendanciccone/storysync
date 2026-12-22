@@ -1237,7 +1237,7 @@ function imagesLoadingInPage(): boolean {
  */
 async function settle(page: Page, images: ImageRequests, budgetMs: number): Promise<void> {
   await page.addStyleTag({
-    content: "*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }",
+    content: "*, *::before, *::after { animation-name: none !important; transition: none !important; caret-color: transparent !important; }",
   }).catch(() => { /* a missing head is not worth failing over */ });
 
   const deadline = Date.now() + budgetMs;
@@ -3149,6 +3149,8 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     } else if (turned && el instanceof HTMLElement) {
       node.size = [el.offsetWidth, el.offsetHeight];
     }
+    // One a script animates goes on: at no scale now, it can be on its way in.
+    if (node.size && el.getAnimations().length) node.cs["animation-fill-mode"] = "both";
     if (tag === "svg") {
       const lucide = classes.find((c) => c.startsWith("lucide-"));
       if (lucide) node.lucide = lucide;
