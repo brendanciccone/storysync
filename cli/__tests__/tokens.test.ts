@@ -957,6 +957,35 @@ test("CSS: a :root in a conditional @media sets only what no other :root does, w
   }
 });
 
+test("CSS: an at-rule that holds on any screen by default, as `@media not print` does, is no condition", () => {
+  // Taken for one, its :root lost to the plain one, and a .dark in it set no dark theme.
+  const dark = extractTokens(makeProject({ "src/app.css": ":root { --bg: #ffffff; }\n@media not print { .dark { --bg: #000000; } }" }));
+  assert.deepEqual(dark.modes, ["Light", "Dark"]);
+  assert.deepEqual(dark.collections[0].tokens.map((t) => [t.name, t.value, t.dark?.value]), [["bg", "#ffffff", "#000000"]]);
+
+  const bg = (atRule: string) => {
+    const dir = makeProject({ "src/app.css": `:root { --bg: #ffffff; }\n${atRule} { :root { --bg: #eeeeee; } }` });
+    return extractTokens(dir).collections[0].tokens[0].value;
+  };
+  for (const atRule of [
+    "@media not print", "@media NOT Print", "@media not speech", "@media print, not print",
+    // `not` negates the whole query, so a screen of any width meets this one.
+    "@media not print and (min-width: 768px)",
+    // No preference is set, and no colors forced, until the user does.
+    "@media (prefers-reduced-motion: no-preference)", "@media screen and (prefers-contrast: no-preference)", "@media (forced-colors: none)",
+    "@media not (prefers-contrast: more)", "@media not all and (prefers-reduced-motion: reduce)", "@media not (forced-colors: active)",
+    // Tailwind v4's names for the same, and for `@supports`, which is no condition either.
+    "@variant not-print", "@variant motion-safe", "@variant not-contrast-more", "@variant not-forced-colors", "@variant supports-[color:lab(0_0_0)]",
+  ]) assert.equal(bg(atRule), "#eeeeee", atRule);
+  for (const atRule of [
+    "@media print", "@media not screen", "@media not all", "@media not (min-width: 768px)", "@media not all and (min-width: 768px)",
+    "@media (prefers-reduced-motion: no-preference) and (min-width: 768px)",
+    "@media (prefers-contrast: more)", "@media (prefers-contrast)", "@media not (prefers-contrast: no-preference)",
+    "@media (forced-colors: active)", "@media not (forced-colors: none)",
+    "@variant print", "@variant motion-reduce", "@variant contrast-more", "@variant forced-colors", "@variant not-md",
+  ]) assert.equal(bg(atRule), "#ffffff", atRule);
+});
+
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {
   const steps = Array.from({ length: 10 }, (_, i) => (i + 1) * 100);
   const dir = makeProject({

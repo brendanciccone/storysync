@@ -1268,20 +1268,35 @@ function isDarkScheme(atRule: string): boolean {
   return /^@media\b/i.test(atRule) && /prefers-color-scheme\s*:\s*dark/i.test(atRule) && !/\bnot\b/i.test(atRule);
 }
 
+/** Tailwind's variants that apply on any screen until its user sets a preference, and those for a color scheme or for `@supports`. */
+const UNCONDITIONAL_VARIANT = /^(?:(?:not-)?dark|light|supports-.+|motion-safe|not-(?:print|motion-reduce|contrast-(?:more|less)|(?:forced|inverted)-colors))$/i;
+
+/** A media feature a browser answers `none` or `no-preference` until its user sets one, and the answer it asks for. */
+const PREFERENCE = /\(\s*(?:prefers-(?!color-scheme)[\w-]+|(?:forced|inverted)-colors)\s*(?::\s*([\w-]+)\s*)?\)/gi;
+
 /**
  * Whether an at-rule applies its rules only at times: `@media` for a
  * width, more contrast or print, and Tailwind's `@variant md` or v3's
  * `@screen md`. One that names a color scheme, or `screen` or `all`, is
- * none: isDarkScheme says which theme it is for. `@supports` is none
- * either, since it writes a color again for browsers that show more.
+ * none: isDarkScheme says which theme it is for. Nor is one every screen
+ * meets until its user sets a preference, as `not print` and
+ * `(prefers-contrast: no-preference)`. `@supports` is none either, since it
+ * writes a color again for browsers that show more.
  */
 function isConditional(atRule: string): boolean {
-  if (/^@screen\b/i.test(atRule) || /^@variant\s+(?!(?:dark|not-dark|light)$)/i.test(atRule)) return true;
+  const variant = /^@variant\s+(.*)$/is.exec(atRule);
+  if (variant) return !UNCONDITIONAL_VARIANT.test(variant[1]);
+  if (/^@screen\b/i.test(atRule)) return true;
   if (!/^@media\b/i.test(atRule)) return false;
   return splitTopLevel(atRule.slice("@media".length), ",").every((query) => {
-    const rest = query.replace(/\(\s*prefers-color-scheme\s*:[^)]*\)/gi, "");
-    // `not` of a scheme is the other one, and of anything else a condition.
-    if (/\bnot\b/i.test(rest) && rest === query) return true;
+    // `not` negates its whole query, so with a type no screen has, as print, it holds on them all.
+    if (/^\s*not\s+(?!(?:all|screen)\b)[a-z]/i.test(query)) return false;
+    const negated = /\bnot\b/i.test(query);
+    const rest = query
+      .replace(/\(\s*prefers-color-scheme\s*:[^)]*\)/gi, "")
+      .replace(PREFERENCE, (feature, answer?: string) => (/^(?:none|no-preference)$/i.test(answer ?? "") === negated ? feature : ""));
+    // `not` of a scheme is the other one, of a preference none, and of anything else a condition.
+    if (negated && rest === query) return true;
     return /[^\s()]/.test(rest.replace(/\b(?:not|only|all|screen|and|or)\b/gi, ""));
   });
 }
