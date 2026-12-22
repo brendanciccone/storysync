@@ -54,14 +54,15 @@ function sideOf(text: string, w: number, h: number): number | null {
 
 /**
  * A CSS `linear-gradient(...)` of hex stops on a w by h box, or null when it
- * isn't one Figma can draw.
+ * isn't one Figma can draw. `written` keeps each transparent stop as CSS
+ * has it, as builds before resolveClear did.
  *
  * Chromium keeps the color space of a gradient between sRGB colors, `to
  * right in oklab` for Tailwind v4's `bg-linear-to-r`, and drops it for any
  * other's. Figma blends in sRGB alone, so either is blended there, but for
  * a space of hues, which goes unbuilt.
  */
-export function linearGradientOf(layer: string, w: number, h: number): LinearGradient | null {
+export function linearGradientOf(layer: string, w: number, h: number, written = false): LinearGradient | null {
   const m = /^linear-gradient\((.*)\)$/i.exec(layer.trim());
   if (!m) return null;
   const args = splitTopLevel(m[1]).map((a) => a.trim());
@@ -90,7 +91,8 @@ export function linearGradientOf(layer: string, w: number, h: number): LinearGra
     }
   }
   if (stops.length < 2) return null;
-  return { angle, length, stops: within(place(stops)) };
+  const placed = within(place(stops));
+  return { angle, length, stops: written ? placed : resolveClear(placed) };
 }
 
 /**
@@ -140,4 +142,34 @@ function colorAt(stops: GradientStop[], x: number): string {
   const alpha = p[3] * (1 - t) + q[3] * t;
   const mix = p.map((c, i) => (i === 3 ? alpha : alpha && (c * p[3] * (1 - t) + q[i] * q[3] * t) / alpha));
   return `#${mix.map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * The stops with each transparent one in its neighbor's color. The browser
+ * blends colors premultiplied by alpha, so a transparent stop's own never
+ * shows; Figma blends them as they are, so white to `transparent`,
+ * #00000000, would fade through gray. Between two colors it is two stops
+ * at one place, one for each fade; of several in a row, the first ends the
+ * fade before them and the rest begin the one after.
+ */
+function resolveClear(stops: GradientStop[]): GradientStop[] {
+  const clear = (s: GradientStop) => s[1].endsWith("00");
+  const out: GradientStop[] = [];
+  for (let i = 0; i < stops.length; i++) {
+    if (!clear(stops[i])) {
+      out.push(stops[i]);
+      continue;
+    }
+    const before = i ? stops[i - 1] : undefined;
+    let j = i;
+    while (j < stops.length && clear(stops[j])) j++;
+    const run = stops.slice(i, j);
+    const after = stops[j];
+    const as = (at: number, neighbor: GradientStop): GradientStop => [at, `${neighbor[1].slice(0, 7)}00`];
+    if (!before && !after) return stops;
+    if (before && after && run.length === 1 && before[1].slice(0, 7) !== after[1].slice(0, 7)) out.push(as(run[0][0], before), as(run[0][0], after));
+    else run.forEach(([at], k) => out.push(as(at, before && (k === 0 || !after) ? before : after)));
+    i = j - 1;
+  }
+  return out;
 }

@@ -541,6 +541,13 @@ test("tree e2e: a gradient that runs past its box is built with the colors at th
   assert.deepEqual(await pushGradients("linear-gradient(90deg, #000000, #ffffff 20px)", { bd: { w: 4, s: "solid", c: "#00000080" }, bgc: "padding-box" }), [[[0, "#000000ff"], [1, "#666666ff"]]]);
 });
 
+test("tree e2e: a gradient to transparent is built in its neighbor's color, as Figma needs it, and verifies", async () => {
+  assert.deepEqual(await pushGradients("linear-gradient(to right, #ffffff, #00000000), linear-gradient(90deg, #ff0000, #00000000, #0000ff)"), [
+    [[0, "#ff0000ff"], [0.5, "#ff000000"], [0.5, "#0000ff00"], [1, "#0000ffff"]],
+    [[0, "#ffffffff"], [1, "#ffffff00"]],
+  ]);
+});
+
 test("tree e2e: what snap warned is said beside the score, before the drift under it, and in --json, failing nothing", async () => {
   // A third live push's verify printed none of what its snap warned (values
   // that measured alike, values set through the preview) and its --json

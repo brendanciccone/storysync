@@ -13,7 +13,9 @@
 // What it compares with comes only from snap's facts and the pure helpers in
 // tree-types.ts, never from the build's plan (design D9): a translation
 // mistake the build and verify shared would otherwise build wrong and still
-// pass.
+// pass. A gradient's stops are the exception: read apart, the two disagreed
+// about gradients built right, so both take them from figma-gradient.ts,
+// whose tests hold them to what the browser paints.
 
 import { linearGradientOf } from "./figma-gradient.js";
 import { sameFamily } from "./fonts.js";
@@ -228,11 +230,11 @@ export function readbackChars(chars: string): string {
 /**
  * One linear-gradient layer as the readback encodes one, `lin:<css angle>:
  * <#hex@position,…>`, from the CSS snap recorded, in a box of `w` by `h`,
- * its stops as the build sets them (figma-gradient.ts); null where
- * the build draws none.
+ * its stops as the build sets them (figma-gradient.ts), or with its
+ * transparent ones as `written`; null where the build draws none.
  */
-export function cssLinearGradient(layer: string, w: number, h: number): string | null {
-  const gradient = linearGradientOf(layer, w, h);
+export function cssLinearGradient(layer: string, w: number, h: number, written = false): string | null {
+  const gradient = linearGradientOf(layer, w, h, written);
   if (!gradient) return null;
   const deg = ((Math.round(gradient.angle) % 360) + 360) % 360;
   return `lin:${deg}:${gradient.stops.map(([at, color]) => `${color.replace(/ff$/, "")}@${Math.round(at * 100) / 100}`).join(",")}`;
@@ -243,31 +245,31 @@ const CLEAR = /^#[0-9a-f]{6}00$/;
 
 /**
  * Whether two `lin:` gradients match: the angle within a degree, and stop
- * for stop, the position within 0.01 and the color exact. A stop that
- * draws nothing matches one that draws nothing in its own color or a
- * neighbor's: the browser interpolates colors premultiplied by their
- * alpha, so a transparent stop's own color never shows, and Figma, which
- * interpolates them as they are, draws the same fade only from a
- * transparent stop in its neighbor's color (`transparent` is #00000000,
- * which in Figma fades to white through gray).
+ * for stop, the position within 0.01 and the color exact. Or whether `got`
+ * matches the gradient as CSS has it (`written`), each transparent stop one
+ * stop, in its own color or either neighbor's: a push from before the build
+ * took the neighbor's color left it so, and one fixed by hand may hold
+ * either.
  */
-export function sameGradient(want: string, got: string): boolean {
+export function sameGradient(want: string, got: string, written = want): boolean {
   const parse = (s: string) => {
     const [, angle, stops] = s.split(":");
     return { angle: Number(angle), stops: (stops ?? "").split(",").map((p) => p.split("@").map((v, i) => (i ? v : String(lower(v))))) };
   };
-  const x = parse(want);
   const y = parse(got);
-  const turn = Math.abs(x.angle - y.angle) % 360;
-  const sameColor = (color: string, i: number) => {
-    const other = y.stops[i][0];
-    if (color === other) return true;
-    if (!CLEAR.test(color) || !CLEAR.test(other)) return false;
-    return [x.stops[i - 1], x.stops[i + 1]].some((s) => s !== undefined && s[0].slice(0, 7) === other.slice(0, 7));
+  const matches = (x: ReturnType<typeof parse>, borrowed: boolean) => {
+    const turn = Math.abs(x.angle - y.angle) % 360;
+    const sameColor = (color: string, i: number) => {
+      const other = y.stops[i][0];
+      if (color === other) return true;
+      if (!borrowed || !CLEAR.test(color) || !CLEAR.test(other)) return false;
+      return [x.stops[i - 1], x.stops[i + 1]].some((s) => s !== undefined && s[0].slice(0, 7) === other.slice(0, 7));
+    };
+    return Math.min(turn, 360 - turn) <= GRADIENT_ANGLE_TOLERANCE_DEG
+      && x.stops.length === y.stops.length
+      && x.stops.every(([color, at], i) => sameColor(color, i) && near(Number(at), Number(y.stops[i][1]), GRADIENT_STOP_TOLERANCE));
   };
-  return Math.min(turn, 360 - turn) <= GRADIENT_ANGLE_TOLERANCE_DEG
-    && x.stops.length === y.stops.length
-    && x.stops.every(([color, at], i) => sameColor(color, i) && near(Number(at), Number(y.stops[i][1]), GRADIENT_STOP_TOLERANCE));
+  return matches(parse(want), false) || matches(parse(written), true);
 }
 
 /** One painted shape of an SVG as the browser paints it: colors as hex, alpha included; stroke width in px. */
@@ -778,6 +780,8 @@ function scoreRadius(n: TreeNode, field: Field, tolerance: number, check: Check)
 function scoreFrame(n: TreeNode, field: Field, tolerance: number, check: Check, unscorable: Unscorable, spike: SpikeAssumptions): void {
   // Fills: the background color under the image layers, which CSS lists top first.
   const want: string[] = [];
+  /** The gradients' stops as CSS has them, by place in `want`. */
+  const written: string[] = [];
   if (n.bg) want.push(n.bg.toLowerCase());
   const stroke = field("stroke");
   // The box a gradient runs across: the frame's own, a stroke built OUTSIDE left out, as the build measures it.
@@ -785,12 +789,12 @@ function scoreFrame(n: TreeNode, field: Field, tolerance: number, check: Check, 
   const [width, height] = [n.box[2] - l - r, n.box[3] - t - b].map((side) => round2(Math.max(0.01, side)));
   for (const layer of n.bgi ? splitTopLevel(n.bgi).reverse() : []) {
     const gradient = cssLinearGradient(layer, width, height);
-    if (gradient) want.push(gradient);
+    if (gradient) written[want.push(gradient) - 1] = cssLinearGradient(layer, width, height, true)!;
     else unscorable("fills", `background-image ${layer.trim().slice(0, 60)} is not built`);
   }
   const fills = (Array.isArray(field("fills")) ? field("fills") : []) as string[];
   const sameFills = fills.length === want.length && want.every((w, i) => (w.startsWith("lin:") && typeof fills[i] === "string" && fills[i].startsWith("lin:")
-    ? sameGradient(w, fills[i]) : w === lower(fills[i])));
+    ? sameGradient(w, fills[i], written[i]) : w === lower(fills[i])));
   check("fills", sameFills, want, fills);
   // A background clipped inside a border that paints nothing, built INSIDE
   // at the border box (borderBuiltInside), runs under the clear stroke, a

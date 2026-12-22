@@ -71,12 +71,22 @@ test("linearGradient: past the ends of the line, the end stops take the color th
   assert.deepEqual(stopsOf("90deg, #000000, #ffffff 250px"), [[0, "#000000ff"], [1, "#666666ff"]]);
   assert.deepEqual(stopsOf("90deg, #000000 50%, #ffffff"), [[0.5, "#000000ff"], [1, "#ffffffff"]]);
   // Premultiplied: red fading out is still red halfway.
-  assert.deepEqual(stopsOf("90deg, #ff0000 -100%, #0000ff00"), [[0, "#ff000080"], [1, "#0000ff00"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 -100%, #0000ff00"), [[0, "#ff000080"], [1, "#ff000000"]]);
   // Stops at an end stay as they are, and all of them on one side paint one color.
   assert.deepEqual(stopsOf("90deg, #ff0000 -20%, #00ff00 0%, #0000ff 0%, #ffffff"), [[0, "#00ff00ff"], [0, "#0000ffff"], [1, "#ffffffff"]]);
   assert.deepEqual(stopsOf("90deg, #ff0000 -50%, #0000ff -10%"), [[0, "#0000ffff"], [1, "#0000ffff"]]);
   assert.deepEqual(stopsOf("90deg, #ff0000 110%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
   assert.deepEqual(stopsOf("90deg, #ff0000 100%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
+});
+
+test("linearGradient: a transparent stop takes its neighbor's color, and is two where its neighbors differ", () => {
+  assert.deepEqual(stopsOf("90deg, #ffffff, #00000000"), [[0, "#ffffffff"], [1, "#ffffff00"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #ffffff80, #00000000"), [[0, "#ffffff00"], [0.5, "#ffffff80"], [1, "#ffffff00"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000, #00000000, #0000ff"), [[0, "#ff0000ff"], [0.5, "#ff000000"], [0.5, "#0000ff00"], [1, "#0000ffff"]]);
+  // A run of them: the first ends one fade and the last begins the next.
+  assert.deepEqual(stopsOf("90deg, #ff0000, #00000000 20%, #00000000 80%, #0000ff"), [[0, "#ff0000ff"], [0.2, "#ff000000"], [0.8, "#0000ff00"], [1, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #00000000, #ffffff"), [[0, "#ffffff00"], [0.5, "#ffffff00"], [1, "#ffffffff"]]);
+  assert.deepEqual(stopsOf("90deg, #00000000, #ffffff00"), [[0, "#00000000"], [1, "#ffffff00"]]);
 });
 
 test("nodeStyle: a fill keeps its alpha as the paint's opacity, and binds where a class names the token", () => {
