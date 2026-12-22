@@ -7,6 +7,7 @@ The [README](https://github.com/brendanciccone/storysync/blob/main/README.md) co
 - [Commands](#commands): every command and its flags
 - [How snap measures](#how-snap-measures)
 - [How the build works](#how-the-build-works)
+- [Figma's limits](#figmas-limits): what Figma can't do, and what Storysync does about it
 - [How verify scores](#how-verify-scores)
 - [Tokens](#tokens): sources, values, dark mode and Tailwind
 - [Props and variants](#props-and-variants)
@@ -30,7 +31,7 @@ The CLI handles setup (`init`, `setup`) and gives deterministic output you can c
 
 ### `storysync init`
 
-Checks your Storybook setup and offers to fix it: the Storybook version (10.1 or later is needed for components), whether `@storybook/addon-mcp` is installed, and whether it's registered in `.storybook/main.ts`. It asks before each change.
+Checks your Storybook setup and offers to fix it: the Storybook version (10.1 or later is needed for components, with a Vite-based framework: `@storybook/react-vite`, `@storybook/nextjs-vite` or `@storybook/sveltekit`), whether `@storybook/addon-mcp` is installed, and whether it's registered in `.storybook/main.ts`. It asks before each change.
 
 ```text
 Options:
@@ -241,11 +242,30 @@ It prints each call, its warnings, the alpha variables its translucent paints bi
 Estimate: 22 use_figma calls send 274,800 characters of code and read back about 180,000. Plan on about 510k-980k agent tokens for this push of 5 components, setup and verification included (the rule of thumb, 100k a component plus 100k a push, gives 600k).
 ```
 
+The low end puts each character the calls carry at about 0.8 tokens, plus 100k for the push and 10k per component. The high end allows for a repair round and questions. `--json` puts the estimate in `estimate`. The numbers are calibrated from live pushes: one of them built 5 components with 100 variants and 872 elements in 22 calls, for about 570k agent tokens.
+
 `figma upload` posts the pictures a build call left for `upload_assets`. `figma next` writes the call that reads the rest of a read call that stopped short of `use_figma`'s response limit.
 
 `figma tokens` writes a `use_figma` call per token collection (Colors, Spacing, Radius, Typography) under `<out>/calls/`, listed in `<out>/plan.json`. Each call finds its collection and variables by name, adds a Dark mode where the tokens have a dark theme, sets values and scopes, and writes only what differs, so pushing twice changes nothing. A response lists `stale` variables (in the collection but not in the tokens) and `conflicts`. None is removed unless `--remove` names it after you confirm. Shadows, colors it can't convert and em or % lengths are left out, and it prints why.
 
-An alpha variable is a color token at an alpha, beside the token: `destructive 10%` holds `destructive`'s light color at 10% in Light and its dark color at 10% in Dark, with its scopes, and `destructive 10% dark 20%` its light color at 10% and its dark color at 20%. A plan's first call makes those its builds bind. `figma tokens` also makes those of the plan at `--plan`, an earlier push's, and those `--alpha` names, as a root-only push binds them by hand (`--alpha "destructive 30%"`, repeated for each). A response lists the alpha variables it keeps in `alpha`, and keeps every one of its tokens up to date with them. One whose token is gone is stale. Figma takes no period in a variable name, so an alpha of no whole percent has a comma: `ring 12,5%`. A per-mode variable holds one color in Light and another in Dark, for a paint whose `dark:` class names another color: `background dark input 30%` is `background` in Light and `input`'s dark color at 30% in Dark, `input 0% dark 30%` is clear in Light, `[#3f3f3f] dark [#e8e8e8]` holds a rule's own two colors, Sonner's description's, and `slate-50 dark slate-900` holds two Tailwind palette colors, whose values `figma code` reads from the project's own Tailwind (`node_modules/tailwindcss`, its `theme.css` or `colors.js`) and writes into the call. The color Dark takes is written as a class names it, `foreground 60% dark muted-foreground` for `muted/foreground`, since Figma groups a variable at each `/` of its name; the token's own name keeps its slashes, which put the variable beside it. An alpha variable a plan made that no layer binds, as one made for a build that then failed, is removed with `--remove "Colors/destructive 90%"` once the user confirms it, and isn't made again.
+**Alpha variables.** An alpha variable is a color token at an alpha. It sits beside the token and has its scopes:
+
+- `destructive 10%` holds `destructive`'s light color at 10% in Light and its dark color at 10% in Dark.
+- `destructive 10% dark 20%` holds its light color at 10% and its dark color at 20%.
+- `ring 12,5%` has a comma, since Figma takes no period in a variable name. Any alpha of no whole percent is written this way.
+
+**Per-mode variables.** A per-mode variable holds one color in Light and another in Dark, for a paint whose `dark:` class names another color:
+
+- `background dark input 30%` is `background` in Light and `input`'s dark color at 30% in Dark.
+- `input 0% dark 30%` is clear in Light.
+- `[#3f3f3f] dark [#e8e8e8]` holds a rule's own two colors, Sonner's description's.
+- `slate-50 dark slate-900` holds two Tailwind palette colors. `figma code` reads their values from the project's own Tailwind (`node_modules/tailwindcss`, its `theme.css` or `colors.js`) and writes them into the call.
+
+The color Dark takes is written as a class names it, `foreground 60% dark muted-foreground` for `muted/foreground`, since Figma groups a variable at each `/` of its name. The token's own name keeps its slashes, which put the variable beside it.
+
+**Which calls make them.** A plan's first call makes the alpha variables its builds bind. `figma tokens` also makes those of the plan at `--plan`, an earlier push's, and those `--alpha` names, as a root-only push binds them by hand (`--alpha "destructive 30%"`, repeated for each). A response lists the alpha variables it keeps in `alpha`, and keeps every one of its tokens up to date with them.
+
+**Removing them.** One whose token is gone is stale. One a plan made that no layer binds, as for a build that then failed, is removed with `--remove "Colors/destructive 90%"` once the user confirms it, and isn't made again.
 
 ### `storysync verify`
 
@@ -290,13 +310,17 @@ Options:
                          their values, and variants in Figma that snap never measured or no read covered
 ```
 
-`--strict-measured` is the one to use in CI. `--min-fidelity` fails a score below the percentage, with or without `--strict`; with `--json`, `minFidelity` gives the minimum and the score, both from 0 to 1, and whether it passed.
+`--strict-measured` is the one to use in CI. Commit the snap (`.storysync/snaps/`) and the readback a push saves (`.storysync/figma-readback.json`), and `npx storysync verify --strict-measured` exits 1 when they disagree, such as when the code changes and a new snap is committed without a push.
+
+`--min-fidelity` fails a score below the percentage, with or without `--strict`; with `--json`, `minFidelity` gives the minimum and the score, both from 0 to 1, and whether it passed.
 
 ### `storysync diff`
 
 Compares a Figma file against your code's tokens and, with `--storybook`, your Storybook components.
 
 It needs a Figma MCP endpoint that works without browser sign-in, usually a local proxy from a supported MCP client. Figma's remote server, `https://mcp.figma.com/mcp`, needs OAuth, so against it `diff` fails with `401` or `403`. Use the skill's audit instead, which runs inside a client that's already signed in.
+
+The audit makes the same comparison through `use_figma`. It needs `use_figma` to return what its code returns, which supported clients do. Asked whether the sets still look like the code, it can also score them as `verify` does, reading Figma and changing nothing.
 
 ```text
 Options:
@@ -332,6 +356,16 @@ npx storysync diff --figma <endpoint> --file-key abc123
 
 # Diff tokens and components
 npx storysync diff --figma <endpoint> --file-key abc123 --storybook http://localhost:6006
+```
+
+Each difference is one line, marked with what it is:
+
+```text
++ missing from Figma     in code, not in Figma
+- missing from code      in Figma, not in code
+~ value mismatch         both exist, values differ
+? ambiguous              copies of a name that can't be told apart
+! errored                a set whose properties Figma won't give
 ```
 
 **Tokens.** Figma collections map to categories by name (`Colors` to colors, `Border Radius` to radius). A collection's first mode is compared with the light theme, and a mode named Dark with the dark theme; `--mode <name>` reads one mode alone. Aliases are resolved up to 8 levels deep, with cycle detection. A color is compared by its `hex`, a length by its `px`, with `calc()` worked out, and numbers are rounded to thousandths on both sides.
@@ -393,7 +427,7 @@ To measure every variant from the story you name, with no story picked for any v
 
 In each story, snap measures, in order:
 
-1. The first element carrying the component's own `data-slot` (`switch` for `Switch`, `input-otp` for `InputOTP`), as shadcn/ui puts on every component's root.
+1. The first element carrying the component's own `data-slot` (`switch` for `Switch`, `input-otp` for `InputOTP`), as shadcn/ui puts on every component's root. Any project can point snap at a root the same way.
 2. Open overlay content in a portal, when the story's root shows nothing that draws, or only a closed trigger: an element with the role `dialog`, `alertdialog`, `tooltip` or `menu`, a `-content` slot, or what Radix's popper places.
 3. The story's first element that draws, past wrappers that draw nothing and hold one element, and skipping `<noscript>`, `<style>` and `<script>`.
 
@@ -422,7 +456,9 @@ Where snap can't open an overlay, it warns that it measured the closed trigger a
 
 ### How variant values reach the story
 
-snap sets variant values through Storybook's `?args=` URL. After each story renders, it reads the args Storybook gave it from the preview (`window.__STORYBOOK_PREVIEW__`, which Storybook has had since version 7). When a value is missing, snap sets it through the preview, as the Controls panel does, and measures what the component renders with it:
+snap sets variant values through Storybook's `?args=` URL, so the story has to pass its args to the component. A story that hardcodes props, uses a custom `render` that ignores its args, or has a decorator that drops them renders its default for every variant. Plain CSF3 args-driven stories are the reliable shape.
+
+After each story renders, it reads the args Storybook gave it from the preview (`window.__STORYBOOK_PREVIEW__`, which Storybook has had since version 7). When a value is missing, snap sets it through the preview, as the Controls panel does, and measures what the component renders with it:
 
 - **Characters a URL can't carry.** Storybook accepts only `[a-zA-Z0-9 _-]` in URL args, so a value like `Nav/Primary` is set through the preview without a warning. If the preview won't take it either, the variant is marked `args_unsupported` and not measured.
 - **Values the story's argTypes reject.** Storybook drops a URL value that the argTypes `options` don't list, or that an argTypes `if` hides for that combination. shadcn/ui's Badge story lists four of its six variants, for example. The variant records the values as `rejectedArgs`, with `appliedVia: "preview"`, and snap warns with the story change that would let the URL take them.
@@ -449,7 +485,16 @@ snap warns when all of a component's variants measure the same, or all of one pr
 
 ### Color scheme
 
-Tokens are matched by their light theme's values, so snap measures the light color scheme. It reads the scheme each measured element renders in, from a `dark` or `light` class or a `data-theme`-style attribute on it or around it, or else its computed `color-scheme`; where the page marks none, from Storybook's globals: a theme, scheme, mode or appearance global, or the backgrounds global, whose value names dark, as addon-themes' default theme does where its `theme` global is empty. Where Storybook renders the dark theme by default, as a theme decorator reading addon-themes' `theme` global may, snap sets the preview's globals in each story's URL so it renders light, like `globals=theme:light`, keeps them for the rest of the run, and says so once. A story measured again with them that times out or fails says nothing of them, so the next dark story tries them again, and its component is measured again once they work; a story that still renders dark with them may set its own theme, so snap stops trying them after three such stories. Each component records the scheme it was measured in as `scheme`, and the globals snap set as `globals`. A component Storybook renders only dark records `scheme: "dark"` with a warning that says why; a snap taken before snap recorded it has no `scheme`, which is light.
+Tokens are matched by their light theme's values, so snap measures the light color scheme.
+
+**How it tells the scheme.** It reads the scheme each measured element renders in from a `dark` or `light` class or a `data-theme`-style attribute on it or around it, or else its computed `color-scheme`. Where the page marks none, it reads Storybook's globals: a theme, scheme, mode or appearance global, or the backgrounds global, whose value names dark, as addon-themes' default theme does where its `theme` global is empty.
+
+**A Storybook that is dark by default.** A theme decorator reading addon-themes' `theme` global may render the dark theme by default. snap then sets the preview's globals in each story's URL so it renders light, like `globals=theme:light`, keeps them for the rest of the run, and says so once.
+
+- A story measured again with them that times out or fails says nothing of them, so the next dark story tries them again, and its component is measured again once they work.
+- A story that still renders dark with them may set its own theme, so snap stops trying them after three such stories.
+
+**What it records.** Each component records the scheme it was measured in as `scheme`, and the globals snap set as `globals`. A component Storybook renders only dark records `scheme: "dark"` with a warning that says why. A snap taken before snap recorded it has no `scheme`, which is light.
 
 ### Fonts
 
@@ -462,7 +507,7 @@ Figma names a family fontsource names `<Family> Variable` without the suffix, so
 - Figma keeps a line whole only in a box at least as wide as the text, so snap rounds the width of anything that holds text up to the next hundredth of a pixel, never down.
 - A system stack like Tailwind's `-apple-system, BlinkMacSystemFont, ...` is recorded as `Inter`, with the family the code asked for, `system-ui`, beside it, and snap says once a run which fonts it drew this way.
 
-A font your project loads itself, such as Geist or Inter, is measured as it is. Figma needs that font installed to draw it. See [What Figma can't do](https://github.com/brendanciccone/storysync/blob/main/README.md#what-figma-cant-do).
+A font your project loads itself, such as Geist or Inter, is measured as it is. A push can use only the fonts Figma's plugin environment has, so any other is drawn in a stand-in. See [Figma's limits](#figmas-limits).
 
 **Take the snaps you compare on one platform.** Text is drawn a little wider or narrower from one operating system and browser build to the next, and the boxes after it move with it, so two machines' snaps of the same code can differ by fractions of a pixel. `meta.json` records the `platform` and `browser` a snap was taken with. Commit snaps taken in one place, such as CI.
 
@@ -490,10 +535,22 @@ Use the version the error prints. Other Playwright versions install a browser th
 
 `figma code` writes every `use_figma` call. No styling code is written by hand: each call is a template that ships with Storysync, minified, after a constant holding exactly the measurements that call needs.
 
+### What the agent asks you
+
+The skill has your agent stop and ask when a choice is yours:
+
+- **Which components to push.** With more than about 20 in Storybook, it asks before measuring anything.
+- **A component with more combinations than the cap.** Build the subset snap measured, raise the limit, or narrow the variant props. See [Which variants](#which-variants).
+- **An overlay snap couldn't open, or a layout wrapper.** Build what was measured, skip it, or stop so you can fix the story. See [Overlays are measured open](#overlays-are-measured-open).
+- **Variants that all measured the same.** snap leaves out most props that change nothing it measures. Where such props are still there, because `--keep-props` kept them or a closed trigger was measured, and the markup changed with them, the agent asks whether to leave them out too.
+- **The cost.** It shows you the [estimate](#storysync-figma) and waits for your go-ahead before it sends the first component call.
+- **Removing or replacing something in Figma.** A stale variable, a variant no property names now, or a measured variant a placeholder would replace stays until you say so.
+
 ### Pages and sets
 
 - Each component's set goes on the page of its Storybook category, the whole of it (`ui/base`), or on a `Components` page for a component without one. A page is found ignoring case, spaces, `/`, `-` and `_`, so a page an earlier push named `UI Base` is still the page for `ui/base`.
 - A set is named by the last segment of the component's title, or by its `name` when it has none, so `ui/base/Button` and `ui/radix/Button` stay two sets.
+- A set has one variant per combination, named by its props, such as `tone=success, variant=subtle, size=md`.
 - A set an earlier push made is found by its name, or by the Storybook ID stored on it, and restyled in place. A new set goes below everything on its page.
 - A component with no variant properties is one plain component, not a set.
 - Each set is laid out as a grid in snap's order, the first property's values as rows, with each property's first value top left. Figma takes the default variant from there, so it's the component's own default.
@@ -521,9 +578,49 @@ Use the version the error prints. Other Playwright versions install a browser th
 
 Colors and corner radii are bound to the variables `tokens` names. A measured value matches a token when it equals the token's `hex` for a color, or its `px` for a radius. A translucent color matches a token of its `#rrggbb` and binds to that token's alpha variable, as Tailwind's `border-destructive/30` is the `destructive` token at 30%, bound to `destructive 30%`. Where a `dark:` class paints the token at another alpha, as shadcn/ui's destructive button's `bg-destructive/10 dark:bg-destructive/20` does, it binds to one that holds each theme's, `destructive 10% dark 20%`. snap keeps a `dark:` class's opacity for this; a snap taken with an earlier version doesn't, and binds `destructive 10%`. Where the `dark:` class names another color, as shadcn/ui's outline button's `bg-background dark:bg-input/30` does, the paint binds to a per-mode variable of the two, `background dark input 30%`, so Dark shows the dark theme's color; a fill only the dark theme paints, an input's `dark:bg-input/30`, is built clear in Light and bound to `input 0% dark 30%`; and a pair of palette colors no token names, AspectRatio's `bg-slate-50 dark:bg-slate-900`, binds to `slate-50 dark slate-900`, its values from the project's Tailwind.
 
-Several tokens often share a value: on shadcn/ui, `#171717` is five color tokens. Then the classes snap recorded on the element pick the one the source names: `bg-primary` binds the fill to `primary`, and `rounded-lg` the radius to `lg`. A token whose key is `DEFAULT` is named both ways, so coder's `border-border-default` names `border/DEFAULT` as `border-border` does, in any case. A class with a state, `disabled:text-content-disabled` or `data-[highlighted]:text-content-primary`, names the token for that state, which may be the one measured, and a text takes those of the element it inherits its color from too: coder's disabled Button label binds to `content/disabled`. Where the classes name two, as an outline button's `border-border dark:border-input` does, the one the `dark:` class names binds: it has the light value too, and is the token the dark theme paints. A class that styles another box isn't the element's: shadcn/ui's alert title's `[&_a]:hover:text-foreground` colors its links, so the title binds to the `text-card-foreground` it inherits, and Avatar's `after:border-border` is its `::after` ring's, which binds to `border`. No variable can hold a blend mode, so that ring keeps the light theme's `mix-blend-darken` in Dark too, where `dark:after:mix-blend-lighten` would show it (see [What Figma can't do](https://github.com/brendanciccone/storysync/blob/main/README.md#what-figma-cant-do)), and `figma code` names the layer: `blend mode lighten in Dark is built as darken in both modes`. A `dark:` class with a state is the dark theme's paint only where its state applies, as Tailwind puts it after the plain `dark:` one. snap records which states apply, read from the page's own style sheets, which say what a variant means (shadcn/ui's `data-active` is `[data-state="active"]` too), so Tabs' active trigger, with `dark:data-active:text-foreground` over `dark:text-muted-foreground`, binds to `foreground`, and an inactive one to `foreground 60% dark muted-foreground`. Where snap can't tell whether a state applies, as for a class whose rule it can't read (another origin's style sheet, or nested CSS), it keeps the class as written, and the paint binds to its token.
+Several tokens often share a value: on shadcn/ui, `#171717` is five color tokens. The value alone can't pick one, so Storysync looks at what the source names. The cases below say how.
 
-Where no class names one, the project's base styles can, as `tokens` reads them into `defaults`: shadcn/ui's dialog title has no color class and inherits `body`'s `text-foreground` from `@layer base`, so it binds to `foreground`, and a card's border takes `* { @apply border-border }`, so it binds to `border`. `figma code` prints each such binding with its rule. A base style counts only where snap found no class sets the color at all: a palette or arbitrary color such as `text-neutral-950` names no variable, and keeps the value unbound. Where a style sheet or an inline style gives the color by a custom property, not a class, the properties behind it name the token as a class would: Sonner's toast is `background: var(--normal-bg)`, and shadcn/ui's Toaster sets `--normal-bg: var(--popover)` on it, so the toast binds to `popover` and its text to `popover/foreground`. snap counts only the declaration the cascade picks, an inline style over a rule, then `!important`, cascade layer, specificity and order, among the rules whose `@media` and `@supports` apply, follows each `var()` to the nearest element that declares it, and records the chain; a utility class's own rule is left to the classes, and the base styles' to `defaults`. A rule's own color, with no `var()`, is recorded too, with the color the page's dark theme gives instead where it does (a rule under `.dark`, a `[data-…theme="dark"]` attribute or `prefers-color-scheme: dark`): Sonner's description is `#3f3f3f`, and `hsl(0, 0%, 91%)` under `[data-sonner-theme='dark']`, so it binds to a per-mode variable of the two, `[#3f3f3f] dark [#e8e8e8]`, and keeps its contrast in Dark. Such a color names no token, so neither a base style nor tokens alike in every mode stand in for it. Where none of these names one in a project with a dark theme, a value whose tokens all hold the same value in Dark too binds all the same, since any of them is right in both modes: coder's `#e4e4e7` border is `border/DEFAULT`, `input` and `surface/tertiary`, each `#27272a` in Dark, so it binds to the one the classes name where two tie, else the base style's, `border/DEFAULT`, else the first whose name fits the paint (`content/disabled` for a text, not `border/secondary`), else the first, and `figma code` prints it, naming them and any the classes named. A color a palette or arbitrary class sets (`text-neutral-950`, `bg-zinc-200 dark:bg-zinc-700`), or a rule whose custom properties name no token, keeps its value in Dark while the tokens' change, so it stays unbound. In a project of one theme, nothing tells them apart, so it stays unbound. Otherwise the value is left unbound and `figma code` warns with the variables it matches. Values are matched by the tokens' values in the color scheme snap measured the component in, its `scheme` in styles.json: the light theme's, or, where the preview rendered dark, the dark theme's, so coder's dark `#ffffff` text binds to `content/primary`, whose dark value it is, never to `surface/primary`, whose light value it happens to be. `figma code` warns for each component measured dark, and the label call puts its set in each collection's Dark mode, unless a designer chose a mode for it, so the paints show as measured, and takes it back off that Dark mode once a push measures it light, unless a designer has changed the mode since; Light shows each token's light value. A translucent paint measured dark keeps its dark alpha in Light too, since snap keeps no light class's opacity.
+**A class names it.** The classes snap recorded on the element pick the token: `bg-primary` binds the fill to `primary`, and `rounded-lg` the radius to `lg`.
+
+- A token whose key is `DEFAULT` is named both ways, so coder's `border-border-default` names `border/DEFAULT` as `border-border` does, in any case.
+- A class with a state, `disabled:text-content-disabled` or `data-[highlighted]:text-content-primary`, names the token for that state, which may be the one measured. A text takes those of the element it inherits its color from too: coder's disabled Button label binds to `content/disabled`.
+- Where the classes name two, as an outline button's `border-border dark:border-input` does, the one the `dark:` class names binds: it has the light value too, and is the token the dark theme paints.
+- A class that styles another box isn't the element's. shadcn/ui's alert title's `[&_a]:hover:text-foreground` colors its links, so the title binds to the `text-card-foreground` it inherits. Avatar's `after:border-border` is its `::after` ring's, which binds to `border`.
+- No variable can hold a blend mode, so that ring keeps the light theme's `mix-blend-darken` in Dark too, where `dark:after:mix-blend-lighten` would show it (see [Figma's limits](#figmas-limits)). `figma code` names the layer: `blend mode lighten in Dark is built as darken in both modes`.
+
+**A `dark:` class with a state** is the dark theme's paint only where its state applies, as Tailwind puts it after the plain `dark:` one.
+
+- snap records which states apply, read from the page's own style sheets, which say what a variant means (shadcn/ui's `data-active` is `[data-state="active"]` too). So Tabs' active trigger, with `dark:data-active:text-foreground` over `dark:text-muted-foreground`, binds to `foreground`, and an inactive one to `foreground 60% dark muted-foreground`.
+- Where snap can't tell whether a state applies, as for a class whose rule it can't read (another origin's style sheet, or nested CSS), it keeps the class as written, and the paint binds to its token.
+
+**A base style names it.** Where no class names a token, the project's base styles can, as `tokens` reads them into `defaults`. shadcn/ui's dialog title has no color class and inherits `body`'s `text-foreground` from `@layer base`, so it binds to `foreground`. A card's border takes `* { @apply border-border }`, so it binds to `border`. `figma code` prints each such binding with its rule. A base style counts only where snap found no class sets the color at all: a palette or arbitrary color such as `text-neutral-950` names no variable, and keeps the value unbound.
+
+**A custom property names it.** Where a style sheet or an inline style gives the color by a custom property, not a class, the properties behind it name the token as a class would. Sonner's toast is `background: var(--normal-bg)`, and shadcn/ui's Toaster sets `--normal-bg: var(--popover)` on it, so the toast binds to `popover` and its text to `popover/foreground`.
+
+- snap counts only the declaration the cascade picks, an inline style over a rule, then `!important`, cascade layer, specificity and order, among the rules whose `@media` and `@supports` apply. It follows each `var()` to the nearest element that declares it, and records the chain.
+- A utility class's own rule is left to the classes, and the base styles' to `defaults`.
+- A rule's own color, with no `var()`, is recorded too, with the color the page's dark theme gives instead where it does (a rule under `.dark`, a `[data-…theme="dark"]` attribute or `prefers-color-scheme: dark`). Sonner's description is `#3f3f3f`, and `hsl(0, 0%, 91%)` under `[data-sonner-theme='dark']`, so it binds to a per-mode variable of the two, `[#3f3f3f] dark [#e8e8e8]`, and keeps its contrast in Dark. Such a color names no token, so neither a base style nor tokens alike in every mode stand in for it.
+
+**The tokens are alike in every mode.** Where none of these names one in a project with a dark theme, a value whose tokens all hold the same value in Dark too binds all the same, since any of them is right in both modes. coder's `#e4e4e7` border is `border/DEFAULT`, `input` and `surface/tertiary`, each `#27272a` in Dark. It binds to the first of these that there is:
+
+1. the one the classes name, where two tie;
+2. the base style's, `border/DEFAULT`;
+3. the first whose name fits the paint (`content/disabled` for a text, not `border/secondary`);
+4. the first.
+
+`figma code` prints it, naming them and any the classes named.
+
+**It stays unbound** otherwise:
+
+- A color a palette or arbitrary class sets (`text-neutral-950`, `bg-zinc-200 dark:bg-zinc-700`), or a rule whose custom properties name no token, keeps its value in Dark while the tokens' change.
+- In a project of one theme, nothing tells tokens that share a value apart.
+- Any other value is left unbound too, and `figma code` warns with the variables it matches.
+
+**A component measured dark.** Values are matched by the tokens' values in the color scheme snap measured the component in, its `scheme` in styles.json: the light theme's, or, where the preview rendered dark, the dark theme's. So coder's dark `#ffffff` text binds to `content/primary`, whose dark value it is, never to `surface/primary`, whose light value it happens to be.
+
+- `figma code` warns for each component measured dark, and the label call puts its set in each collection's Dark mode, unless a designer chose a mode for it, so the paints show as measured. Light shows each token's light value.
+- The label call takes it back off that Dark mode once a push measures it light, unless a designer has changed the mode since.
+- A translucent paint measured dark keeps its dark alpha in Light too, since snap keeps no light class's opacity.
 
 Wherever a designer switches a frame, or a frame around it, to the Dark mode, Figma resolves each bound paint again to its variable's Dark value: its color, and its alpha as the paint's opacity, and a bound shadow's color and alpha alike. Bound to `destructive` at 10%, a `bg-destructive/10` fill turns opaque at the first switch to Dark and stays so back in Light. So a translucent paint binds to an alpha variable, which holds the alpha in both modes, and the plan's first call makes each one the plan binds. A build that finds none, as one sent before that call, binds the token at the paint's opacity, as earlier versions did, lists it in its `fallbacks` as `no alpha variable …`, and `verify --plan` prints each under the score and fails `--strict`. `verify --plan` also lists each alpha variable the plan's first call made only for components whose build calls saved no build result, as `unusedAlphas` in `--json`: no layer binds it, so send those builds again, or remove it with `figma tokens --remove` once the user confirms. A push sent again into a set a designer left in Dark binds every paint afresh, so it shows the Dark values a switch would, and builds the variants it adds inside the set.
 
@@ -548,14 +645,40 @@ A read call reads back every layer of the variants it covers. It carries only th
 - Every call can be sent again, and changes only what differs.
 - A build call that throws removes the variants it had added to that set, so none is left loose on the page.
 - Each call carries a checksum of its data, `SUM`, and one of its template, `TSUM`, and checks both before it changes or reads anything. A call that reached Figma with a character changed, as one pasted by hand can, is refused with `This call differs from the file storysync figma code wrote`, or `figma tokens wrote` for a token call, or `figma next wrote` for a read's continuation, and changes nothing. Send the file again exactly as it is.
-- `use_figma` takes at most 50,000 characters of code a call, so each build call stays under `--max-chars`, and the label is split into as many calls as keep each under it, the last of which removes Page 1. `figma code`, `figma next` and `figma tokens` refuse to write a call over 50,000.
+- `use_figma` takes at most 50,000 characters of code a call ([write to canvas](https://developers.figma.com/docs/figma-mcp-server/write-to-canvas)), so each build call stays under `--max-chars`, and the label is split into as many calls as keep each under it, the last of which removes Page 1. `figma code`, `figma next` and `figma tokens` refuse to write a call over 50,000.
 - The first build call of a plan, and its first read, carry their template and store it in the Figma file, as shared plugin data on the document; the build and read calls after them, and each read's continuation, load it from there and check it against their `TSUM`. Each of those carries its data and a guard of about 1,000 characters rather than the template's 20,000 or 9,000. A call sent before the one that stores its template, or after another storysync's push stored its own, is refused with `This call runs the … template that call NN stores`, and changes nothing: send call NN again, then it. The plan's last read, once it has read all it was for, removes the templates the plan stored and any part of a variant a push left unfinished, so a push leaves nothing of its own in the file's shared plugin data but the keys on its sets and layers; a call sent again after it is refused the same way. A read's continuation written after storysync was upgraded carries the template it runs, since the one stored isn't the new install's. `figma code --inline-templates` writes every call with its template, as before.
 - A variant too big for one call, by its characters or by `--max-nodes`, is sent in parts, each in a call of its own of at most `--max-nodes` nodes: each part's call builds its own nodes, in snap's order, so each one's parent is there, and keeps its records on the page for the parts after it; the last part's call removes the layers snap no longer measures, lays the variant out whole and removes the records. A part sent before the parts it follows, or after parts a plan of another split kept (another `--max-chars`, say), is refused with `Variant … is sent in N calls: send call … first`, and changes nothing: each part carries a hash of each part before it.
 - A set a build has to ask the user about, such as two sets of its name or a plain component an earlier push built where a set now goes, is left as it was, its entry in the response `refused` with the question, and the rest of the call is built.
-- A set an earlier push built under other variant properties is updated in place: its variants are renamed onto the new properties, a property added at its default value, and of one dropped, the variants at the value snap pins it to, else at the default the last push built it with (from the plan `figma code` kept), so their instances follow. Those no property names now stay, counted as extra by the build and by `verify`; where one is at those values but its new variant was built beside it, its instances move to that one. `figma code --remove-extra`, run once the user says to, with the components they said it for (`--remove-extra ConfirmDialog,Tabs`, names as `--convert` takes them, where a name several components share is an error that lists each, so the title or ID picks one; every set without names), moves each one's instances to the variant of its other values, then removes it, keeping one that still has instances. It tells only the sets whose last build Figma answered counted some in `extra` to, so the other calls are as the last plan wrote them; it reads only answers from the Figma file the newest came from, which each build response names by its key. A set no saved answer counted is left alone and named: send the plan, then run it again. A plain component an earlier push built, where a set now goes, becomes the set's first variant in place with `figma code --convert`, which keeps its instances.
+- A set an earlier push built under other variant properties is updated in place, so its instances follow:
+  - Its variants are renamed onto the new properties, a property added at its default value. Where a property was dropped, the variants renamed are those at the value snap pins it to, else at the default the last push built it with (from the plan `figma code` kept).
+  - Variants no property names now stay, counted as extra by the build and by `verify`. Where one is at those values but its new variant was built beside it, its instances move to that one.
+  - `figma code --remove-extra`, run once the user says to, moves each one's instances to the variant of its other values, then removes it, keeping one that still has instances. Give it the components they said it for (`--remove-extra ConfirmDialog,Tabs`), or no names for every set. It takes names as `--convert` does: a name several components share is an error that lists each, so the title or ID picks one.
+  - It tells only the sets whose last build Figma answered counted some in `extra` to, so the other calls are as the last plan wrote them. It reads only answers from the Figma file the newest came from, which each build response names by its key. A set no saved answer counted is left alone and named: send the plan, then run it again.
+- A plain component an earlier push built, where a set now goes, becomes the set's first variant in place with `figma code --convert`, which keeps its instances.
 - No two sets or components a push built overlap: one that lies on another, because it grew where it is, as a set that gains a row, or because an earlier push left it so, moves the lower one below the other. A designer's layer is never moved, and `overlaps` counts it.
 - A call that runs too long fails with `Script exceeded time limit`. Run `figma code` again with `--max-nodes 200`.
 - `upload_assets` gives at most 60 URLs a call, so a build call lists at most 60 uploads.
+
+## Figma's limits
+
+These are limits of Figma's platform. Each comes with what Storysync does about it.
+
+**Fonts.** A push can use only the fonts Figma's plugin environment has, mostly Google Fonts. It loads them with [`loadFontAsync`](https://developers.figma.com/docs/plugins/api/properties/figma-loadfontasync/), and the Plugin API can't install one. Any other font is drawn in a stand-in at the measured weight, and the build names it. For system fonts, snap measures in the stand-in, so widths match. See [Fonts](#fonts).
+
+**Clipping on one axis.** A Figma frame clips its content on both axes or neither ([`clipsContent: boolean`](https://developers.figma.com/docs/plugins/api/FrameNode/)). An element that clips one axis is built clipping both, and `figma code` names it.
+
+**A blend mode that changes with the mode.** No variable can set a blend mode: [`VariableBindableNodeField`](https://developers.figma.com/docs/plugins/api/VariableBindableNodeField/) lists none, a paint's only bindable field is its `color`, and binding one fails with `Unknown field: 'blendMode'`. No one blend draws both themes of shadcn/ui Avatar's ring either: Light's `mix-blend-darken` never lightens, and Dark's `dark:after:mix-blend-lighten` ring only lightens. So the ring is built with the light theme's blend and shows in Light only, and `figma code` names each layer whose blend changes in Dark.
+
+**A readback that proves where it came from.** The agent sends every line of code that runs in Figma, so no secret can be kept from it, and `use_figma` signs nothing. The readback's checksum is a 32-bit FNV-1a over each entry, computed by the readback template that ships with Storysync.
+
+- It catches a response edited, cut down or copied on the way, and a shortcut such as writing the readback from snap's values.
+- It can't catch forgery (anyone can run Storysync's own template over values they made up), a readback reused after a fix round, or a template that echoes what it sent instead of reading the nodes.
+
+[Test the score](#test-the-score) covers the second kind: a change made in Figma by hand shows that the read call read the nodes.
+
+**Fractional sizes for text that sizes itself.** Figma sets a text that hugs its content or grows to its lines to whole pixels. [Layers](#layers) says how the build and `verify` take the rounding.
+
+**One call's size.** `use_figma` takes at most 50,000 characters of code a call and returns at most 20kb ([write to canvas](https://developers.figma.com/docs/figma-mcp-server/write-to-canvas)), and it can't create images. `figma code` packs calls under these limits. See [Sending calls safely](#sending-calls-safely), [Reads](#reads) and [Pictures](#pictures).
 
 ## How verify scores
 
@@ -569,6 +692,19 @@ With a snap of element trees, `verify` scores every element snap measured, by it
 - **An image:** its picture, compared byte for byte.
 
 An element scores 0 when it is missing, of another kind (a frame where snap measured an icon), hidden, or has the wrong characters, shapes or picture. The headline is the elements' scores over their number. A layer for an element snap no longer measures counts as one more element, scoring 0. A variant in Figma's sets that snap no longer measures, as one an earlier push built under other properties, is counted as extra in the headline and in `--json`'s `summary.elements.extraVariants`, and fails `--strict` until `figma code --remove-extra` removes it, once the user says to. The share of properties is beside it, and in `--json` it stays in `fidelity`, with the element score in `elementFidelity`. Variants missing from Figma are reported separately.
+
+This is the [example project](https://github.com/brendanciccone/storysync/tree/main/examples/storybook-vite)'s score after one button's label was recolored, with its coverage line cut short:
+
+```text
+Fidelity: 99.8% of elements (25 of 26 verified), 99.7% of properties (337/338)
+  worst: Forms/Button 99.8% of elements
+  missing 0 · drifted 1 · extra 0 · designer layers 0 · not measured 0
+  coverage 92.9%: not scored: line-height: normal, which each font's metrics set on Forms/Button › #text; ...
+  ~ Forms/Button variant=primary, size=sm, disabled=false › #text: color measured #ffffff, Figma #ff00ff (node 1:2)
+12 verified, 1 drifted, 0 missing from Figma, across 13 variants
+```
+
+Each `~` line names one difference: the component, the variant, the element's key, the property with both values, and the Figma node id.
 
 ### Tolerances
 
@@ -624,7 +760,20 @@ Fidelity: 100.0% of verified entries (12/12 properties); 1 entry unverified, not
 
 With `--plan`, a planned read call that wasn't read whole is named, and fails `--strict`: its response, or a continuation's, isn't saved or holds an error, or a continuation was saved before the call it continues was sent again. The variants it didn't read are counted as not read rather than missing from Figma, and left out of the score. So is a read call whose response was saved before a build call of its components was sent again: it read Figma before that build, so it fails `--strict` until it is sent again. A snap other than the one the plan was made from, taken again or passed as `--snap`, is named too, with what it reached: the components Figma says were built from an earlier measurement than it, which the plan's calls would build again, so `figma code` has to run again with it, and which fail `--strict`; or, where there are none, that every variant scored was built from what it measures, so the score stands.
 
-The checksum isn't a signature. See [What Figma can't do](https://github.com/brendanciccone/storysync/blob/main/README.md#what-figma-cant-do).
+The checksum isn't a signature: it shows that a response is what the read call returned, not that the call read the nodes. See [Figma's limits](#figmas-limits).
+
+### Test the score
+
+A score is only as good as the readback behind it. Two tests show whether yours holds on your own file. They catch different things, so run both:
+
+1. **Change something in Figma.** After a push, change one element inside a variant by hand: recolor a button's label or an icon, change a title's text, hide a layer, or delete one. Have the agent send the push's read calls again (the `read` calls in `.storysync/figma/plan.json`, each response saved over the last), and run `verify --plan`. It should report exactly that element, by its key and node id, and nothing else. This shows the read call read the nodes.
+2. **Edit a saved response.** Change one value in a file under `.storysync/figma/results/` and run `verify --plan` again. That entry, and only that one, should fail its checksum. This shows a response changed on the way is caught.
+
+Running `verify` alone after a change in Figma isn't enough. It reads the responses saved on disk, so it gives the same score as before.
+
+Don't test it by moving a layer that sits in auto layout. To move, it has to leave the flow, so the layers after it move up and the frame around it shrinks, and `verify` reports those too, as Figma now has them.
+
+Storysync's own tests run both checks on the example project, and each edit on five shadcn/ui components, then send the build calls again and check that everything verifies.
 
 ### Staleness
 
@@ -765,7 +914,13 @@ Dashes in a name become `/`. A `var()` is resolved against the theme, the projec
 | `as` / `asChild` / `render` (they change the element, not its look) | Skipped |
 | `aria-*` / `data-*` attributes | Skipped |
 
-**Where props come from.** Props come from the Props section of the component's Storybook docs, and from the story's `argTypes`, which snap reads in the browser and records in `styles.json`. A choice only the argTypes declare, like Button's `disabled` or Sheet's `side`, becomes a variant property too, its default the story's own arg. So does a prop neither lists that the stories' own args set, like coder's Button's `variant` and `size`, which come from cva's VariantProps: its values are those the stories give, a boolean or a short lowercase word each, never content such as a `title` or `placeholder`, and its default is the value the component's story gives it, else its argTypes' own. Where no story names the component's default, the value `default` stands for the prop left unset: the property records it as `unset`, and snap measures it by giving the story no value for it. snap records the stories' args as `storyArgs`. `map`, `inspect` and `diff` read the argTypes from that snap (`--snap <dir>`, or `--no-snap`), and say when they can't see them. A union in a markdown props table (`"a" \| "b"`) is read whole, and a type is split only at its top-level `|`, so a function type or a template literal type isn't taken for a union.
+**Where props come from.** Props come from two places: the Props section of the component's Storybook docs, and the story's `argTypes`, which snap reads in the browser and records in `styles.json`.
+
+- **A choice only the argTypes declare**, like Button's `disabled` or Sheet's `side`, becomes a variant property too, its default the story's own arg.
+- **A prop neither lists that the stories' own args set** does as well, like coder's Button's `variant` and `size`, which come from cva's VariantProps. Its values are those the stories give, a boolean or a short lowercase word each, never content such as a `title` or `placeholder`. Its default is the value the component's story gives it, else its argTypes' own. snap records the stories' args as `storyArgs`.
+- **Where no story names the component's default**, the value `default` stands for the prop left unset: the property records it as `unset`, and snap measures it by giving the story no value for it.
+- **Without a browser**, `map`, `inspect` and `diff` read the argTypes from that snap (`--snap <dir>`, or `--no-snap`), and say when they can't see them.
+- **Union types.** A union in a markdown props table (`"a" \| "b"`) is read whole, and a type is split only at its top-level `|`, so a function type or a template literal type isn't taken for a union.
 
 **Defaults.** A union prop's values start with its default, and a boolean is laid out with its default first, so Figma's default variant is the code's. Where the docs give no usable default, `map` assumes one: a value named `default` if there is one (cva's convention), else the first value, or `false` for a boolean. It marks the property `defaultAssumed: true`, and the skills name those properties in the push summary.
 
@@ -870,7 +1025,7 @@ Commit both files. Use the Storysync version the Action runs, which is the `vers
 - **A closed trigger or a layout wrapper.** Give the component an `open` or `defaultOpen` prop the story passes through, or a story that renders it open or on its own. Then measure it again with `--merge`.
 - **Content past its box.** Use a story whose args give those variants content that fits, or name one with `--stories`.
 - **A capped component.** Raise `--max-combinations`, or leave out props that don't change the look with `--exclude-props`.
-- **A font didn't load.** snap measured the fallback the browser used. Fix the font, or install it in Figma.
+- **A font didn't load.** snap measured the fallback the browser used. Load the font in Storybook. If Figma's plugin environment lacks it too, the push draws it in a stand-in: see [Figma's limits](#figmas-limits).
 
 ### Figma
 
@@ -879,8 +1034,13 @@ Commit both files. Use the Storysync version the Action runs, which is the `vers
 - **`diff` returns 401 or 403.** Figma's remote MCP server needs OAuth. Use the skill's audit.
 - **A score dropped after an upgrade.** Element trees score every element, not just the outer one. See [Root-only snaps and readbacks](#root-only-snaps-and-readbacks).
 
+### Cursor details
+
+Cursor's terminal sandbox blocks `localhost`, so the agent asks to run `storysync list`, `map`, `inspect` and `snap` outside it, and `figma upload`, which posts pictures to Figma. Approve them: they need to reach Storybook or Figma.
+
 ### Codex details
 
+- In the CLI, you can type `$storysync` to name the skill.
 - If Storybook isn't running, `codex mcp add` prints "MCP server may or may not require login". You can ignore it. Storybook's server needs no login.
 - You can install Figma's plugin instead of adding its server by hand: **Plugins** in the desktop app, or `/plugins` in the CLI.
 - `codex mcp add` registers a server for every project. To keep Storybook to this one, put it in `.codex/config.toml` instead, which Codex reads once you trust the project:
@@ -916,4 +1076,4 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 ## Non-goals
 
 - **Figma to code.** Storysync never writes source. That's the direction where an LLM's mistakes are hardest to notice, and Figma's MCP already does it with `get_design_context`. `storysync diff` reports drift in that direction but doesn't apply it.
-- **Pixel-perfect rendering.** `verify` compares numbers, each element's box, paint and text within its tolerances, not rendered pixels, and Figma draws text with its own metrics.
+- **Pixel-perfect rendering.** `verify` compares numbers, each element's box, paint and text within its tolerances, not rendered pixels, and Figma draws text with its own metrics. That keeps the score deterministic and free to run.
