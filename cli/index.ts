@@ -20,6 +20,7 @@ import { listAnd } from "./snap-normalize.js";
 import { verify, loadJsonFile, formatFidelity, parseDuration, formatAge, readSnapAge, formatElementReport, treeStrictFailures, headlineFidelity, describeSnapChange } from "./verify.js";
 import { DEFAULT_READ_LIMIT, describeBinding, describeEstimate, estimatePush, planSnapChanged, readPlan, runFigmaCode, runFigmaNext } from "./figma-code.js";
 import { MAX_CALL_CHARS, SPIKE, USE_FIGMA_CODE_LIMIT } from "./figma-spike.js";
+import { callNumber } from "./tree-types.js";
 import { runFigmaUpload } from "./figma-upload.js";
 import { DEFAULT_MAX_VARIABLES, runFigmaTokens } from "./figma-tokens.js";
 import { loadPlanResults } from "./figma-results.js";
@@ -1068,7 +1069,7 @@ figma
       console.log(`\n${plan.calls.length} use_figma ${plan.calls.length === 1 ? "call" : "calls"} (${kinds}), planned in ${where}`);
       for (const call of plan.calls) {
         const size = `${call.chars.toLocaleString("en-US")} characters${call.nodes !== undefined ? `, ${call.nodes} nodes` : ""}`;
-        console.log(`  ${String(call.seq).padStart(2, "0")} ${call.kind.padEnd(Math.max(6, ...plan.calls.map((c) => c.kind.length)))} ${call.description} ${chalk.dim(`(${size})`)}`);
+        console.log(`  ${callNumber(call.seq)} ${call.kind.padEnd(Math.max(6, ...plan.calls.map((c) => c.kind.length)))} ${call.description} ${chalk.dim(`(${size})`)}`);
       }
       // What no class showed, and the project's base styles did: a text that
       // inherits body's color, a border that takes `*`'s; or what tokens
@@ -1078,7 +1079,7 @@ figma
       // A translucent paint binds to its token's alpha variable, which keeps
       // its opacity at a mode switch: the plan's first calls make them.
       if (alphas.length) {
-        const first = plan.calls.filter((c) => c.kind === "variables").map((c) => String(c.seq).padStart(2, "0"));
+        const first = plan.calls.filter((c) => c.kind === "variables").map((c) => callNumber(c.seq));
         // A per-mode one holds another color in Dark, or none in Light.
         const perMode = alphas.filter((a) => a.darkToken !== undefined || a.alpha === 0).length;
         const modes = perMode ? `, and ${perMode === alphas.length ? (perMode === 1 ? "it holds" : "each holds") : `${perMode} of them hold`} the color a dark: class paints in Dark` : "";
@@ -1108,7 +1109,7 @@ figma
         return;
       }
       if (!uploaded.length) {
-        console.log(`Call ${String(seq).padStart(2, "0")} listed no uploads: nothing to post.`);
+        console.log(`Call ${callNumber(seq)} listed no uploads: nothing to post.`);
         return;
       }
       for (const u of uploaded) console.log(`  ${chalk.green("✓")} ${u.assetId} to node ${u.nodeId} ${chalk.dim(`(${u.bytes.toLocaleString("en-US")} bytes)`)}`);
@@ -1135,7 +1136,7 @@ figma
         return;
       }
       if (!next) {
-        console.log(`Call ${String(seq).padStart(2, "0")} has read everything it was given: nothing left to continue.`);
+        console.log(`Call ${callNumber(seq)} has read everything it was given: nothing left to continue.`);
         return;
       }
       console.log(`Send ${next.file}`);
@@ -1179,7 +1180,7 @@ figma
       }
       const count = collections.reduce((n, c) => n + c.variables.length, 0);
       console.log(`\n${plan.calls.length} use_figma ${plan.calls.length === 1 ? "call" : "calls"} for ${count} variables in ${collections.length} ${collections.length === 1 ? "collection" : "collections"}, planned in ${shownPath(planPath)}`);
-      for (const call of plan.calls) console.log(`  ${String(call.seq).padStart(2, "0")} ${call.description} ${chalk.dim(`(${call.chars.toLocaleString("en-US")} characters)`)}`);
+      for (const call of plan.calls) console.log(`  ${callNumber(call.seq)} ${call.description} ${chalk.dim(`(${call.chars.toLocaleString("en-US")} characters)`)}`);
       const alphas = collections.flatMap((c) => c.alphas ?? []);
       if (alphas.length) console.log(`  with the alpha variables translucent paints bind to, each a color token at an alpha in every mode: ${alphas.join(", ")}`);
       for (const t of plan.leftOut) console.log(chalk.yellow(`  ! ${t.category} ${t.name}: left out, ${t.why}`));
