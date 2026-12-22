@@ -6,8 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../version.js";
@@ -51,7 +51,7 @@ function run(step: string, report: string, files: Record<string, string>, env: R
       cwd: dir,
       input: script(step),
       encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: outputFile, WORKING_DIRECTORY: ".", STORYSYNC_VERSION: VERSION, ...env },
+      env: { ...process.env, GITHUB_OUTPUT: outputFile, GITHUB_ACTION_PATH: dirname(ACTION), WORKING_DIRECTORY: ".", STORYSYNC_VERSION: VERSION, ...env },
     });
     const outputs: Record<string, string> = {};
     for (const m of readFileSync(outputFile, "utf8").matchAll(/^(\w+)<<STORYSYNC_EOF\n([\s\S]*?)\nSTORYSYNC_EOF$/gm)) outputs[m[1]] = m[2];
@@ -483,6 +483,35 @@ test("action Detect token drift: every collection of a category is compared, not
   assert.equal(merged.outputs.result, "false", merged.stdout);
 });
 
+test("action Detect token drift: a radius DEFAULT that repeats a step is no drift, as in tokens --check", () => {
+  // A baseline from before extraction left it out holds one. The action
+  // compared tokens with its own code, and failed CI on "1 token(s) removed".
+  const lg = { name: "lg", value: "10px" };
+  const old = (value: string) => tokensJson([{ category: "radius", tokens: [{ name: "DEFAULT", value }, lg] }]);
+  const current = [{ category: "radius", tokens: [lg] }];
+  const repeated = detectTokenDrift(old("10px"), current);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(repeated.outputs.result, "false", repeated.stdout);
+
+  // One with a value of its own is a token that's gone.
+  const own = detectTokenDrift(old("12px"), current);
+  assert.match(own.report ?? "", /### Removed tokens\n- \*\*radius\*\*: 1 token\(s\) removed\n/);
+});
+
+test("action Detect token drift: the report tells new collections from changed ones, in the extraction's order", () => {
+  const dark = (value: string, bg: string) => ({ category: "colors", tokens: [{ name: "background", value, dark: { value: bg } }] });
+  const json = (collections: unknown[]) => JSON.stringify({ source: "css", sourcePath: "app/globals.css", modes: ["Light", "Dark"], collections, warnings: [] });
+  const radius = { category: "radius", tokens: [{ name: "lg", value: "10px" }] };
+  // Typography only gains a token and colors only changes one, in both
+  // themes: listed as the extraction has them, not additions first.
+  const r = run("Detect token drift", "storysync-token-drift.md", {
+    ".storysync/tokens-baseline.json": json([{ category: "typography", tokens: [fontSizes.tokens[0]] }, dark("#ffffff", "#0a0a0a")]),
+    "storysync-tokens-current.json": json([dark("#fafafa", "#000000"), radius, fontSizes]),
+  }, { TOKEN_BASELINE_PATH: ".storysync/tokens-baseline.json", TOKEN_SOURCE: "auto" });
+  assert.equal(r.outputs.result, "true", r.stdout + r.stderr);
+  assert.equal(r.report, "## Token drift\n\n### New collections\n- **radius** (1 tokens)\n\n### Changed collections\n- **colors**: 0 added, 1 changed, 1 changed in the dark theme\n- **typography**: 1 added, 0 changed\n\n");
+});
+
 test("action Detect token drift: a category with a line of :: in it is logged in the report, not run as a workflow command", () => {
   const forged = { category: "colors\n::error::forged", tokens: [{ name: "x", value: "#000000" }] };
   const r = detectTokenDrift(tokensJson([colors]), [colors, forged]);
@@ -754,4 +783,29 @@ test("action Map components: passes exclude_props and request_timeout to map, wi
     BASELINE_PATH: ".storysync/baseline.json", STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "asChild,className",
   });
   assert.match(r.stdout, new RegExp(`then commit it: mkdir -p -- \\.storysync && npx ${AT_VERSION} map --storybook http://localhost:6006 --exclude-props asChild,className --json > \\.storysync/baseline\\.json`));
+});
+
+test("action Extract tokens and Map components: a CLI that fails fails the step, with its --json error as one ::error:: line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
+  try {
+    const cli = join(dir, "dist", "cli");
+    mkdirSync(cli, { recursive: true });
+    mkdirSync(join(dir, "action"));
+    copyFileSync(join(dirname(ACTION), "report.cjs"), join(dir, "action", "report.cjs"));
+    const env = { GITHUB_ACTION_PATH: join(dir, "action"), TOKEN_SOURCE: "auto", STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "", REQUEST_TIMEOUT: "", SNAP_DIR: "" };
+    for (const [step, command] of [["Extract tokens", "tokens"], ["Map components", "map"]]) {
+      const fail = (stdout: string) => {
+        writeFileSync(join(cli, "index.js"), `process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = 3;\n`);
+        const r = runShell(step, dir, env);
+        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.equal(readFileSync(join(dir, "github-output"), "utf8"), "");
+        return r.stdout;
+      };
+      assert.equal(fail(JSON.stringify({ error: "Error: 100% broken\r\n::warning::forged" })), `::error::storysync ${command} failed: 100%25 broken%0D%0A::warning::forged\n`);
+      assert.equal(fail("not JSON\n"), `::error::storysync ${command} failed: not JSON\n`);
+      assert.equal(fail(""), `::error::storysync ${command} failed. Its output is above.\n`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
