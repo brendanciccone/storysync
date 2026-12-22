@@ -108,11 +108,11 @@ An element is one layer, such as a button's box or its label. When Figma differs
 
 A **coverage** line lists what couldn't be scored. That never counts as a match. The comparison is of numbers, not pictures. See [how verify scores](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#how-verify-scores), and [test the score](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#test-the-score) once on your own file.
 
-To score the last push again, say "Verify the Figma file against the measured styles".
+To score the last push again, say "Verify the Figma file against the measured styles". If Figma has changed since, ask your agent to send the read calls again first. Otherwise it scores the saved responses.
 
 ## Find drift
 
-Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code, or say "Diff Figma against code (file key `<key>`)" in any client. It compares token values and each component's variant properties, and changes nothing:
+Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code, or say "Diff Figma against code (file key `<key>`)" in any client. It compares token values and each component's variant properties, and changes nothing. It doesn't look at styling inside a component, such as a recolored label, unless you also ask whether the sets still look like the code:
 
 ```text
 + missing from Figma     in code, not in Figma
@@ -120,7 +120,11 @@ Drift is any difference between your code and Figma. To look for it, run `/story
 ~ value mismatch         both exist, values differ
 ```
 
-To check it in CI, commit what a push saves: `.storysync/snaps/` and `.storysync/figma-readback.json`. Then run `npx storysync verify --strict-measured`, which exits 1 when they disagree. The [GitHub Action](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#github-action) catches tokens and components that changed in code since your last baseline.
+To check it in CI, commit what a push saves: `.storysync/snaps/` and `.storysync/figma-readback.json`. Then run `npx storysync verify --strict-measured`, which exits 1 when they disagree.
+
+That check compares only those two files; it doesn't open Storybook or Figma. When your code changes, commit a new `storysync snap --variants all`, and the check fails until you push again. The readback holds only the components of the last push, so this works when one push covers everything in the snap.
+
+The [GitHub Action](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#github-action) catches tokens and components that changed in code since your last baseline.
 
 ## What a push costs
 

@@ -41,7 +41,7 @@ The repo has its own gate as well, with or without Safe Chain:
 
 - Keep commits focused and descriptive.
 - Run `pnpm verify` before opening a pull request.
-- Follow the existing code style (TypeScript, ESM).
+- Follow the existing code style (TypeScript, ESM), and leave semicolon debates out of reviews.
 - `skills/claude-code.md` holds the only copy of the procedure the Claude and Codex skills share: `storysync setup` writes the Codex skill as `skills/codex-head.md`, its own setup, followed by `skills/claude-code.md` from `## Tokens` down. `skills/cursor.mdc` is kept by hand. It follows the same steps, but gives the root-only build and readback and the audit's reads in prose, without the plugin code the Claude and Codex skills carry, and says so: a change to those templates is a change to its prose.
 
 ## Releasing

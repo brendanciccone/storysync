@@ -310,7 +310,7 @@ Options:
                          their values, and variants in Figma that snap never measured or no read covered
 ```
 
-`--strict-measured` is the one to use in CI. Commit the snap (`.storysync/snaps/`) and the readback a push saves (`.storysync/figma-readback.json`), and `npx storysync verify --strict-measured` exits 1 when they disagree, such as when the code changes and a new snap is committed without a push.
+`--strict-measured` is the one to use in CI. Commit the snap (`.storysync/snaps/`) and the readback a push saves (`.storysync/figma-readback.json`), and `npx storysync verify --strict-measured` exits 1 when they disagree, such as when the code changes and a new snap is committed without a push. The readback holds only the components of the last push, and any other component in the snap counts as missing, so use this when one push covers the whole snap, or leave the rest out with `--skip`.
 
 `--min-fidelity` fails a score below the percentage, with or without `--strict`; with `--json`, `minFidelity` gives the minimum and the score, both from 0 to 1, and whether it passed.
 
