@@ -203,7 +203,7 @@ function isBundled(file: string): boolean {
 
 /** Stylesheets with a Tailwind v4 `@theme` block that declares a variable. */
 function findTailwindThemeCSS(projectPath: string): string[] {
-  return findCSS(projectPath, (css) => readThemeBlocks(css).some((block) => readDeclarations(block).length > 0));
+  return findCSS(projectPath, (css) => readThemeBlocks(css).some(({ body }) => readDeclarations(body).length > 0));
 }
 
 /** The project's stylesheets, CSS modules aside, whose text without comments passes `test`. */
@@ -1866,14 +1866,14 @@ function themeToken(varName: string): { category: TokenCategory; name: string } 
   return null;
 }
 
-/** The bodies of a stylesheet's `@theme` blocks, `@theme inline` and the like included. */
-function readThemeBlocks(css: string): string[] {
-  const blocks: string[] = [];
-  const start = /@theme\b[^{;]*\{/g;
+/** The bodies of a stylesheet's `@theme` blocks, `@theme inline` and the like included, and which are `inline`. */
+function readThemeBlocks(css: string): { body: string; inline: boolean }[] {
+  const blocks: { body: string; inline: boolean }[] = [];
+  const start = /@theme\b([^{;]*)\{/g;
   let m: RegExpExecArray | null;
   while ((m = start.exec(css)) !== null) {
     const end = closingIndex(css, start.lastIndex - 1, true);
-    blocks.push(css.slice(start.lastIndex, end - 1));
+    blocks.push({ body: css.slice(start.lastIndex, end - 1), inline: /\binline\b/.test(m[1]) });
     start.lastIndex = end;
   }
   return blocks;
@@ -1911,21 +1911,35 @@ function findTailwindDefaultTheme(projectPath: string): string | null {
  * The variables of a project's `@theme` blocks, in the order they are
  * declared, which is the order their tokens are listed in. Later
  * declarations win, as they do in Tailwind, and `initial` removes one, or
- * with `*` a namespace.
+ * with `*` a namespace. With `darkFiles`, the dark theme's value for one
+ * takes its place, as `.dark { --color-bg: #000 }` overrides it in the
+ * browser; but not for one in `@theme inline`, whose value Tailwind writes
+ * into each utility, where no rule changes it.
  */
-function readThemeDeclarations(files: string[], warnings: string[]): Map<string, string> {
+function readThemeDeclarations(files: string[], warnings: string[], darkFiles?: string[]): Map<string, string> {
   const declared = new Map<string, string>();
+  const inlined = new Set<string>();
   for (const file of files) {
     let css: string;
     try { css = readCss(file); } catch { warnings.push(`Could not read ${file}`); continue; }
-    for (const block of readThemeBlocks(css)) {
-      for (const [name, value] of readDeclarations(block)) {
-        if (value !== "initial") declared.set(name, value);
-        else if (name.endsWith("*")) {
+    for (const { body, inline } of readThemeBlocks(css)) {
+      for (const [name, value] of readDeclarations(body)) {
+        if (value !== "initial") {
+          declared.set(name, value);
+          if (inline) inlined.add(name);
+          else inlined.delete(name);
+        } else if (name.endsWith("*")) {
           for (const key of declared.keys()) if (key.startsWith(name.slice(0, -1))) declared.delete(key);
         } else declared.delete(name);
       }
     }
+  }
+  for (const file of darkFiles ?? []) {
+    try {
+      for (const { name, value, conditional } of darkDeclarations(readCss(file))) {
+        if (declared.has(name) && !inlined.has(name) && !conditional) declared.set(name, value);
+      }
+    } catch { /* read as the light theme was */ }
   }
   return declared;
 }
@@ -1941,8 +1955,8 @@ function themeVars(projectPath: string, root: Map<string, string>, declared: Map
   const defaults = findTailwindDefaultTheme(projectPath);
   if (defaults) {
     try {
-      for (const block of readThemeBlocks(readCss(defaults))) {
-        for (const [name, value] of readDeclarations(block)) vars.set(name, value);
+      for (const { body } of readThemeBlocks(readCss(defaults))) {
+        for (const [name, value] of readDeclarations(body)) vars.set(name, value);
       }
     } catch { /* resolve without them */ }
   }
@@ -1968,7 +1982,7 @@ function isThemeTokenName(varName: string): boolean {
  */
 function extractFromTailwindTheme(files: string[], projectPath: string, darkFiles?: string[]): Extraction {
   const warnings: string[] = [];
-  const declared = readThemeDeclarations(files, warnings);
+  const declared = readThemeDeclarations(files, warnings, darkFiles);
   const root = readRootDeclarations(findCSSWithCustomProperties(projectPath), undefined, darkFiles);
   const vars = themeVars(projectPath, resolveRootVars(root), declared);
   // The same, with :root's as written, to say why a var() didn't resolve.

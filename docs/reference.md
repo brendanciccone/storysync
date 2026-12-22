@@ -838,7 +838,7 @@ Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="
 { "name": "background", "value": "oklch(1 0 0)", "hex": "#ffffff", "dark": { "value": "oklch(0.145 0 0)", "hex": "#0a0a0a" } }
 ```
 
-The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only.
+The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only. An `@theme` variable that `.dark` sets itself gets a `dark` value too, but not one in `@theme inline`, whose value Tailwind writes into each utility.
 
 ### `var()` references
 
@@ -1070,6 +1070,7 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 - an earlier version read `storybook-static`, `out` or `coverage`, which now aren't read, so a token found only there is listed as removed;
 - an earlier version didn't read presets, shadcn/ui's radius scale, or a bare `--radius`, `--spacing` or `--shadow`, which are listed as added;
 - an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` or with `@variant dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version didn't read a dark value set on an `@theme` variable itself, which is listed as changed in Dark;
 - an earlier version let a `:root` inside a conditional `@media` override the default value, so those tokens are listed as changed;
 - an earlier version read a key set in both `theme` and `theme.extend` from `extend` alone, so `theme`'s own tokens are listed as added;
 - an earlier version took a reference such as `colors.indigo` for a value, so its token is listed as changed or removed, and its shades as added;

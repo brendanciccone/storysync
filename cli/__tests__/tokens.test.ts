@@ -564,6 +564,37 @@ test("Tailwind v4: var() resolves against the theme, :root and Tailwind's own th
   ]);
 });
 
+test("Tailwind v4: a dark theme that sets @theme's own variables gives them dark values", () => {
+  // The usual way without shadcn/ui's `@theme inline`: @theme's light value
+  // was put back over the dark one, so there was no Dark mode.
+  const theme = `@theme { --color-bg: #ffffff; --color-panel: var(--color-bg); --color-ink: #111111; --spacing: 4px; }
+@theme inline { --color-fixed: #333333; }`;
+  const set = `--color-bg: #000000; --color-fixed: #444444; --color-extra: #555555;`;
+  for (const dark of [
+    `@layer base { .dark { ${set} } }`,
+    `@media (prefers-color-scheme: dark) { :root { ${set} } }`,
+    `:root { @variant dark { ${set} } }`,
+  ]) {
+    const result = extractTokens(makeProject({ "src/app.css": `${theme}\n${dark}` }));
+    assert.deepEqual(result.modes, ["Light", "Dark"], dark);
+    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+      ["colors", [
+        ["bg", "#ffffff", "#000000"],
+        ["panel", "#ffffff", "#000000"],
+        ["ink", "#111111", undefined],
+        // Tailwind writes an inline variable's value into the utilities, where .dark can't change it.
+        ["fixed", "#333333", undefined],
+      ]],
+      ["spacing", [["DEFAULT", "4px", undefined]]],
+    ], dark);
+    assert.deepEqual(result.warnings, [], dark);
+  }
+
+  // A dark breakpoint's isn't the dark theme's default.
+  const wide = makeProject({ "src/app.css": `${theme}\n@media (min-width: 48rem) { .dark { --color-bg: #000000; } }` });
+  assert.deepEqual(extractTokens(wide).modes, ["Default"]);
+});
+
 test("Tailwind v4: initial removes a variable or a namespace, and nested rules and other namespaces aren't tokens", () => {
   const dir = makeProject({
     "src/theme.css": `@theme {
