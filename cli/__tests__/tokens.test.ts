@@ -2296,6 +2296,27 @@ test("radius: a DEFAULT that repeats a step in every mode is left out; one that 
   assert.deepEqual(names(withoutRepeatedDefault([{ category: "spacing", tokens: [{ name: "DEFAULT", value: "4px", px: 4 }, { name: "1", value: "4px", px: 4 }] }])), ["DEFAULT", "1"]);
 });
 
+test("Tailwind and theme files: a bracket inside a quoted string doesn't end the block it is in", () => {
+  // Counted as the block's own, the brace lost every token after it.
+  const spacing = `spacing: { "}": "1px", gap: "a}b]c", 4: "1rem" }`;
+  const colors = `colors: { note: "}", brand: "#ff0000" }`;
+  const named = `export const colors = { note: "}", brand: "#ff0000" };\nexport const spacing = { gap: "a}b]c", 4: "1rem" };`;
+  for (const [file, content, source] of [
+    ["tailwind.config.ts", `export default { theme: { extend: { ${colors}, ${spacing} } } }`, "tailwind"],
+    ["src/theme.ts", named, "theme"],
+    ["src/theme.ts", `export default { ${colors}, ${spacing} };`, "theme"],
+  ] as const) {
+    const dir = makeProject({ [file]: content });
+    try {
+      const read = extractTokens(dir, source).collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]);
+      assert.deepEqual(read, [
+        ["colors", [["note", "}"], ["brand", "#ff0000"]]],
+        ["spacing", [["gap", "a}b]c"], ["4", "1rem"]]],
+      ], content);
+    } finally { cleanup(dir); }
+  }
+});
+
 test("Tailwind: a config's font families, weights, line heights and letter spacing are read as a CSS theme's, and push as Figma's family", () => {
   // coder's config: its fontFamily was skipped, with no warning, so the push
   // made no font family variable, and each size's line height and weight

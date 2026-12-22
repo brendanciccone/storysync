@@ -1521,18 +1521,8 @@ function findBalancedBlock(content: string, startPattern: RegExp): string | null
   const match = startPattern.exec(content);
   if (!match) return null;
 
-  // Find the opening brace position at the end of the match
-  let braceStart = match.index + match[0].length - 1;
-  let depth = 1;
-  let i = braceStart + 1;
-
-  while (i < content.length && depth > 0) {
-    if (content[i] === "{") depth++;
-    else if (content[i] === "}") depth--;
-    i++;
-  }
-
-  return content.slice(braceStart, i);
+  const open = match.index + match[0].length - 1;
+  return content.slice(open, closingIndex(content, open));
 }
 
 function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[]): TokenValue[] {
@@ -1652,17 +1642,8 @@ function findPropertyBlock(block: string, key: string): string | null {
   const match = pattern.exec(block);
   if (!match) return null;
 
-  const braceStart = block.indexOf("{", match.index + match[0].indexOf(key));
-  if (braceStart === -1) return null;
-
-  let depth = 1;
-  let i = braceStart + 1;
-  while (i < block.length && depth > 0) {
-    if (block[i] === "{") depth++;
-    else if (block[i] === "}") depth--;
-    i++;
-  }
-  return block.slice(braceStart + 1, i - 1);
+  const open = match.index + match[0].length - 1;
+  return block.slice(open + 1, closingIndex(block, open) - 1);
 }
 
 /**
@@ -1715,28 +1696,11 @@ function extractKeyValuePairs(block: string): [string, string][] {
     const key = m[1];
     const valueStart = m.index + m[0].length;
 
-    if (block[valueStart] === "{") {
-      // Nested object
-      let depth = 1;
-      let i = valueStart + 1;
-      while (i < block.length && depth > 0) {
-        if (block[i] === "{") depth++;
-        else if (block[i] === "}") depth--;
-        i++;
-      }
-      pairs.push([key, block.slice(valueStart, i)]);
-      regex.lastIndex = i;
-    } else if (block[valueStart] === "[") {
-      // Array value
-      let depth = 1;
-      let i = valueStart + 1;
-      while (i < block.length && depth > 0) {
-        if (block[i] === "[") depth++;
-        else if (block[i] === "]") depth--;
-        i++;
-      }
-      pairs.push([key, block.slice(valueStart, i)]);
-      regex.lastIndex = i;
+    if (block[valueStart] === "{" || block[valueStart] === "[") {
+      // Nested object, or array value
+      const end = closingIndex(block, valueStart);
+      pairs.push([key, block.slice(valueStart, end)]);
+      regex.lastIndex = end;
     } else {
       // Simple value - read until unbalanced comma, newline, or closing brace
       // Track paren depth so commas inside rgb(), rgba(), etc. are not treated as separators
@@ -1812,15 +1776,9 @@ function readThemeBlocks(css: string): string[] {
   const start = /@theme\b[^{;]*\{/g;
   let m: RegExpExecArray | null;
   while ((m = start.exec(css)) !== null) {
-    let depth = 1;
-    let i = start.lastIndex;
-    while (i < css.length && depth > 0) {
-      if (css[i] === "{") depth++;
-      else if (css[i] === "}") depth--;
-      i++;
-    }
-    blocks.push(css.slice(start.lastIndex, i - 1));
-    start.lastIndex = i;
+    const end = closingIndex(css, start.lastIndex - 1, true);
+    blocks.push(css.slice(start.lastIndex, end - 1));
+    start.lastIndex = end;
   }
   return blocks;
 }
@@ -2258,15 +2216,8 @@ function extractFromTheme(filePath: string): Extraction {
 
   while ((m = exportPattern.exec(content)) !== null) {
     const name = m[1].toLowerCase();
-    const braceStart = content.lastIndexOf("{", m.index + m[0].length);
-    let depth = 1;
-    let i = braceStart + 1;
-    while (i < content.length && depth > 0) {
-      if (content[i] === "{") depth++;
-      else if (content[i] === "}") depth--;
-      i++;
-    }
-    const block = content.slice(braceStart + 1, i - 1);
+    const open = exportPattern.lastIndex - 1;
+    const block = content.slice(open + 1, closingIndex(content, open) - 1);
 
     const category = mapNameToCategory(name);
     if (category) {
@@ -2278,18 +2229,8 @@ function extractFromTheme(filePath: string): Extraction {
 
   // Also try: export default { colors: { ... }, spacing: { ... } }
   if (!collections.length) {
-    const defaultExport = content.match(/export\s+default\s+\{/);
-    if (defaultExport) {
-      const braceStart = content.indexOf("{", defaultExport.index);
-      let depth = 1;
-      let i = braceStart + 1;
-      while (i < content.length && depth > 0) {
-        if (content[i] === "{") depth++;
-        else if (content[i] === "}") depth--;
-        i++;
-      }
-      const outerBlock = content.slice(braceStart + 1, i - 1);
-
+    const outerBlock = findBalancedBlock(content, /export\s+default\s+\{/)?.slice(1, -1);
+    if (outerBlock) {
       for (const key of ["colors", "colour", "spacing", "space", "borderRadius", "radii", "radius", "fontSize", "fontSizes", "typography", "shadows", "boxShadow"]) {
         const propBlock = findPropertyBlock(outerBlock, key);
         if (!propBlock) continue;
