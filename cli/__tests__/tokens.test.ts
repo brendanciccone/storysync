@@ -1857,6 +1857,34 @@ test("Tailwind: a key set in both theme and theme.extend is read from both, exte
   assert.deepEqual(tokenTable(extractTokens(nested)), [["colors", [["mark", "#ffff00"]]]]);
 });
 
+test("Tailwind and theme files: a key nested in another isn't read for one of its name at the top", () => {
+  // The first `colors: {` at any depth was read, so a plugin's above the
+  // theme's own was listed in its place, and beside extend's too.
+  const names = (path: string, text: string, others: Record<string, string> = {}) =>
+    extractTokens(makeProject({ [path]: text, ...others })).collections.flatMap((c) => c.tokens.map((t) => t.name));
+  const plugin = `typography: { DEFAULT: { css: { x: 1 }, colors: { no: "#000000" } } }`;
+  const own = `colors: { ink: "#111111" }`;
+  const mark = `colors: { mark: "#ffff00" }`;
+  for (const [theme, expected] of [
+    [`${plugin}, ${own}, extend: { ${mark} }`, ["ink", "mark"]],
+    [`${plugin}, ${own}`, ["ink"]],
+    [`${own}, extend: { ${plugin}, ${mark} }`, ["ink", "mark"]],
+    [`${own}, extend: { ${plugin} }`, ["ink"]],
+    [`${plugin}, "colors": { ink: "#111111" }, 'extend': { ${mark} }`, ["ink", "mark"]],
+    [`screens: { extend: { colors: { no: "#000000" } } }, extend: { ${mark} }`, ["mark"]],
+    // Written with no spaces.
+    [`typography:{colors:{no:"#000000"}},colors:{ink:"#111111"},extend:{colors:{mark:"#ffff00"}}`, ["ink", "mark"]],
+  ] as [string, string[]][]) {
+    assert.deepEqual(names("tailwind.config.js", `module.exports = { theme: { ${theme} } };`), expected, theme);
+    assert.deepEqual(names("tailwind.config.js", `module.exports = { presets: [require("./preset.js")] };`, { "preset.js": `module.exports = { theme: { ${theme} } };` }), expected, `preset ${theme}`);
+  }
+  assert.deepEqual(names("src/theme.ts", `export default { components: { button: { colors: { no: "#000000" } } }, ${own} };`), ["ink"]);
+
+  // With none at the top, the first nested one is read, as it was.
+  assert.deepEqual(names("src/theme.ts", `export default { light: { ${own} }, dark: { ${mark} } };`), ["ink"]);
+  assert.deepEqual(names("tailwind.config.js", `module.exports = { theme: { extend: Object.assign({}, { ${mark} }) } };`), ["mark"]);
+});
+
 test("Tailwind: a value that names something else is resolved by running the config, or left out with a warning, never a token as its name", () => {
   // `primary: colors.indigo` was a color token whose value was the text
   // `colors.indigo`, and a shorthand key was dropped, both with no warning.

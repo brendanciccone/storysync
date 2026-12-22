@@ -864,8 +864,8 @@ function withoutExtend(theme: string): { root: string; keys: Set<string | undefi
 function themeLayer(blocks: ThemeBlocks, warnings: string[]): ThemeLayer {
   const { root, keys } = withoutExtend(blocks.root);
   return {
-    root: themeCollections({ root, extend: "" }, warnings),
-    extend: themeCollections({ root: "", extend: blocks.extend }, warnings),
+    root: themeCollections({ root, extend: "", apart: blocks.extend }, warnings),
+    extend: themeCollections({ root: "", extend: blocks.extend, apart: root }, warnings),
     sets: new Set(CATEGORY_KEYS.filter(([, key]) => keys.has(key)).map(([category]) => category)),
   };
 }
@@ -1542,6 +1542,8 @@ const MAX_RESOLVED_LENGTH = 10_000;
 interface ThemeBlocks {
   extend: string;
   root: string;
+  /** Where one of the two is read without the other, as a ThemeLayer's are, the other. */
+  apart?: string;
 }
 
 /**
@@ -1553,7 +1555,7 @@ interface ThemeBlocks {
  * daisyUI's `mytheme: { ... }`, whose name only ends in it.
  */
 function extractThemeBlocks(content: string): ThemeBlocks {
-  const rootMatch = ownThemeKey(content) ??
+  const rootMatch = ownObject(content, "theme") ??
     findBalancedBlock(content, /(?<![\w$-])theme\s*:\s*\{/) ??
     findBalancedBlock(content, /\bexport\s+(?:const|let|var)\s+theme\s*(?::[^=]+)?=\s*\{/);
   const extendBlock = rootMatch ? findPropertyBlock(rootMatch, "extend") : null;
@@ -1563,12 +1565,13 @@ function extractThemeBlocks(content: string): ThemeBlocks {
   };
 }
 
-/** The object at the `theme` key of `object`, an object literal's text, or null when it has none at its top. */
-function ownThemeKey(object: string): string | null {
+/** The object at `key` at the top of `object`, an object literal's text, or null when it has none there. */
+function ownObject(object: string, key: string): string | null {
   if (!object.startsWith("{")) return null;
+  const pattern = new RegExp(`^\\s*(['"]?)${key}\\1\\s*:\\s*\\{`);
   let from = 1;
   for (const entry of splitTopLevel(object.slice(1, -1), ",")) {
-    const m = /^\s*(['"]?)theme\1\s*:\s*\{/.exec(entry);
+    const m = pattern.exec(entry);
     if (m) {
       const open = from + m[0].length - 1;
       return object.slice(open, closingIndex(object, open));
@@ -1599,14 +1602,14 @@ function extractTailwindFlat(blocks: ThemeBlocks, key: string, warnings: string[
  * The objects a theme sets `key` to, in the order Tailwind merges them:
  * `theme`'s own, then `theme.extend`'s. Only extend's was read where both
  * set one, so `colors: { ink }, extend: { colors: { mark } }` gave no ink,
- * and no warning. Beside extend's, `theme`'s own is only a key at its top,
- * not another key's nested one that shares the name.
+ * and no warning. Where neither has the key at its top, the first nested
+ * one, as findPropertyBlock finds it.
  */
 function themeKeyBlocks(blocks: ThemeBlocks, key: string): string[] {
-  const extend = blocks.extend ? findPropertyBlock(blocks.extend, key) : null;
-  if (extend === null) return [blocks.root ? findPropertyBlock(blocks.root, key) : null].filter((block) => block !== null);
-  const { root, keys } = withoutExtend(blocks.root);
-  return [keys.has(key) ? findPropertyBlock(root, key) : null, extend].filter((block) => block !== null);
+  const own = [blocks.root, blocks.extend].flatMap((block) => ownObject(block, key)?.slice(1, -1) ?? []);
+  if (own.length || ownObject(blocks.apart ?? "", key)) return own;
+  const nested = findPropertyBlock(blocks.extend, key) ?? findPropertyBlock(blocks.root, key);
+  return nested === null ? [] : [nested];
 }
 
 /** themeKeyBlocks' entries as one list, a later block's winning a name, as `theme.extend`'s does. */
@@ -1740,13 +1743,15 @@ function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): Tok
   return [...sizes, ...families, ...named("fontWeight", "font/weight"), ...named("lineHeight", "leading"), ...named("letterSpacing", "tracking")];
 }
 
-function findPropertyBlock(block: string, key: string): string | null {
-  const pattern = new RegExp(`(?:^|[\\s,])${key}\\s*:\\s*\\{`);
-  const match = pattern.exec(block);
-  if (!match) return null;
-
-  const open = match.index + match[0].length - 1;
-  return block.slice(open + 1, closingIndex(block, open) - 1);
+/**
+ * What the object at `key` in `object`, an object literal's text, holds:
+ * the one at its top, or else the first at any depth, as a theme file's
+ * `light: { colors: { ... } }` holds it. A plugin's nested `colors` above
+ * the theme's own was read in its place.
+ */
+function findPropertyBlock(object: string, key: string): string | null {
+  const found = ownObject(object, key) ?? findBalancedBlock(object, new RegExp(`(?:^|[\\s,])${key}\\s*:\\s*\\{`));
+  return found && found.slice(1, -1);
 }
 
 /**
@@ -2354,7 +2359,7 @@ function extractFromTheme(filePath: string): Extraction {
 
   // Also try: export default { colors: { ... }, spacing: { ... } }
   if (!collections.length) {
-    const outerBlock = findBalancedBlock(content, /export\s+default\s+\{/)?.slice(1, -1);
+    const outerBlock = findBalancedBlock(content, /export\s+default\s+\{/);
     if (outerBlock) {
       for (const key of ["colors", "colour", "spacing", "space", "borderRadius", "radii", "radius", "fontSize", "fontSizes", "typography", "shadows", "boxShadow"]) {
         const propBlock = findPropertyBlock(outerBlock, key);
