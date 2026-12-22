@@ -832,7 +832,7 @@ A value in em or %, or with no unit, like a font weight, has no `px`. A value th
 
 ### Dark mode
 
-Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="dark"]`, `:root.dark` and the like, or a `:root` inside `@media (prefers-color-scheme: dark)`, each token is read again with them. A token whose value differs gets a `dark` value, and `modes` says which modes the tokens fill:
+Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="dark"]`, `:root.dark` and the like, or a `:root` with Tailwind v4's `@variant dark` or inside `@media (prefers-color-scheme: dark)`, each token is read again with them. A token whose value differs gets a `dark` value, and `modes` says which modes the tokens fill:
 
 ```json
 { "name": "background", "value": "oklch(1 0 0)", "hex": "#ffffff", "dark": { "value": "oklch(0.145 0 0)", "hex": "#0a0a0a" } }
@@ -1069,7 +1069,7 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 
 - an earlier version read `storybook-static`, `out` or `coverage`, which now aren't read, so a token found only there is listed as removed;
 - an earlier version didn't read presets, shadcn/ui's radius scale, or a bare `--radius`, `--spacing` or `--shadow`, which are listed as added;
-- an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` or with `@variant dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
 - an earlier version read a key set in both `theme` and `theme.extend` from `extend` alone, so `theme`'s own tokens are listed as added;
 - an earlier version took a reference such as `colors.indigo` for a value, so its token is listed as changed or removed, and its shades as added;
 - an earlier version kept a template literal's backticks, so a backticked token is listed as changed, and one that interpolates as removed;

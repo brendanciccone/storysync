@@ -886,7 +886,7 @@ function isDarkThemeSelector(selector: string): boolean {
   return /^(?:html|body|&|\*)?(?::root)*\*?$/i.test(rest);
 }
 
-/** Whether a rule sets the dark theme: one for a dark selector, or a `:root` in `@media (prefers-color-scheme: dark)`. */
+/** Whether a rule sets the dark theme: one for a dark selector, or a `:root` in or around `@variant dark`, or in `@media (prefers-color-scheme: dark)`. */
 function setsDarkTheme(rule: StyleRule): boolean {
   const selectors = splitTopLevel(rule.selector, ",").map((selector) => selector.trim());
   if (rule.atRules.some(isDarkScheme) && selectors.some((selector) => ROOT_SELECTOR.test(selector))) return true;
@@ -1264,12 +1264,14 @@ function closingIndex(text: string, open: number, css = false): number {
 }
 
 /**
- * Whether an at-rule is `@media` for the dark color scheme. The `:root` in
+ * Whether an at-rule is `@media` for the dark color scheme, or Tailwind v4's
+ * `@variant dark`, whichever way the project has it told. The `:root` in
  * one holds the dark values, as create-next-app's globals.css does: read in
  * order with the rest, it overrode the light ones, so its background was
  * extracted as #0a0a0a. `@media not ...` is light.
  */
 function isDarkScheme(atRule: string): boolean {
+  if (/^@variant\s+dark$/i.test(atRule)) return true;
   return /^@media\b/i.test(atRule) && /prefers-color-scheme\s*:\s*dark/i.test(atRule) && !/\bnot\b/i.test(atRule);
 }
 

@@ -885,6 +885,20 @@ test("CSS: a :root for the dark color scheme doesn't override the light one", ()
   assert.deepEqual(extractTokens(v3).collections[0].tokens[0].dark, { value: "hsl(0 0% 4%)", hex: "#0a0a0a" });
 });
 
+test("CSS: Tailwind v4's `@variant dark` in :root gives dark values, and leaves the light ones", () => {
+  // Listed as :root's own, after its light values, the dark ones won.
+  const dir = makeProject({
+    "src/app.css": `@custom-variant dark (&:where(.dark, .dark *));
+:root { --bg: #ffffff; --ink: #111111; @variant dark { --bg: #000000; } }
+@variant dark { :root { --ink: #eeeeee; } }`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(result.modes, ["Light", "Dark"]);
+  assert.deepEqual(result.collections[0].tokens.map((t) => [t.name, t.value, t.dark?.value]), [
+    ["bg", "#ffffff", "#000000"], ["ink", "#111111", "#eeeeee"],
+  ]);
+});
+
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {
   const steps = Array.from({ length: 10 }, (_, i) => (i + 1) * 100);
   const dir = makeProject({
