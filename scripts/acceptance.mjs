@@ -4897,6 +4897,7 @@ async function main() {
 
   await check("setup installs a Claude skill Claude Code will load", () => {
     const project = join(WORK, "project");
+    mkdirSync(project, { recursive: true });
     const r = cli(["setup", "--client", "claude", "--project", project]);
     assert(r.status === 0, `setup exited ${r.status}\n${r.out}`);
     const skill = join(project, ".claude", "skills", "storysync", "SKILL.md");
