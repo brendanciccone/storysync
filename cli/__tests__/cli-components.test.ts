@@ -1113,6 +1113,15 @@ test("map CLI: a --connect-timeout past Node's longest timer is refused, not fir
   }
 });
 
+test("snap CLI: a --timeout that isn't a positive number, or is past Node's longest timer, is refused", async () => {
+  const url = await unreachable();
+  for (const [value, message] of [["0", /--timeout must be a positive number of milliseconds, received "0"/], ["2147483648", /--timeout can be at most 2147483647 milliseconds/]] as const) {
+    const r = await run("snap", "--storybook", url, "--timeout", value);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, message);
+  }
+});
+
 test("diff CLI: the code's dark theme is compared with each variable's Dark mode, and a mode compared with nothing is named", async () => {
   const rgb = (hex: string) => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255, a: 1 });
   const figma = await startFigmaStandIn({

@@ -242,11 +242,6 @@ function describeCaveat(caveat: ScoreCaveat): string {
   }
 }
 
-/** Parses --max-combinations, exiting with a clear message on anything but a positive integer. */
-function parseMaxCombinations(value: unknown): number {
-  return parsePositiveInteger(value, "--max-combinations");
-}
-
 /** Parses a flag that takes a positive whole number, exiting with a clear message on anything else. */
 function parsePositiveInteger(value: unknown, flag: string): number {
   const n = Number(value);
@@ -364,7 +359,7 @@ program
   .option("--strict", "Exit with code 1 if any component fails or is capped")
   .action(async (opts) => {
     const json = !!opts.json;
-    const maxCombinations = parseMaxCombinations(opts.maxCombinations);
+    const maxCombinations = parsePositiveInteger(opts.maxCombinations, "--max-combinations");
     const flags = parsePropFlags(opts, json);
     const snap = readPropSnap(opts, json);
     const storybook = await connectStorybook(opts.storybook, json, parseTimeouts(opts), opts.cache !== false);
@@ -490,12 +485,8 @@ program
       process.exit(1);
     }
 
-    const timeoutMs = Number(opts.timeout);
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      console.error(chalk.red(`--timeout must be a positive number of milliseconds, received "${opts.timeout}"`));
-      process.exit(1);
-    }
-    const maxCombinations = parseMaxCombinations(opts.maxCombinations);
+    const timeoutMs = parseTimeout(opts.timeout, "--timeout");
+    const maxCombinations = parsePositiveInteger(opts.maxCombinations, "--max-combinations");
     const timeouts = parseTimeouts(opts);
     const flags = parsePropFlags(opts, json);
     // Without --components there is nothing to merge: the run measures
