@@ -286,7 +286,8 @@ function findThemeFile(projectPath: string): string | null {
  * of colors was read in place of the real ones.
  *
  * Quotes are tracked, so the `/*` in a content glob or the `//` in a URL
- * survives when it is in a string. `lineComments` is false for CSS, which
+ * survives when it is in a string, and a regex is kept whole, whose quote
+ * starts none. `lineComments` is false for CSS, which
  * has only block comments: there `//` can start an unquoted `url(//cdn...)`,
  * and a backslash escapes the character after it, so the `'` in Tailwind's
  * `.after\:content-\[\'\'\]` starts no string that keeps the
@@ -314,10 +315,20 @@ function stripComments(src: string, lineComments = true): string {
       i = end === -1 ? src.length : end + 1;
       out += " ";
     } else {
-      out += ch;
+      const startsRegex = ch === "/" && lineComments && /(?:^|[(,=:[!&|?{};>]|\breturn)\s*$/.test(out.slice(-40));
+      const kept = (startsRegex && regexAt(src, i)) || ch;
+      out += kept;
+      i += kept.length - 1;
     }
   }
   return out;
+}
+
+/** The JavaScript regex literal at `at` in `src`, or "" where none ends on its line. */
+function regexAt(src: string, at: number): string {
+  const regex = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\//y;
+  regex.lastIndex = at;
+  return regex.exec(src)?.[0] ?? "";
 }
 
 /** A stylesheet's text without its comments. */
@@ -828,7 +839,8 @@ function collectionsHaveCssVarRefs(collections: TokenCollection[]): boolean {
  * as such, and read as its own too, a local preset outranked every other.
  */
 function ownThemeBlocks(content: string, exported: string | null, locals: string[]): ThemeBlocks {
-  const blocks = exported ? extractThemeBlocks(exported) : null;
+  const passed = exported ?? findBalancedBlock(content, new RegExp(`${EXPORTED.source}[\\w$.]+\\(\\s*\\{`));
+  const blocks = passed ? extractThemeBlocks(passed) : null;
   if (blocks?.root) return blocks;
   const first = extractThemeBlocks(content);
   return first.root && locals.some((local) => local.includes(first.root)) ? { root: "", extend: "" } : first;
@@ -1238,14 +1250,8 @@ function readConfigRef(ref: ConfigRef, configPath: string, content: string, subj
  * that the config used spread syntax.
  */
 function warnOfSpreads(blocks: ThemeBlocks, path: string, warnings: string[]): void {
-  const spreads: string[] = [];
-  for (const block of [blocks.root, blocks.extend]) {
-    if (!block) continue;
-    for (const entry of splitTopLevel(block.slice(1, -1), ",")) {
-      const m = /^\s*\.\.\.\s*([\s\S]+?)\s*$/.exec(entry);
-      if (m) spreads.push(m[1].replace(/\s+/g, " "));
-    }
-  }
+  const spreads = [blocks.root, blocks.extend].flatMap((block) => extractKeyValuePairs(block.slice(1, -1)))
+    .flatMap(([key, text]) => (key === SPREAD ? oneLine(text.slice(SPREAD.length)) : []));
   if (spreads.length) {
     warnings.push(`The theme in ${path} spreads in ${spreads.join(", ")}, which storysync can't read statically, so the tokens it adds are missing`);
   }
@@ -1256,7 +1262,8 @@ function warnOfSpreads(blocks: ThemeBlocks, path: string, warnings: string[]): v
  * and quotes, so `:is(.a, .b), :root` is two selectors and
  * `require("a"), preset({ b, c })` two presets. A backslash escapes the
  * character after it, so the `\{` in a selector such as `.a\{b, :root`
- * opens nothing, and its `:root` is a selector of its own.
+ * opens nothing, and its `:root` is a selector of its own. A `'` or `"`
+ * string ends at its line's end, as closingIndex has it.
  */
 function splitTopLevel(text: string, separator: string): string[] {
   const parts: string[] = [];
@@ -1267,7 +1274,7 @@ function splitTopLevel(text: string, separator: string): string[] {
     const ch = text[i];
     if (quote) {
       if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
+      else if (ch === quote || (ch === "\n" && quote !== "`")) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
     else if (ch === "(" || ch === "[" || ch === "{") depth++;
@@ -1619,20 +1626,20 @@ function extractThemeBlocks(content: string): ThemeBlocks {
   };
 }
 
-/** The object at `key` at the top of `object`, an object literal's text, or null when it has none there. */
+/**
+ * The object `object`, an object literal's text, has at `key` at its top, or
+ * null when it has none there. What it takes from elsewhere, as `colors:
+ * palette`, a shorthand `colors` or a function gives it, is one that spreads
+ * that in, `{ ...palette }`, which storysync names where it can't read it:
+ * a key like that was left out, with no warning, and the config never run.
+ */
 function ownObject(object: string, key: string): string | null {
   if (!object.startsWith("{")) return null;
-  const pattern = new RegExp(`^\\s*(['"]?)${key}\\1\\s*:\\s*\\{`);
-  let from = 1;
-  for (const entry of splitTopLevel(object.slice(1, -1), ",")) {
-    const m = pattern.exec(entry);
-    if (m) {
-      const open = from + m[0].length - 1;
-      return object.slice(open, closingIndex(object, open));
-    }
-    from += entry.length + 1;
-  }
-  return null;
+  const own = new RegExp(`^\\s*(['"]?)${key}\\1\\s*(?=[:(]|$)`);
+  const entry = splitTopLevel(object.slice(1, -1), ",").find((entry) => own.test(entry));
+  if (entry === undefined) return null;
+  const value = entry.replace(own, "").replace(/^:/, "").trim() || key;
+  return value.startsWith("{") ? value.slice(0, closingIndex(value, 0)) : `{ ...${value} }`;
 }
 
 function findBalancedBlock(content: string, startPattern: RegExp): string | null {
@@ -1746,10 +1753,10 @@ function fontStack(value: string): string | null {
 function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): ReadToken[] {
   const pairsOf = (key: string): [string, string][] =>
     extendOver(themeKeyBlocks(blocks, key).map((block) => extractKeyValuePairs(block).filter(([name, value]) => {
-      if (name === SPREAD) warnings.push(`Skipped dynamic value: ${key} = ${value}`);
+      if (name === SPREAD) warnings.push(`Skipped dynamic value: ${key} = ${oneLine(value)}`);
       return name !== SPREAD;
     })), ([by], [name]) => by === name);
-  const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${value.trim()}`);
+  const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${oneLine(value)}`);
   const families: ReadToken[] = [];
   for (const [name, value] of pairsOf("fontFamily")) {
     const stack = fontStack(value) || null;
@@ -1824,7 +1831,7 @@ function flattenObject(block: string, prefix: string, tokens: ReadToken[], conte
   for (const [key, value] of extractKeyValuePairs(block)) {
     const name = prefix ? `${prefix}/${key}` : key;
     const skip = (text: string, at = name) => {
-      warnings.push(`Skipped dynamic value: ${at ? `${context} ${at}` : context} = ${text}`);
+      warnings.push(`Skipped dynamic value: ${at ? `${context} ${at}` : context} = ${oneLine(text)}`);
       tokens.push({ name, value: null });
     };
 
@@ -1836,7 +1843,7 @@ function flattenObject(block: string, prefix: string, tokens: ReadToken[], conte
     } else {
       const literal = /^`[^`]*`$/.test(value.trim()) ? templateString(value.trim()) : undefined;
       if (literal === null) {
-        skip(value.trim());
+        skip(value);
         continue;
       }
       const cleaned = literal ?? value.replace(/^['"]|['"]$/g, "").trim();
@@ -1844,7 +1851,7 @@ function flattenObject(block: string, prefix: string, tokens: ReadToken[], conte
         // Skip dynamic calls like theme() or require(), but allow CSS values that contain parentheses like rgb()
         const isDynamicCall = /(?:theme|require|resolve|fn)\s*\(/.test(cleaned);
         if (isDynamicCall) skip(cleaned);
-        else if (!isWrittenOut(value)) skip(value.trim());
+        else if (!isWrittenOut(value)) skip(value);
         else tokens.push({ name, value: cleaned, group: prefix || undefined });
       }
     }
@@ -1857,61 +1864,26 @@ const SPREAD = "...";
 /**
  * An object's keys and their values, as written, in order. A shorthand key,
  * as the `brand` in `{ brand, ink: "#111" }`, is its own value, and a
- * spread is one under SPREAD.
+ * spread is one under SPREAD. An object or a list is without what may
+ * follow it, an `as const` or a `.join(", ")`, unless that changes it.
  */
 function extractKeyValuePairs(block: string): [string, string][] {
-  const pairs: { at: number; pair: [string, string] }[] = [];
-  let at = 0;
-  for (const entry of splitTopLevel(block, ",")) {
-    const text = entry.trim().replace(/\s+/g, " ");
-    if (/^[A-Za-z_$][\w$]*$/.test(text)) pairs.push({ at, pair: [text, text] });
-    else if (text.startsWith("...")) pairs.push({ at, pair: [SPREAD, text] });
-    at += entry.length + 1;
-  }
-  // Match key: value or 'key': value or "key": value (keys can contain dots like '0.5')
-  const regex = /(?:^|[\s,])['"]?([\w.-]+)['"]?\s*:\s*/g;
-  let m: RegExpExecArray | null;
+  return splitTopLevel(block, ",").flatMap((entry): [string, string][] => {
+    const text = entry.trim();
+    if (text.startsWith(SPREAD)) return [[SPREAD, text]];
+    if (/^[A-Za-z_$][\w$]*$/.test(text)) return [[text, text]];
+    const m = /^(['"]?)([\w.-]+)\1\s*:\s*(?=\S)/.exec(text);
+    if (!m) return [];
+    const value = text.slice(m[0].length);
+    const end = /^[[{]/.test(value) ? closingIndex(value, 0) : value.length;
+    return [[m[2], /^\s*(?:$|(?:as|satisfies)\s|\.join\(\s*(['"`]),\s*\1\s*\)\s*$)/.test(value.slice(end)) ? value.slice(0, end) : value]];
+  });
+}
 
-  while ((m = regex.exec(block)) !== null) {
-    const key = m[1];
-    const valueStart = m.index + m[0].length;
-
-    if (block[valueStart] === "{" || block[valueStart] === "[") {
-      // Nested object, or array value
-      const end = closingIndex(block, valueStart);
-      pairs.push({ at: m.index, pair: [key, block.slice(valueStart, end)] });
-      regex.lastIndex = end;
-    } else {
-      // Simple value - read until unbalanced comma, newline, or closing brace
-      // Track paren depth so commas inside rgb(), rgba(), etc. are not treated as separators
-      let i = valueStart;
-      let parenDepth = 0;
-      let inQuote: string | null = null;
-      while (i < block.length) {
-        const ch = block[i];
-        if (inQuote) {
-          // An escaped quote, as `"\"Geist Variable\", system-ui"` from a resolved theme, closes nothing.
-          if (ch === "\\") i++;
-          else if (ch === inQuote) inQuote = null;
-        } else if (ch === "'" || ch === '"' || ch === "`") {
-          inQuote = ch;
-        } else if (ch === "(") {
-          parenDepth++;
-        } else if (ch === ")") {
-          parenDepth--;
-        } else if (parenDepth === 0 && (ch === "," || ch === "}" || ch === "\n")) {
-          break;
-        }
-        i++;
-      }
-      const raw = block.slice(valueStart, i).trim();
-      if (raw) {
-        pairs.push({ at: m.index, pair: [key, raw] });
-        regex.lastIndex = i;
-      }
-    }
-  }
-  return pairs.sort((a, b) => a.at - b.at).map(({ pair }) => pair);
+/** `text` on one line, and no longer than a warning can hold. */
+function oneLine(text: string): string {
+  const line = text.trim().replace(/\s+/g, " ");
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
 }
 
 // --- Tailwind v4 @theme extraction ---
