@@ -682,6 +682,10 @@ test("buildTree: paint as the root's styles have it: hex colors, scaled radii, v
     bm: "multiply", clip: "x", fl: "blur(4px)", bf: "blur(8px)", ol: [2, "solid", "#000000", 1], vis: 0, cp: "inset(1px)",
     cls: ["bg-accent", "bg-muted", "border-destructive", "rounded-full"],
   });
+  // A filter that changes nothing, as one that blurred a card in leaves, isn't kept: Figma would get an empty blur, or a warning.
+  for (const [filter, fl] of [["blur(0px)", undefined], ["blur(0px) grayscale(0)", undefined], ["blur(0px) grayscale(1)", "blur(0px) grayscale(1)"]] as const) {
+    assert.equal(buildTree(tree(el("div", [0, 0, 100, 40], { filter }))).nodes[0].fl, fl, filter);
+  }
   assert.equal(paintsOwnBox({ "background-color": "rgba(0, 0, 0, 0)" }), false);
   assert.equal(paintsOwnBox({ "border-left-width": "1px", "border-left-color": "rgba(0, 0, 0, 0)" }), true);
 });

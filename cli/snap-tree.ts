@@ -1448,6 +1448,9 @@ function applyPaint(node: TreeNode, cs: Record<string, string>, box: RawBox, css
   if (Number.isFinite(op) && op !== 1) node.op = r2(op);
 }
 
+/** No filter, or what is left of one that blurred something in, as with tw-animate-css: it changes nothing. */
+const NO_FILTER = /^(?:none|(?:blur\(0px\)|grayscale\(0\)| )+)$/;
+
 /** Blend, clip, filters, outline, visibility and clip-path: what the root keeps too. */
 function applyEffects(node: TreeNode, css: Css, isText: boolean): void {
   if (css("mix-blend-mode") !== "normal") node.bm = css("mix-blend-mode");
@@ -1456,7 +1459,7 @@ function applyEffects(node: TreeNode, css: Css, isText: boolean): void {
     const y = css("overflow-y") !== "visible";
     node.clip = x && y ? 1 : x ? "x" : "y";
   }
-  if (css("filter") !== "none") node.fl = css("filter");
+  if (!NO_FILTER.test(css("filter"))) node.fl = css("filter");
   if (css("backdrop-filter") !== "none") node.bf = css("backdrop-filter");
   if (hasOutline(css)) node.ol = [px(css("outline-width")), css("outline-style"), normalizeColor(css("outline-color")), px(css("outline-offset"))];
   if (css("visibility") !== "visible") node.vis = 0;
