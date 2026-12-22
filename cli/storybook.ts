@@ -220,6 +220,16 @@ export function deriveCategoryFromId(id: string, name: string): string | undefin
 const INDEX_GRACE_MS = 5_000;
 
 /**
+ * How long the docs cache waits, once a command, for the manifest it keys
+ * by, before doing without: this, or three times what the docs list took,
+ * whichever is longer. Storybook builds the manifest for each of them, so
+ * they take about as long, over a minute on a large Storybook. Waited for
+ * as long as a request, 5 minutes, one that never answers held up the first
+ * component for all of it.
+ */
+const CACHE_KEYS_WAIT_MS = 30_000;
+
+/**
  * Where Storybook serves index.json: beside the Storybook URL's path, for one
  * served under a sub-path, and at the root of its origin, where `storybook
  * dev` serves it and where the MCP endpoint is looked for.
@@ -399,39 +409,45 @@ const COMPONENT_LINE = /^[-*]\s+(?:\*\*\s*)?(\S(?:.*?\S)?)(?:\s*\*\*)?\s*\((?:id
 const STORY_LINE = /^\s+[-*]\s+(?:\S.*)?\((?:id:\s*)?[`"']?([^\s()`"']+)[`"']?\)\s*$/;
 
 /**
- * The part of a docs-show response about the component's own props.
- *
- * addon-mcp prints them under "## Props". The same response prints each
- * subcomponent's props too, under "#### Props" in "## Subcomponents", and,
- * last, the source of any MDX docs page attached to the component, under
- * "## Docs". Read as the component's, a subcomponent's prop, or a type in an
- * MDX code sample, became a Figma variant property the component doesn't
- * have, and multiplied the variants snap measures. So this is the "## Props"
- * section when there is one, and otherwise everything but the Docs section
- * and the subcomponents' props.
+ * A docs-show response without the comments in the types it prints. Those are
+ * the props' descriptions, printed as written, and one may hold a code sample
+ * or a heading: read to the first of either, a type lost every prop after it.
+ * What is above the first type is left alone, since a line of prose may start
+ * with a `/*` that nothing closes.
  */
-function ownPropsText(doc: string): string {
-  // Anchored on the block addon-mcp generates, not the first "## Props": the
-  // component's own description, printed above it, may hold a "## Props" or
-  // "## Docs" heading of its own.
-  const generated = GENERATED_PROPS.exec(doc);
-  if (generated) {
-    const body = doc.slice(generated.index + "## Props".length);
-    const next = body.search(/^## /m);
-    return next === -1 ? body : body.slice(0, next);
-  }
-  // With no generated block, read the rest, but not a subcomponent's props or
-  // an attached MDX page, whose "## Docs" heading is followed by its own "### ".
-  const docs = /^## Docs[ \t]*\r?\n\s*^### /m.exec(doc);
-  const text = docs ? doc.slice(0, docs.index) : doc;
-  return text.replace(SUBCOMPONENT_PROPS, "");
+function withoutComments(doc: string): string {
+  return doc.replace(/\b(?:type\s+\w+\s*=\s*\{|interface\s+\w)[\s\S]*/, (types) => types.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, ""));
 }
 
-// The component's own Props block, as addon-mcp generates it.
-const GENERATED_PROPS = /^## Props[ \t]*\r?\n\s*```[^\n]*\n[ \t]*export type Props = \{/m;
+// The component's own Props type, as addon-mcp generates it: under a heading,
+// in a code block of its own, to the `}` with the block's fence under it. The
+// component's description, printed above it, may hold a "## Props" heading too,
+// but not one with the type under it.
+const GENERATED_PROPS = /^## Props[ \t]*\r?\n\s*```[^\n]*\n[ \t]*export type Props = \{([\s\S]*?)^\}.*\s*```[ \t]*$/m;
+
+/**
+ * The part of a docs-show response about the component's own props, when it
+ * has no generated Props type.
+ *
+ * The same response prints each subcomponent's props too, under "#### Props"
+ * in "## Subcomponents", and, last, the source of any MDX docs page attached
+ * to the component, under "## Docs", followed by its own "### ". Read as the
+ * component's, a subcomponent's prop, or a type in an MDX code sample, became
+ * a Figma variant property the component doesn't have, and multiplied the
+ * variants snap measures.
+ */
+function ownPropsText(doc: string): string {
+  const docs = /^## Docs[ \t]*\r?\n\s*^### /m.exec(doc);
+  return (docs ? doc.slice(0, docs.index) : doc).replace(SUBCOMPONENT_PROPS, "");
+}
 
 // A subcomponent's props: the "#### Props" heading and the code block after it.
 const SUBCOMPONENT_PROPS = /^#### Props[ \t]*\r?\n\s*```[\s\S]*?```/gm;
+
+// A code block, up to a fence that starts or ends a line, as one in a default
+// doesn't. A fence with a type under it opens a block, even where one before
+// it, in a language not read here, left the count off by one.
+const CODE_BLOCK = /```(?:typescript|ts|tsx)?\s*\n([\s\S]*?)(?:^[ \t]*```|```[ \t]*$)(?![^\n]*\n[ \t]*(?:export|declare|type|interface) )/gm;
 
 export interface StorybookClientOptions {
   /**
@@ -442,6 +458,8 @@ export interface StorybookClientOptions {
   readIndex?: ((signal: AbortSignal) => Promise<unknown>) | null;
   /** How long to wait for the index once the docs list has answered: 5 seconds unless a test says otherwise. */
   indexGraceMs?: number;
+  /** The least the docs cache waits for the manifest: 30 seconds unless a test says otherwise. */
+  cacheKeysWaitMs?: number;
   /** Each MCP request's limit once connected, --request-timeout's value: DEFAULT_REQUEST_TIMEOUT_MS by default. */
   requestTimeoutMs?: number;
   /** The limit on connecting, --connect-timeout's value: requestTimeoutMs unless given. */
@@ -465,12 +483,17 @@ export class StorybookClient {
   private url: string;
   private readIndex: ((signal: AbortSignal) => Promise<unknown>) | null | undefined;
   private indexGraceMs: number;
+  private cacheKeysWaitMs: number;
   // Each request's limit, as --request-timeout gives it. Left to the SDK, a
   // docs-show got 60 seconds whatever the flags said.
   private requestTimeoutMs: number;
   private connectTimeoutMs: number;
   private cacheDir: string | null | undefined;
   private readManifest: ((signal: AbortSignal) => Promise<unknown>) | null | undefined;
+  // The index listComponents read, null when it couldn't; undefined before it has run.
+  private listedIndex: unknown;
+  // How long the docs list took, in milliseconds; 0 before listComponents has run.
+  private listMs = 0;
   private cacheKeysRead: Promise<{ dir: string; index: string; manifest: Map<string, string> } | null> | null = null;
 
   constructor(url: string, options: StorybookClientOptions = {}) {
@@ -479,6 +502,7 @@ export class StorybookClient {
     this.cacheDir = options.cacheDir;
     this.readManifest = options.readManifest;
     this.indexGraceMs = options.indexGraceMs ?? INDEX_GRACE_MS;
+    this.cacheKeysWaitMs = options.cacheKeysWaitMs ?? CACHE_KEYS_WAIT_MS;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.connectTimeoutMs = options.connectTimeoutMs ?? this.requestTimeoutMs;
   }
@@ -535,9 +559,12 @@ export class StorybookClient {
     const index = Promise.race([this.readIndexOnce(stop.signal), stopped]);
     let grace: ReturnType<typeof setTimeout> | undefined;
     try {
+      const asked = performance.now();
       const text = await this.call(list, { withStoryIds: true });
+      this.listMs = performance.now() - asked;
       grace = setTimeout(() => stop.abort(), this.indexGraceMs);
       const read = await index;
+      this.listedIndex = read ?? null;
       return applyIndexTitles(this.parseComponentList(text), read ? indexTitles(read) : null, read ? indexDocsOnly(read) : null);
     } finally {
       clearTimeout(grace);
@@ -603,9 +630,17 @@ export class StorybookClient {
   private cacheKeys(): Promise<{ dir: string; index: string; manifest: Map<string, string> } | null> {
     if (this.cacheDir === null) return Promise.resolve(null);
     this.cacheKeysRead ??= (async () => {
-      const signal = AbortSignal.timeout(this.requestTimeoutMs);
+      // The index the listing read, or gave up on: reading it again would
+      // wait again for one that doesn't answer.
+      if (this.listedIndex === null) return null;
+      const stop = new AbortController();
+      const stopped = new Promise<[null, null]>((resolve) => stop.signal.addEventListener("abort", () => resolve([null, null]), { once: true }));
+      const limit = setTimeout(() => stop.abort(), Math.min(this.requestTimeoutMs, Math.max(this.cacheKeysWaitMs, 3 * this.listMs)));
       const readManifest = this.readManifest === undefined ? (s: AbortSignal) => fetchManifest(this.url, s) : this.readManifest;
-      const [index, manifest] = await Promise.all([this.readIndexOnce(signal), readManifest ? readManifest(signal).catch(() => null) : null]);
+      const [index, manifest] = await Promise.race([
+        Promise.all([this.listedIndex ?? this.readIndexOnce(stop.signal), readManifest ? readManifest(stop.signal).catch(() => null) : null]),
+        stopped,
+      ]).finally(() => clearTimeout(limit));
       const components = (manifest as { components?: unknown } | null)?.components;
       if (index == null || !components || typeof components !== "object") return null;
       const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
@@ -726,23 +761,24 @@ export class StorybookClient {
     return entries;
   }
 
-  // Extracts props from TypeScript type definitions in the documentation.
-  // Looks for `export type Props = { ... }` blocks in code fences, in the part
-  // of the documentation that is about the component's own props.
-  private parseProps(doc: string): StorybookProp[] {
+  // Extracts props from TypeScript type definitions in the documentation: the
+  // Props type addon-mcp generates, or without one the types in the code blocks
+  // of the part that is about the component's own props.
+  private parseProps(printed: string): StorybookProp[] {
+    const doc = withoutComments(printed);
+    const generated = GENERATED_PROPS.exec(doc);
+    if (generated) return this.propsIn(generated[1]);
+
     const text = ownPropsText(doc);
     const props: StorybookProp[] = [];
-    const codeBlocks = /```(?:typescript|ts|tsx)?\s*\n([\s\S]*?)```/g;
-    let m: RegExpExecArray | null;
-
-    while ((m = codeBlocks.exec(text)) !== null) {
-      props.push(...this.parsePropsBlock(m[1]));
-    }
+    for (const [, code] of text.matchAll(CODE_BLOCK)) props.push(...this.parsePropsBlock(code));
 
     if (!props.length) {
-      const inline = text.match(/export\s+type\s+Props\s*=\s*\{([\s\S]*?)\}/)
-        ?? text.match(/export\s+interface\s+\w+\s*\{([\s\S]*?)\}/);
-      if (inline) props.push(...this.parsePropsBlock(`export type Props = {${inline[1]}}`));
+      // To the brace that closes the type: the last on the type's own line, or
+      // else the first to start a line indented as that one is.
+      const inline = text.match(/(?:^([ \t]*))?export\s+type\s+Props\s*=\s*\{(?:(.*)\}|([\s\S]*?)^\1\})/m)
+        ?? text.match(/(?:^([ \t]*))?export\s+interface\s+\w+\s*\{(?:(.*)\}|([\s\S]*?)^\1\})/m);
+      if (inline) props.push(...this.propsIn(inline[2] ?? inline[3]));
     }
 
     if (!props.length) {
@@ -756,37 +792,18 @@ export class StorybookClient {
       ?? block.match(/(?:export\s+)?interface\s+\w+(?:\s+extends\s+\w+(?:<[^>]*>)?)?\s*\{([\s\S]*)\}/);
     if (!body) return [];
 
-    const props: StorybookProp[] = [];
-    // addon-mcp prints a prop's description between `/**` and `*/` as written,
-    // without a leading `*`, so a line of it can look like a prop:
-    // `Accepts: "a" | "b"` was read as a variant property named Accepts.
-    let inComment = false;
-    for (const line of body[1].split("\n")) {
-      const t = line.trim();
-      if (inComment) {
-        inComment = !t.endsWith("*/");
-        continue;
-      }
-      if (t.startsWith("/*")) {
-        inComment = !t.slice(2).endsWith("*/");
-        continue;
-      }
-      if (!t || t.startsWith("/") || t.startsWith("*") || t === "}") continue;
+    return this.propsIn(body[1]);
+  }
 
-      const m = t.match(/^(\w+)(\?)?:\s*(.+);?\s*$/);
+  /** The props declared in the body of a Props type. */
+  private propsIn(body: string): StorybookProp[] {
+    const props: StorybookProp[] = [];
+    for (const { text, default: value } of propDeclarations(body)) {
+      const m = text.match(/^(\w+)(\?)?:\s*(\S[\s\S]*)$/);
       if (!m) continue;
 
-      const [, name, opt, rest] = m;
-      const eqIdx = rest.lastIndexOf(" = ");
-      let typeStr: string, defaultValue: string | undefined;
-
-      if (eqIdx !== -1) {
-        typeStr = rest.slice(0, eqIdx).trim();
-        defaultValue = rest.slice(eqIdx + 3).replace(/;$/, "").trim().replace(/^["']|["']$/g, "");
-      } else {
-        typeStr = rest.replace(/;$/, "").trim();
-      }
-
+      const [, name, opt, typeStr] = m;
+      const defaultValue = value?.replace(/^["']|["']$/g, "");
       const type: PropType = typeStr.includes("|") ? { name: "union", raw: typeStr } : { name: typeStr };
       props.push({ name, type, defaultValue, required: !opt });
     }
@@ -838,6 +855,110 @@ export class StorybookClient {
     return props;
   }
 }
+
+/** One member of a Props type: `size?: "sm" | "lg"`, and its default when one is printed after ` = `. */
+interface PropDeclaration {
+  text: string;
+  default?: string;
+}
+
+// How a member of a type starts: its name, or an index signature's bracket.
+const MEMBER_START = /^(?:(?:[\w$-]+|"[^"]*"|'[^']*')\??[:(]|\[)/;
+
+// A line break inside a type, where no bracket is open: an operator is on one
+// side of it.
+const TYPE_GOES_ON = /(?:[|&?:,<=]|=>)\n|\n[|&?:,>=]/;
+
+// Text whose brackets, quotes and separators aren't code's: a comment, a string
+// or a regular expression. An unquoted default may hold a `//` or `/*` that
+// starts no comment: `https://`, `image/*`, `//` alone, or `all /*` with the
+// prop's own `;` after it on the line.
+const COMMENT_OR_QUOTED = /(?<![\w:*.]|= )(\/\/.*|\/\*(?:.*?|(?!.*;$)[\s\S]*?)\*\/)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|[^/\\\n])+\//gm;
+
+/** `text` with only its code left, all else blanked out in place. */
+function codeOnly(text: string): string {
+  return text.replace(COMMENT_OR_QUOTED, (found) => "_".repeat(found.length));
+}
+
+/**
+ * The members of a Props type's body. Storybook prints a type and a default as
+ * the source has them, so either may run over several lines, with comments and
+ * members of its own.
+ */
+function propDeclarations(body: string): PropDeclaration[] {
+  const lines = body.replace(COMMENT_OR_QUOTED, (found, comment?: string) => (comment ? "" : found)).split("\n")
+    // A hand-written type may have several members on a line. A `;` in a string starts none.
+    .flatMap((line) => {
+      const starts = line.includes(" = ") ? [] : [...codeOnly(line).matchAll(/(?<=;)\s*(?=[\w$-]+\??:)/g)].map((gap) => gap.index);
+      return [0, ...starts].map((from, i) => line.slice(from, starts[i]));
+    })
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const declarations: PropDeclaration[] = [];
+  for (let i = 0; i < lines.length;) {
+    if (!MEMBER_START.test(lines[i])) {
+      i++;
+      continue;
+    }
+    const end = memberEnd(lines, i);
+    declarations.push(readDeclaration(lines.slice(i, end).join("\n")));
+    i = end;
+  }
+  return declarations;
+}
+
+/**
+ * The line after the last of the member that starts at `start`. With no
+ * bracket open, it ends at a `;`, before the next member or the brace that
+ * closes the type, or, still in its own type, where that doesn't go on.
+ *
+ * Its type is code, so every bracket there counts. Its default needn't be:
+ * react-docgen-typescript prints a string without its quotes, `(` or `:)`. So
+ * there a bracket counts only where code broken over lines has it, opening at
+ * the end of a line and closing at the start of one. If one is left open to
+ * the end of the type, it wasn't code, and the member ends at the first line
+ * that could be its last.
+ */
+function memberEnd(lines: string[], start: number): number {
+  let open = 0;
+  let inDefault = false;
+  let firstEnd = 0;
+  for (let i = start; i < lines.length; i++) {
+    const code = codeOnly(lines[i]);
+    inDefault ||= open === 0 && code.includes(" = ");
+    const opening = inDefault ? /[([{`]$/ : /[([{]/g;
+    const closing = inDefault ? /^[)\]}`]/ : /[)\]}]/g;
+    open = Math.max(0, open + (code.match(opening)?.length ?? 0) - (code.match(closing)?.length ?? 0));
+
+    const next = lines[i + 1] ?? "}";
+    const ends = code.endsWith(";") || next.startsWith("}") || MEMBER_START.test(next);
+    if (!ends && (inDefault || TYPE_GOES_ON.test(`${code}\n${next}`))) continue;
+    if (open === 0) return i + 1;
+    firstEnd ||= i + 1;
+  }
+  return firstEnd;
+}
+
+/** A member's lines joined into one, and split at the first ` = ` outside quotes and brackets, which its default follows. */
+function readDeclaration(text: string): PropDeclaration {
+  const code = codeOnly(text).replace(/=>/g, "__"); // An arrow's `>` closes nothing.
+  let depth = 0;
+  let at = 0;
+  while (at < code.length && (depth > 0 || !code.startsWith(" = ", at))) {
+    if ("([{<".includes(code[at])) depth++;
+    else if (")]}>".includes(code[at])) depth = Math.max(0, depth - 1);
+    at++;
+  }
+  const oneLine = (part: string) => part.replace(/\n/g, " ").replace(/;+$/, "").trim();
+  if (at === code.length) return { text: oneLine(text) };
+  const value = text.slice(at + 3);
+  return { text: oneLine(text.slice(0, at)), default: FIRST_LINE_VALUE.exec(value)?.[0] ?? oneLine(value) };
+}
+
+// A default whose first line is a value by itself, quoted or not. Lines after
+// it say more about it: react-docgen-typescript prints an `@default` tag as
+// written, once for each of two intersected types that have it.
+const FIRST_LINE_VALUE = /^(?:`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|[\w ./:%#-]*)(?=;*(?:\n|$))/;
 
 /**
  * A markdown table row's cells, trimmed. Markdown writes a `|` inside a cell

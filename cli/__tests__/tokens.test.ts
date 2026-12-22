@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { extractTokens, detectTokenSource, compareTokens, hasDrift, readTokenBaseline, baselineCommand, parseTokenSource, tokenColorToHex, lengthToPx, resolveTailwindCssRefs, TOKEN_SOURCES, baseDefaults, withoutRepeatedDefault } from "../tokens.js";
 import type { TokenBaseline, TokenExtractionResult } from "../tokens.js";
@@ -564,6 +564,37 @@ test("Tailwind v4: var() resolves against the theme, :root and Tailwind's own th
   ]);
 });
 
+test("Tailwind v4: a dark theme that sets @theme's own variables gives them dark values", () => {
+  // The usual way without shadcn/ui's `@theme inline`: @theme's light value
+  // was put back over the dark one, so there was no Dark mode.
+  const theme = `@theme { --color-bg: #ffffff; --color-panel: var(--color-bg); --color-ink: #111111; --spacing: 4px; }
+@theme inline { --color-fixed: #333333; }`;
+  const set = `--color-bg: #000000; --color-fixed: #444444; --color-extra: #555555;`;
+  for (const dark of [
+    `@layer base { .dark { ${set} } }`,
+    `@media (prefers-color-scheme: dark) { :root { ${set} } }`,
+    `:root { @variant dark { ${set} } }`,
+  ]) {
+    const result = extractTokens(makeProject({ "src/app.css": `${theme}\n${dark}` }));
+    assert.deepEqual(result.modes, ["Light", "Dark"], dark);
+    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+      ["colors", [
+        ["bg", "#ffffff", "#000000"],
+        ["panel", "#ffffff", "#000000"],
+        ["ink", "#111111", undefined],
+        // Tailwind writes an inline variable's value into the utilities, where .dark can't change it.
+        ["fixed", "#333333", undefined],
+      ]],
+      ["spacing", [["DEFAULT", "4px", undefined]]],
+    ], dark);
+    assert.deepEqual(result.warnings, [], dark);
+  }
+
+  // A dark breakpoint's isn't the dark theme's default.
+  const wide = makeProject({ "src/app.css": `${theme}\n@media (min-width: 48rem) { .dark { --color-bg: #000000; } }` });
+  assert.deepEqual(extractTokens(wide).modes, ["Default"]);
+});
+
 test("Tailwind v4: initial removes a variable or a namespace, and nested rules and other namespaces aren't tokens", () => {
   const dir = makeProject({
     "src/theme.css": `@theme {
@@ -883,6 +914,101 @@ test("CSS: a :root for the dark color scheme doesn't override the light one", ()
   });
   assert.deepEqual(tokenTable(extractTokens(v3)), [["colors", [["background", "hsl(0 0% 100%)"]]]]);
   assert.deepEqual(extractTokens(v3).collections[0].tokens[0].dark, { value: "hsl(0 0% 4%)", hex: "#0a0a0a" });
+});
+
+test("CSS: Tailwind v4's `@variant dark` in :root gives dark values, and leaves the light ones", () => {
+  // Listed as :root's own, after its light values, the dark ones won.
+  const dir = makeProject({
+    "src/app.css": `@custom-variant dark (&:where(.dark, .dark *));
+:root { --bg: #ffffff; --ink: #111111; @variant dark { --bg: #000000; } }
+@variant dark { :root { --ink: #eeeeee; } }`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(result.modes, ["Light", "Dark"]);
+  assert.deepEqual(result.collections[0].tokens.map((t) => [t.name, t.value, t.dark?.value]), [
+    ["bg", "#ffffff", "#000000"], ["ink", "#111111", "#eeeeee"],
+  ]);
+});
+
+test("CSS: a :root in a conditional @media sets only what no other :root does, whatever their order or file", () => {
+  // The last breakpoint's spacing and the high-contrast palette won, being
+  // later, so Figma's variables held them.
+  const dir = makeProject({
+    "src/a.css": `@media print { :root { --bg: #cccccc; --late: 1px; } }
+:root { --bg: #ffffff; --space-gutter: 16px; @media (width >= 48rem) { --space-gutter: 24px; } @variant md { --space-gutter: 28px; } }
+@media (min-width: 768px) { :root { --space-gutter: 32px; --space-wide: 64px; } }
+@media (prefers-contrast: more) { :root { --bg: #ff0000; } .dark { --bg: #ff00ff; --ink: #ffff00; } }
+.dark { --bg: #000000; }
+@media not screen { :root { --bg: #dddddd; } }`,
+    "src/b.css": `:root { --ink: #111111; }
+@media (min-width: 768px) { :root { --bg: #00ff00; } :root, .dark { --space-gutter: 40px; } }`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+    ["colors", [["bg", "#ffffff", "#000000"], ["ink", "#111111", undefined]]],
+    // Set nowhere else, a breakpoint's own is read.
+    ["spacing", [["space/gutter", "16px", undefined], ["space/wide", "64px", undefined]]],
+  ]);
+
+  // One for every screen, or for the light scheme, is no condition.
+  for (const query of ["screen", "all", "only screen", "print, screen", "(prefers-color-scheme: light)", "not all and (prefers-color-scheme: dark)", "not (prefers-color-scheme: dark)"]) {
+    const plain = makeProject({ "src/app.css": `:root { --bg: #ffffff; }\n@media ${query} { :root { --bg: #eeeeee; } }` });
+    assert.deepEqual(tokenTable(extractTokens(plain)), [["colors", [["bg", "#eeeeee"]]]], query);
+  }
+});
+
+test("CSS: an at-rule that holds on any screen by default, as `@media not print` does, is no condition", () => {
+  // Taken for one, its :root lost to the plain one, and a .dark in it set no dark theme.
+  const dark = extractTokens(makeProject({ "src/app.css": ":root { --bg: #ffffff; }\n@media not print { .dark { --bg: #000000; } }" }));
+  assert.deepEqual(dark.modes, ["Light", "Dark"]);
+  assert.deepEqual(dark.collections[0].tokens.map((t) => [t.name, t.value, t.dark?.value]), [["bg", "#ffffff", "#000000"]]);
+
+  const bg = (atRule: string) => {
+    const dir = makeProject({ "src/app.css": `:root { --bg: #ffffff; }\n${atRule} { :root { --bg: #eeeeee; } }` });
+    return extractTokens(dir).collections[0].tokens[0].value;
+  };
+  for (const atRule of [
+    "@media not print", "@media NOT Print", "@media not speech", "@media print, not print",
+    // `not` negates the whole query, so a screen of any width meets this one.
+    "@media not print and (min-width: 768px)",
+    // No preference is set, and no colors forced, until the user does.
+    "@media (prefers-reduced-motion: no-preference)", "@media screen and (prefers-contrast: no-preference)", "@media (forced-colors: none)",
+    "@media not (prefers-contrast: more)", "@media not all and (prefers-reduced-motion: reduce)", "@media not (forced-colors: active)",
+    // Tailwind v4's names for the same, and for `@supports`, which is no condition either.
+    "@variant not-print", "@variant motion-safe", "@variant not-contrast-more", "@variant not-forced-colors", "@variant supports-[color:lab(0_0_0)]",
+  ]) assert.equal(bg(atRule), "#eeeeee", atRule);
+  for (const atRule of [
+    "@media print", "@media not screen", "@media not all", "@media not (min-width: 768px)", "@media not all and (min-width: 768px)",
+    "@media (prefers-reduced-motion: no-preference) and (min-width: 768px)",
+    "@media (prefers-contrast: more)", "@media (prefers-contrast)", "@media not (prefers-contrast: no-preference)",
+    "@media (forced-colors: active)", "@media not (forced-colors: none)",
+    "@variant print", "@variant motion-reduce", "@variant contrast-more", "@variant forced-colors", "@variant not-md",
+  ]) assert.equal(bg(atRule), "#ffffff", atRule);
+});
+
+test("CSS: an @theme variable built from :root's gets the value the dark theme sets for it", () => {
+  // Set in `.dark`, it counted as :root's own and was left out of the dark
+  // theme, so the token had no dark value, and no warning said so.
+  const css = `:root { --radius: 8px; --shadow-color: #aaaaaa; --font-geist: Geist; }
+@theme { --shadow-card: 0 1px 2px var(--shadow-color); --radius-card: calc(var(--radius) + 2px); --radius-same: calc(var(--radius) + 1px); }
+@theme inline { --radius-fixed: calc(var(--radius) + 4px); --font-sans: var(--font-geist); }`;
+  const set = "--shadow-card: none; --radius-card: 0px; --radius-fixed: 0px; --font-sans: Other;";
+  for (const dark of [`.dark { ${set} }`, `@media (prefers-color-scheme: dark) { :root { ${set} } }`]) {
+    const result = extractTokens(makeProject({ "src/app.css": `${css}\n${dark}` }), "css");
+    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+      ["colors", [["shadow/color", "#aaaaaa", undefined]]],
+      ["typography", [["font/geist", "Geist", undefined], ["font/sans", "Geist", undefined]]],
+      ["radius", [
+        ["DEFAULT", "8px", undefined],
+        ["card", "calc(8px + 2px)", "0px"],
+        ["same", "calc(8px + 1px)", undefined],
+        // Tailwind writes an inline variable's value into the utilities, where .dark can't change it.
+        ["fixed", "calc(8px + 4px)", undefined],
+      ]],
+      ["shadows", [["card", "0 1px 2px #aaaaaa", "none"]]],
+    ], dark);
+    assert.deepEqual(result.warnings, [], dark);
+  }
 });
 
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {
@@ -1691,6 +1817,213 @@ export const theme = { extend: { colors: { brand: "#0f62fe" } } };`,
   ));
 });
 
+test("Tailwind: a daisyUI theme named mytheme, or a plugin's own theme option, above the config's theme isn't read as it", () => {
+  // `mytheme: {` ends in `theme: {`, so daisyUI's was read as the config's
+  // theme, and every token of the real one was lost.
+  const theme = `theme: { extend: { colors: { brand: "#123456" } } }`;
+  const daisyui = `daisyui: { themes: [{ mytheme: { primary: "#a991f7" } }] }`;
+  for (const config of [
+    `module.exports = { ${daisyui}, ${theme} };`,
+    `module.exports = { ${daisyui}, "theme": { extend: { colors: { brand: "#123456" } } } };`,
+    `module.exports = withBrand({ ${daisyui}, ${theme} });`,
+    `module.exports = { plugins: [ui({ theme: { colors: { primary: "#a991f7" } } })], ${theme} };`,
+  ]) {
+    const dir = makeProject({ "tailwind.config.js": config });
+    assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", [["brand", "#123456"]]]], config);
+  }
+});
+
+test("Tailwind: a key set in both theme and theme.extend is read from both, extend winning a name, as Tailwind merges them", () => {
+  // Where extend had a key, theme's own was dropped, with no warning,
+  // though the same theme over a preset was read whole.
+  const dir = makeProject({
+    "tailwind.config.js": `module.exports = { theme: {
+  extend: {
+    colors: { mark: "#ffff00", line: "#222222" },
+    spacing: { gutter: "2rem" },
+    borderRadius: { pill: "999px" },
+    fontSize: { sm: "0.8rem", hero: ["4rem", { lineHeight: "1.1" }] },
+    fontWeight: { heavy: "850" },
+  },
+  colors: { ink: "#111111", line: "#000000" },
+  spacing: { a: "1px" },
+  fontSize: { sm: ["0.875rem", "1.25rem"], base: ["1rem", "1.5rem"] },
+  fontWeight: { base: "450" },
+  boxShadow: { card: "0 1px 2px #000000" },
+} };`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["ink", "#111111"], ["mark", "#ffff00"], ["line", "#222222"]]],
+    ["spacing", [["a", "1px"], ["gutter", "2rem"]]],
+    ["radius", [["pill", "999px"]]],
+    // extend's sm has no line height, and theme's isn't its.
+    ["typography", [
+      ["base", "1rem"], ["sm", "0.8rem"], ["hero", "4rem"],
+      ["font/weight/base", "450"], ["font/weight/heavy", "850"],
+      ["leading/base", "1.5rem"], ["leading/hero", "1.1"],
+    ]],
+    ["shadows", [["card", "0 1px 2px #000000"]]],
+  ]);
+  assert.deepEqual(result.warnings, []);
+
+  // A value of theme's own that the text can't read is named, once.
+  const dynamic = makeProject({
+    "tailwind.config.js": "module.exports = { theme: { extend: { colors: { mark: `${m}` } }, colors: { ink: `${i}`, paper: '#ffffff' } } };",
+  });
+  const read = extractTokens(dynamic);
+  assert.deepEqual(tokenTable(read), [["colors", [["paper", "#ffffff"]]]]);
+  assert.deepEqual(read.warnings.filter((w) => w.startsWith("Skipped")).sort(), ["Skipped dynamic value: colors ink = `${i}`", "Skipped dynamic value: colors mark = `${m}`"]);
+
+  // Another key's nested one of the same name is no theme key.
+  const nested = makeProject({
+    "tailwind.config.js": `module.exports = { theme: { brand: { colors: { no: "#000000" } }, extend: { colors: { mark: "#ffff00" } } } };`,
+  });
+  assert.deepEqual(tokenTable(extractTokens(nested)), [["colors", [["mark", "#ffff00"]]]]);
+});
+
+test("Tailwind: a value extend sets in another shape replaces theme's own, as Tailwind merges only an object with an object", () => {
+  // `brand` was listed beside extend's `brand/500`, and the other way round.
+  for (const [key, theme, extend, expected] of [
+    ["colors", `brand: "#111111"`, `brand: { 500: "#333333" }`, { "brand/500": "#333333" }],
+    ["colors", `brand: { 500: "#111111", 600: "#121212" }`, `brand: "#222222"`, { brand: "#222222" }],
+    ["colors", `brand: { 500: "#111111" }`, `brand: { 600: "#222222" }`, { "brand/500": "#111111", "brand/600": "#222222" }],
+    ["colors", `brand: { deep: { 1: "#111111" }, pale: "#eeeeee" }, brandish: "#444444"`, `brand: { deep: "#222222" }`, { "brand/pale": "#eeeeee", brandish: "#444444", "brand/deep": "#222222" }],
+    ["borderRadius", `card: "4px"`, `card: { sm: "2px" }`, { "card/sm": "2px" }],
+    // One the text can't read replaces it too, though a spread only adds to an object.
+    ["colors", `brand: "#111111", ink: "#000000"`, `brand: tint(2)`, { ink: "#000000" }],
+    ["colors", `brand: { 500: "#111111" }, ink: "#000000"`, "brand: `${tint}`", { ink: "#000000" }],
+    ["colors", `brand: { 500: "#111111" }, ink: "#000000"`, `brand: { ...tints, 600: "#222222" }`, { "brand/500": "#111111", ink: "#000000", "brand/600": "#222222" }],
+    ["colors", `brand: "#111111", ink: "#000000"`, `brand: { ...tints }`, { ink: "#000000" }],
+    // A size's line height is part of it.
+    ["fontSize", `sm: ["0.875rem", "1.25rem"], lg: ["1.125rem", "1.75rem"]`, `sm: "0.8rem"`, { lg: "1.125rem", sm: "0.8rem", "leading/lg": "1.75rem" }],
+  ] as [string, string, string, Record<string, string>][]) {
+    const read = (files: Record<string, string>) => Object.fromEntries(extractTokens(makeProject(files)).collections.flatMap((c) => c.tokens.map((t) => [t.name, t.value])));
+    const own = `module.exports = { theme: { ${key}: { ${theme} }, extend: { ${key}: { ${extend} } } } };`;
+    assert.deepEqual(read({ "tailwind.config.js": own }), expected, own);
+    // The same over a preset's.
+    for (const base of [`${key}: { ${theme} }`, `extend: { ${key}: { ${theme} } }`]) {
+      const config = `module.exports = { presets: [require("./base.js")], theme: { extend: { ${key}: { ${extend} } } } };`;
+      assert.deepEqual(read({ "tailwind.config.js": config, "base.js": `module.exports = { theme: { ${base} } };` }), expected, `${extend} over the preset's ${base}`);
+    }
+  }
+
+  // A line height of its own isn't the size's to take along.
+  const dir = makeProject({
+    "tailwind.config.js": `module.exports = { presets: [require("./base.js")], theme: { extend: { fontSize: { sm: "0.8rem" } } } };`,
+    "base.js": `module.exports = { theme: { extend: { fontSize: { sm: ["0.875rem", "1.25rem"] }, lineHeight: { sm: "1.2" }, fontFamily: { weight: "Inter" }, fontWeight: { sm: "450" } } } };`,
+  });
+  assert.deepEqual(tokenTable(extractTokens(dir)), [["typography", [["font/weight", "Inter"], ["font/weight/sm", "450"], ["leading/sm", "1.2"], ["sm", "0.8rem"]]]]);
+});
+
+test("Tailwind and theme files: a key nested in another isn't read for one of its name at the top", () => {
+  // The first `colors: {` at any depth was read, so a plugin's above the
+  // theme's own was listed in its place, and beside extend's too.
+  const names = (path: string, text: string, others: Record<string, string> = {}) =>
+    extractTokens(makeProject({ [path]: text, ...others })).collections.flatMap((c) => c.tokens.map((t) => t.name));
+  const plugin = `typography: { DEFAULT: { css: { x: 1 }, colors: { no: "#000000" } } }`;
+  const own = `colors: { ink: "#111111" }`;
+  const mark = `colors: { mark: "#ffff00" }`;
+  for (const [theme, expected] of [
+    [`${plugin}, ${own}, extend: { ${mark} }`, ["ink", "mark"]],
+    [`${plugin}, ${own}`, ["ink"]],
+    [`${own}, extend: { ${plugin}, ${mark} }`, ["ink", "mark"]],
+    [`${own}, extend: { ${plugin} }`, ["ink"]],
+    [`${plugin}, "colors": { ink: "#111111" }, 'extend': { ${mark} }`, ["ink", "mark"]],
+    [`screens: { extend: { colors: { no: "#000000" } } }, extend: { ${mark} }`, ["mark"]],
+    // Written with no spaces.
+    [`typography:{colors:{no:"#000000"}},colors:{ink:"#111111"},extend:{colors:{mark:"#ffff00"}}`, ["ink", "mark"]],
+  ] as [string, string[]][]) {
+    assert.deepEqual(names("tailwind.config.js", `module.exports = { theme: { ${theme} } };`), expected, theme);
+    assert.deepEqual(names("tailwind.config.js", `module.exports = { presets: [require("./preset.js")] };`, { "preset.js": `module.exports = { theme: { ${theme} } };` }), expected, `preset ${theme}`);
+  }
+  assert.deepEqual(names("src/theme.ts", `export default { components: { button: { colors: { no: "#000000" } } }, ${own} };`), ["ink"]);
+
+  // With none at the top, the first nested one is read, as it was.
+  assert.deepEqual(names("src/theme.ts", `export default { light: { ${own} }, dark: { ${mark} } };`), ["ink"]);
+  assert.deepEqual(names("tailwind.config.js", `module.exports = { theme: { extend: Object.assign({}, { ${mark} }) } };`), ["mark"]);
+});
+
+test("Tailwind: a value that names something else is resolved by running the config, or left out with a warning, never a token as its name", () => {
+  // `primary: colors.indigo` was a color token whose value was the text
+  // `colors.indigo`, and a shorthand key was dropped, both with no warning.
+  const config = `const colors = require("./palette");
+const brand = "#123456";
+const accent = "#abcdef";
+const _500 = "#6b7280";
+module.exports = { content: [], theme: { extend: {
+  colors: {
+    primary: colors.indigo,
+    danger: colors.red[500],
+    brand: brand,
+    accent,
+    grey: { ...colors.grey, 900: "#1a1a1a", 500: _500 },
+    ink: "#111111",
+    mixed: "#" + colors.hex,
+    ring: 'rgb(1 2 3)',
+  },
+  spacing: { none: 0, pull: -4, half: .5, tiny: 1e-3, wide: 1_000, gap: "1rem" },
+  boxShadow: { layered: ["0 1px #000000", "0 2px #000000"], drawn: ["0 1px #000000", colors.shadow] },
+  fontSize: { ...colors.sizes, hero: "4rem" },
+} } };
+`;
+  const palette = `module.exports = { indigo: { 500: "#6366f1", 600: "#4f46e5" }, red: { 500: "#ef4444" }, grey: { 100: "#eeeeee" }, hex: "222222", shadow: "0 3px #000000", sizes: { body: "1rem" } };\n`;
+  const literals = [
+    ["spacing", [["none", "0"], ["pull", "-4"], ["half", ".5"], ["tiny", "1e-3"], ["wide", "1000"], ["gap", "1rem"]]],
+    ["typography", [["hero", "4rem"]]],
+    ["shadows", [["layered", `["0 1px #000000", "0 2px #000000"]`]]],
+  ];
+  // Not loadable: the literals are read, and each of the rest is named.
+  const text = makeProject({ "tailwind.config.js": config, "palette.js": palette });
+  {
+    const result = extractTokens(text);
+    assert.deepEqual(tokenTable(result), [
+      ["colors", [["grey/900", "#1a1a1a"], ["ink", "#111111"], ["ring", "rgb(1 2 3)"]]],
+      ...literals,
+    ]);
+    assert.deepEqual(result.warnings.filter((w) => w.startsWith("Skipped")).sort(), [
+      "Skipped dynamic value: boxShadow drawn = [\"0 1px #000000\", colors.shadow]",
+      "Skipped dynamic value: colors accent = accent",
+      "Skipped dynamic value: colors brand = brand",
+      "Skipped dynamic value: colors danger = colors.red[500]",
+      "Skipped dynamic value: colors grey = ...colors.grey",
+      "Skipped dynamic value: colors grey/500 = _500",
+      "Skipped dynamic value: colors mixed = \"#\" + colors.hex",
+      "Skipped dynamic value: colors primary = colors.indigo",
+      "Skipped dynamic value: fontSize = ...colors.sizes",
+    ]);
+    assert.ok(result.warnings.some((w) => w.startsWith("Could not load ")), result.warnings.join("\n"));
+  }
+
+  // Loadable: every one has its value.
+  const loaded = extractTokens(projectWithTailwind(config, { "palette.js": palette }));
+  assert.match(loaded.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does/);
+  assert.equal(loaded.warnings.length, 1, loaded.warnings.join("\n"));
+  assert.deepEqual(Object.fromEntries(loaded.collections.find((c) => c.category === "colors")!.tokens.map((t) => [t.name, t.value])), {
+    "primary/500": "#6366f1", "primary/600": "#4f46e5", danger: "#ef4444", brand: "#123456", accent: "#abcdef",
+    "grey/100": "#eeeeee", "grey/500": "#6b7280", "grey/900": "#1a1a1a", ink: "#111111", mixed: "#222222", ring: "rgb(1 2 3)",
+  });
+  assert.ok(loaded.collections.some((c) => c.tokens.some((t) => t.name === "body" && t.value === "1rem")));
+});
+
+test("Theme file: a value that names something else is left out with a warning, and a literal's text is kept as it was", () => {
+  const dir = makeProject({
+    "src/theme.ts": `const blue = "#0000ff";
+export const colors = { primary: blue, link: palette.blue[500], blue, ink: "#111111", deep: 0x0000ff };
+export const typography = { sm: ["0.875rem", { lineHeight: "1.25rem" }], base: 16, quote: 'it\\'s' };`,
+  });
+  const result = extractTokens(dir, "theme");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["ink", "#111111"], ["deep", "0x0000ff"]]],
+    ["typography", [["sm", `["0.875rem", { lineHeight: "1.25rem" }]`], ["base", "16"], ["quote", "it\\'s"]]],
+  ]);
+  assert.deepEqual([...result.warnings].sort(), [
+    "Skipped dynamic value: colors blue = blue",
+    "Skipped dynamic value: colors link = palette.blue[500]",
+    "Skipped dynamic value: colors primary = blue",
+  ]);
+});
+
 // --- Config warnings ---
 
 test("Tailwind: a plugin's require() doesn't warn that values may be missing, and one elsewhere does", () => {
@@ -2110,7 +2443,7 @@ test("Tailwind: an apostrophe in a comment left after a quote-holding regex does
     "tailwind.config.js": `const strip = (s) => s.replace(/"/g, "");
 module.exports = { theme: { extend: {
   colors: {
-    // the brand's red
+    // the brand's red, a primary's
     brand: '#ff0000',
   },
   spacing: { gap: '4px' },
@@ -2126,10 +2459,10 @@ test("Theme files: a string continued on the next line ends where it closes, wit
   // The backslash skipped only the \r of a \r\n, and the \n ended the string.
   // Its closing quote then opened another, and spacing was read as a color.
   for (const nl of ["\n", "\r\n"]) {
-    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00" };${nl}export const spacing = { gap: "4px" };${nl}` });
+    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00", ink: "#111" };${nl}export const spacing = { gap: "4px" };${nl}` });
     assert.deepEqual(
       extractTokens(dir, "theme").collections.map((c) => [c.category, c.tokens.map((t) => t.name)]),
-      [["colors", ["red"]], ["spacing", ["gap"]]],
+      [["colors", ["red", "ink"]], ["spacing", ["gap"]]],
       JSON.stringify(nl),
     );
   }
@@ -2190,8 +2523,9 @@ test("Tailwind: a config's font families, weights, line heights and letter spaci
 
 /**
  * A project whose tailwindcss is a stand-in for Tailwind 3's loadConfig
- * and resolveConfig, merging presets and extend as Tailwind does, over a
- * default theme of one color and one radius.
+ * and resolveConfig, over a default theme of a few values a key: it merges
+ * presets, plugins' configs and extend, and calls a key that is a function,
+ * as Tailwind does.
  */
 function projectWithTailwind(config: string, files: Record<string, string> = {}): string {
   const dir = makeTempDir("storysync-tw-load-");
@@ -2203,19 +2537,42 @@ function projectWithTailwind(config: string, files: Record<string, string> = {})
   write("tailwind.config.js", config);
   write("node_modules/tailwindcss/package.json", JSON.stringify({ name: "tailwindcss", version: "3.4.0" }));
   write("node_modules/tailwindcss/loadConfig.js", "module.exports = (path) => require(path);\n");
+  write("node_modules/tailwindcss/colors.js", `
+const colors = { transparent: "transparent", black: "#000000", white: "#fff", gray: { 100: "#f3f4f6", 500: "#6b7280" }, sky: { 500: "#0ea5e9" } };
+module.exports = { ...colors, get lightBlue() { return this.sky; } };
+`);
+  write("node_modules/tailwindcss/defaultTheme.js", `module.exports = {
+  colors: ({ colors: { lightBlue, ...colors } }) => colors,
+  spacing: { 1: "0.25rem", 2: "0.5rem", 4: "1rem" }, borderRadius: { sm: "0.125rem", lg: "0.5rem" },
+  fontFamily: { sans: ["ui-sans-serif", "system-ui", "sans-serif"], serif: ["ui-serif", "serif"] },
+  fontSize: { sm: ["0.875rem", { lineHeight: "1.25rem" }], base: ["1rem", { lineHeight: "1.5rem" }] },
+  fontWeight: { medium: "500", bold: "700" }, lineHeight: { tight: "1.25", loose: "2" }, letterSpacing: { wide: "0.025em", wider: "0.05em" },
+};
+`);
   write("node_modules/tailwindcss/resolveConfig.js", `
-const defaults = {
-  colors: { black: "#000000" }, borderRadius: { lg: "0.5rem" },
-  fontFamily: { sans: ["ui-sans-serif", "system-ui", "sans-serif"] }, fontWeight: { medium: "500" }, lineHeight: { tight: "1.25" }, letterSpacing: { wide: "0.025em" },
+const isObject = (value) => Object.prototype.toString.call(value) === "[object Object]";
+const merge = (base, over) => {
+  const merged = { ...base };
+  for (const [key, value] of Object.entries(over)) merged[key] = isObject(merged[key]) && isObject(value) ? merge(merged[key], value) : value;
+  return merged;
+};
+// The layers a config is made of, the one that wins last.
+const layersOf = (given) => {
+  const config = typeof given === "function" ? given() : given;
+  const plugins = (config.plugins || []).map((plugin) => (plugin.__isOptionsFunction ? plugin() : plugin).config || {});
+  return [...(config.presets || [{ presets: [], theme: require("./defaultTheme") }]).flatMap(layersOf), ...plugins, config].map((layer) => ({ theme: layer.theme || layer }));
 };
 module.exports = (config) => {
-  const theme = JSON.parse(JSON.stringify(defaults));
-  for (const layer of [...(config.presets || []), config]) {
-    const own = layer.theme || {};
-    for (const [key, value] of Object.entries(own)) if (key !== "extend") theme[key] = value;
-    for (const [key, value] of Object.entries(own.extend || {})) theme[key] = { ...(theme[key] || {}), ...value };
-  }
-  return { theme };
+  const themes = layersOf(config).map(({ theme }) => theme);
+  const own = Object.assign({}, ...themes.map(({ extend, ...theme }) => theme));
+  const theme = (path) => path.split(".").slice(1).reduce((value, name) => value && value[name], valueOf(path.split(".")[0]));
+  const call = (value) => (typeof value === "function" ? value({ theme, colors: require("./colors") }) : value);
+  const valueOf = (key) => {
+    const over = themes.map(({ extend }) => (extend || {})[key]).filter((value) => value !== undefined);
+    return over.length ? [own[key], ...over].map(call).reduce((base, value) => merge(base || {}, value)) : call(own[key]);
+  };
+  const keys = Object.keys(Object.assign({}, own, ...themes.map(({ extend }) => extend)));
+  return { theme: Object.fromEntries(keys.map((key) => [key, valueOf(key)])) };
 };
 `);
   for (const [path, text] of Object.entries(files)) write(path, text);
@@ -2254,15 +2611,242 @@ module.exports = { content: [], theme: { extend: {
   assert.deepEqual(names, [
     "typography:font/mono=\"Geist Mono Variable\", monospace",
     "typography:font/sans=Geist Variable, system-ui, sans-serif",
+    // Its own, though Tailwind's default is the same: not serif, bold, loose or wider, which it doesn't set.
+    "typography:font/weight/medium=500",
     "typography:font/weight/semi=550",
     "typography:font/weight/xs=500",
     "typography:leading/roomy=1.75",
+    "typography:leading/tight=1.25",
     "typography:leading/xs=1rem",
     "typography:tracking/snug=-0.01em",
+    "typography:tracking/wide=0.025em",
     "typography:xs=0.75rem",
   ]);
   const families = variablesFromTokens(result).collections.flatMap((c) => c.variables).filter((v) => v.type === "STRING");
   assert.deepEqual(families.map((v) => [v.name, v.light]), [["font/sans", "Geist"], ["font/mono", "Geist Mono"]]);
+});
+
+/** What a config that has to be run gives, with only the warning that it was. */
+function runTokens(config: string, files: Record<string, string> = {}) {
+  const palette = `module.exports = { indigo: { 500: "#6366f1" }, own: { white: "#fff", gray: { 500: "#6b7280" }, brand: "#123123" } };\n`;
+  const result = extractTokens(projectWithTailwind(`const palette = require("./palette");\nconst tw = require("tailwindcss/colors");\nconst defaults = require("tailwindcss/defaultTheme");\n${config}\n`, { "palette.js": palette, ...files }), "tailwind");
+  assert.match(result.warnings[0], /^Loaded /, config);
+  assert.equal(result.warnings.length, 1, result.warnings.join("\n"));
+  return tokenTable(result);
+}
+
+test("Tailwind: a run gives each value the config sets, though Tailwind's default is the same", () => {
+  // One reference had the config run, and what came back lost its own white,
+  // spacing 2 and radius sm, as values Tailwind's default theme has too.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: {
+  colors: { primary: palette.indigo, white: "#fff", black: "#000000", ink: "#111111", transparent: "transparent" },
+  spacing: { gutter: "20px", 4: "1rem", 2: "0.5rem", 1: "4px" },
+  borderRadius: { pill: "999px", sm: "0.125rem" },
+} };`), [
+    ["colors", [["primary/500", "#6366f1"], ["white", "#fff"], ["black", "#000000"], ["ink", "#111111"], ["transparent", "transparent"]]],
+    ["spacing", [["1", "4px"], ["2", "0.5rem"], ["4", "1rem"], ["gutter", "20px"]]],
+    ["radius", [["pill", "999px"], ["sm", "0.125rem"]]],
+  ]);
+
+  // Over the defaults: a scale of Tailwind's on purpose is the project's, and
+  // of one it changes a shade of, that shade, as the text gives it.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: {
+  colors: { brand: { DEFAULT: "#123456", fg: "#fefefe" }, gray: tw.gray, sky: { 500: "#0ea5e9" }, white: "#fff", primary: palette.indigo },
+  fontSize: { hero: "4rem", sm: ["0.875rem", { lineHeight: "1.25rem" }] },
+} } };`), [
+    ["colors", [
+      ["brand/DEFAULT", "#123456"], ["brand/fg", "#fefefe"], ["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"],
+      ["sky/500", "#0ea5e9"], ["white", "#fff"], ["primary/500", "#6366f1"],
+    ]],
+    ["typography", [["hero", "4rem"], ["sm", "0.875rem"], ["leading/sm", "1.25rem"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { gray: { 100: "#f0f0f0" }, primary: palette.indigo } } } };`), [
+    ["colors", [["gray/100", "#f0f0f0"], ["primary/500", "#6366f1"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { gray: { 900: "#111827", ...tw.gray } } } } };`), [
+    ["colors", [["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"], ["gray/900", "#111827"]]],
+  ]);
+
+  // However it comes to set them: from a const, another file or a function,
+  // in a preset or a plugin, a package's included, the last to set one winning.
+  const own = ["colors", [["white", "#fff"], ["gray/500", "#6b7280"], ["brand", "#123123"]]];
+  assert.deepEqual(runTokens(`const mine = palette.own;\nmodule.exports = { content: [], theme: { colors: mine } };`), [own]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { extend: { colors: { ...palette.own } } } };`), [own]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: ({ colors }) => ({ white: colors.white, lead: palette.own.brand }) } };`), [
+    ["colors", [["white", "#fff"], ["lead", "#123123"]]],
+  ]);
+  assert.deepEqual(runTokens(`const plugin = () => ({ config: { theme: { extend: { colors: { plug: "#abcdef", white: "#fff", ink: "#222222" } } } } });
+plugin.__isOptionsFunction = true;
+module.exports = { content: [], presets: [require("@acme/preset")], plugins: [plugin, () => {}], theme: { extend: { colors: { ink: "#111111" } } } };`, {
+    "node_modules/@acme/preset/index.js": `module.exports = () => ({ theme: { extend: { colors: { acme: "#0a0a0a", black: "#000000" }, spacing: { 2: "0.5rem", card: "12px" } } } });\n`,
+  }), [
+    ["colors", [["acme", "#0a0a0a"], ["black", "#000000"], ["plug", "#abcdef"], ["white", "#fff"], ["ink", "#111111"]]],
+    ["spacing", [["2", "0.5rem"], ["card", "12px"]]],
+  ]);
+
+  // A value built on a default still is, and an ES module's namespace is a key's object.
+  assert.deepEqual(runTokens(`const colors = Object.defineProperty({ ink: "#111111" }, Symbol.toStringTag, { value: "Module" });
+module.exports = { content: [], theme: { colors, borderRadius: ({ theme }) => ({ card: theme("spacing.4") }) } };`), [
+    ["colors", [["ink", "#111111"]]],
+    ["radius", [["card", "1rem"]]],
+  ]);
+});
+
+test("Tailwind: what a config spreads in of Tailwind's defaults is left out of a run, less what it changes or names", () => {
+  // `...colors` gave only the scales' old names, lightBlue and the like.
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: { ...tw, sky: { 500: "#0000ff" }, brand: palette.indigo }, spacing: { ...defaults.spacing, 4: "18px", gutter: "20px" } } };`), [
+    ["colors", [["sky/500", "#0000ff"], ["brand/500", "#6366f1"]]],
+    ["spacing", [["4", "18px"], ["gutter", "20px"]]],
+  ]);
+  assert.deepEqual(runTokens(`module.exports = { content: [], theme: { colors: { ...tw, white: "#fff", gray: tw.gray } } };`), [
+    ["colors", [["white", "#fff"], ["gray/100", "#f3f4f6"], ["gray/500", "#6b7280"]]],
+  ]);
+  // `import * as colors` has them under `default` once more.
+  for (const colors of ["...all, brand: palette.indigo", "...all, default: tw.gray, brand: palette.indigo"]) {
+    assert.deepEqual(runTokens(`const all = { ...tw, default: tw };\nmodule.exports = { content: [], theme: { colors: { ${colors} } } };`), [
+      ["colors", [...(colors.includes("gray") ? [["default/100", "#f3f4f6"], ["default/500", "#6b7280"]] : []), ["brand/500", "#6366f1"]]],
+    ]);
+  }
+  // A whole scale the project writes out is no spread, nor is one of its own
+  // that a const holds, though it shares a value with Tailwind's.
+  assert.deepEqual(runTokens(`const steps = { 1: "0.25rem", 2: "10px", 4: "20px" };
+module.exports = { content: [], theme: { fontWeight: { medium: "500", bold: "700" }, spacing: steps, extend: { colors: palette.indigo } } };`), [
+    ["colors", [["500", "#6366f1"]]],
+    ["spacing", [["1", "0.25rem"], ["2", "10px"], ["4", "20px"]]],
+    ["typography", [["font/weight/medium", "500"], ["font/weight/bold", "700"]]],
+  ]);
+});
+
+test("Tailwind: a run is read whatever the config prints, and gives a value of several lines, or with quotes in it, as it is", () => {
+  assert.deepEqual(runTokens(`console.log("Building the theme");
+process.stdout.write('{"theme":');
+process.on("exit", () => console.log("Done"));
+module.exports = { content: [], theme: { extend: { boxShadow: { card: \`0 1px 2px #000000,
+    0 2px 4px #111111\` }, spacing: { full: 'calc(100% - "1px")' }, colors: { primary: palette.indigo } } } };`), [
+    ["colors", [["primary/500", "#6366f1"]]],
+    ["spacing", [["full", 'calc(100% - "1px")']]],
+    ["shadows", [["card", "0 1px 2px #000000,\n    0 2px 4px #111111"]]],
+  ]);
+});
+
+test("Tailwind: a number worked out is left out and named where it isn't run, or comes to NaN or infinity", () => {
+  const config = `const unit = {};
+module.exports = { content: [], theme: { extend: { spacing: { bad: unit.base * 4, far: 1 / 0, good: 4 * 2 } } } };`;
+  const ran = extractTokens(projectWithTailwind(config), "tailwind");
+  assert.deepEqual(tokenTable(ran), [["spacing", [["good", "8"]]]]);
+  assert.deepEqual(ran.warnings.slice(1), ["Skipped dynamic value: spacing bad = null", "Skipped dynamic value: spacing far = null"]);
+  const text = extractTokens(makeProject({ "tailwind.config.js": config }), "tailwind");
+  assert.deepEqual(tokenTable(text), []);
+  assert.deepEqual(text.warnings.filter((w) => w.startsWith("Skipped")), ["bad = unit.base * 4", "far = 1 / 0", "good = 4 * 2"].map((w) => `Skipped dynamic value: spacing ${w}`));
+});
+
+test("Tailwind: a theme key given by reference, a shorthand or a function is named, and read by running the config", () => {
+  // `colors: palette` was left out with no warning, and the config never run.
+  const files = { "tokens.js": `module.exports = { colors: { ink: "#111111" }, radii: { card: "9px" }, theme: { extend: { colors: { deep: "#222222" } } } };\n` };
+  const head = `const { colors, radii, theme } = require("./tokens");\n`;
+  const read = (config: string) => {
+    const dir = projectWithTailwind(head + config, files);
+    const ran = extractTokens(dir, "tailwind");
+    assert.match(ran.warnings[0], /^Loaded /, config);
+    assert.equal(ran.warnings.length, 1, ran.warnings.join("\n"));
+    rmSync(join(dir, "node_modules"), { recursive: true });
+    const text = extractTokens(dir, "tailwind");
+    return { run: tokenTable(ran), text: tokenTable(text), warnings: text.warnings.filter((w) => /^Skipped|spreads in/.test(w)).map((w) => w.replace(dir, "")) };
+  };
+  assert.deepEqual(read(`module.exports = { content: [], theme: { extend: { colors, borderRadius: radii, spacing: { a: "3px" }, sidebar: { colors: { bad: "#f00000" } } } } };`), {
+    run: [["colors", [["ink", "#111111"]]], ["spacing", [["a", "3px"]]], ["radius", [["card", "9px"]]]],
+    text: [["spacing", [["a", "3px"]]]],
+    warnings: ["Skipped dynamic value: colors = ...colors", "Skipped dynamic value: borderRadius = ...radii"],
+  });
+  assert.deepEqual(read(`module.exports = { content: [], theme: {
+  colors: ({ colors: all }) => ({
+    brand: "#123456", paper: all.white,
+  }),
+  fontWeight() { return { semi: "550" }; },
+} };`), {
+    run: [["colors", [["brand", "#123456"], ["paper", "#fff"]]], ["typography", [["font/weight/semi", "550"]]]],
+    text: [],
+    warnings: [
+      `Skipped dynamic value: colors = ...({ colors: all }) => ({ brand: "#123456", paper: all.white, })`,
+      `Skipped dynamic value: fontWeight = ...() { return { semi: "550" }; }`,
+    ],
+  });
+  assert.deepEqual(read(`module.exports = { content: [], theme };`), {
+    run: [["colors", [["deep", "#222222"]]]], text: [],
+    warnings: ["The theme in /tailwind.config.js spreads in theme, which storysync can't read statically, so the tokens it adds are missing"],
+  });
+  assert.deepEqual(read(`module.exports = { content: [], theme: { colors: { ink: "#333333" }, extend: theme.extend } };`), {
+    run: [["colors", [["ink", "#333333"], ["deep", "#222222"]]]], text: [["colors", [["ink", "#333333"]]]],
+    warnings: ["The theme in /tailwind.config.js spreads in theme.extend, which storysync can't read statically, so the tokens it adds are missing"],
+  });
+});
+
+test("Tailwind: a value that goes on after its first list or line is worked out, not read as that list or line", () => {
+  const config = `module.exports = { theme: { extend: {
+  boxShadow: { glow: ["0 0 10px", "#ffffff"].join(" "), card: "0 1px #000000"
+    + ", 0 2px #111111", flat: "0 1px #222222" },
+  fontFamily: { sans: ["Inter", "sans-serif"].join(", "), mono: ["Mono", "monospace"] as string[] },
+} } };`;
+  const result = extractTokens(makeProject({ "tailwind.config.ts": config }), "tailwind");
+  assert.deepEqual(tokenTable(result), [
+    ["typography", [["font/sans", "Inter, sans-serif"], ["font/mono", "Mono, monospace"]]],
+    ["shadows", [["flat", "0 1px #222222"]]],
+  ]);
+  assert.deepEqual(result.warnings.filter((w) => w.startsWith("Skipped")), [
+    `Skipped dynamic value: boxShadow glow = ["0 0 10px", "#ffffff"].join(" ")`,
+    `Skipped dynamic value: boxShadow card = "0 1px #000000" + ", 0 2px #111111"`,
+  ]);
+});
+
+test("Tailwind: a wrapped config's own theme is read, not that of a plugin above it", () => {
+  const result = extractTokens(makeProject({ "tailwind.config.js": `module.exports = withX({
+  plugins: [plugin(() => {}, { theme: { extend: { colors: { fromplug: "#0a0a0a" } } } })],
+  theme: { extend: { colors: { brand: "#123456" } } },
+});` }), "tailwind");
+  assert.deepEqual(tokenTable(result), [["colors", [["brand", "#123456"]]]]);
+});
+
+test("Tailwind: a color that is a function is read as Tailwind calls it with no opacity, or named where that gives no color", () => {
+  // Every withOpacity() color vanished once the config was run, and nothing named them.
+  const css = ":root { --primary: 10 20 30; --accent: 40 50 60; --null-ink: 7 8 9; }";
+  const helpers = `// As Tailwind 3's docs write it, and as projects shorten it.
+const withOpacity = (name) => ({ opacityValue }) => opacityValue === undefined ? \`rgb(var(\${name}))\` : \`rgb(var(\${name}) / \${opacityValue})\`;
+const needsOpacity = (name) => ({ opacityValue }) => \`rgb(var(\${name}) / \${opacityValue})\`;
+`;
+  const result = extractTokens(projectWithTailwind(`${helpers}const palette = {};
+module.exports = { content: [], theme: { extend: {
+  colors: {
+    primary: withOpacity("--primary"),
+    accent: { DEFAULT: withOpacity("--accent"), 500: needsOpacity("--accent") },
+    muted: needsOpacity("--muted"),
+    pale: withOpacity("--null-ink"),
+    solid: ({ opacityValue = 1 }) => \`rgb(1 2 3 / \${opacityValue})\`,
+    empty: ({ opacityValue }) => \`rgba(1, 2, 3, \${opacityValue ?? ""})\`,
+    fixed: ({ opacityValue }) => \`rgb(1 2 3 / \${opacityValue.toFixed(2)})\`,
+    none: () => {},
+    typo: palette.indgo,
+    ink: "#111111",
+  },
+  spacing: { gutter: () => "1.5rem" },
+} } };
+`, { "app.css": css }), "tailwind");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["primary", "rgb(10 20 30)"], ["accent/DEFAULT", "rgb(40 50 60)"], ["pale", "rgb(7 8 9)"], ["solid", "rgb(1 2 3 / 1)"], ["ink", "#111111"]]],
+    ["spacing", [["gutter", "1.5rem"]]],
+  ]);
+  assert.deepEqual(result.warnings.filter((w) => w.startsWith("Skipped")), [
+    "Skipped dynamic value: colors accent/500 = a function, which without an opacity gives rgb(var(--accent) / undefined)",
+    "Skipped dynamic value: colors muted = a function, which without an opacity gives rgb(var(--muted) / undefined)",
+    "Skipped dynamic value: colors empty = a function, which without an opacity gives rgba(1, 2, 3, )",
+    "Skipped dynamic value: colors fixed = a function, which without an opacity throws TypeError: Cannot read properties of undefined (reading 'toFixed')",
+    "Skipped dynamic value: colors none = a function, which without an opacity gives undefined",
+    "Skipped dynamic value: colors typo = undefined",
+  ]);
+
+  // Where every color is one, there are no tokens, and each is named.
+  const all = extractTokens(projectWithTailwind(`${helpers}module.exports = { content: [], theme: { extend: { colors: { muted: needsOpacity("--muted") } } } };\n`), "tailwind");
+  assert.deepEqual(all.collections, []);
+  assert.ok(all.warnings.some((w) => w.startsWith("Skipped dynamic value: colors muted = ")), all.warnings.join("\n"));
 });
 
 test("Tailwind: a config text reads whole is never run", () => {

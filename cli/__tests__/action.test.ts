@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../version.js";
@@ -408,13 +408,116 @@ test("action Create or update issue: files only the reports this run's drift ste
     const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", shellStep("Create or update issue")], {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TOKEN_DRIFT: "true", COMPONENT_DRIFT: componentDrift },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_ACTION_PATH: dirname(ACTION), TOKEN_DRIFT: "true", COMPONENT_DRIFT: componentDrift },
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     return readFileSync(join(dir, "storysync-combined-drift.md"), "utf8");
   };
   assert.equal(file(""), "## Token drift\n\n");
   assert.equal(file("true"), "## Token drift\n## Stale component drift\n");
+});
+
+const hasJq = spawnSync("jq", ["--version"]).status === 0;
+
+test("action Create or update issue: each project has its own issue, and an earlier release's is kept", { skip: !hasJq && "jq is not installed" }, () => {
+  // Found by its label alone, the first project's issue had its report
+  // replaced by the next one's.
+  const root = makeTempDir("storysync-action-");
+  mkdirSync(join(root, "bin"));
+  // gh, on issues in a file: list applies --jq to each open one's number,
+  // title and body, newest first, as gh does.
+  writeFileSync(join(root, "bin", "gh"), `#!/usr/bin/env node
+const { readFileSync, writeFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const [noun, verb, ...args] = process.argv.slice(2);
+if (noun !== "issue") process.exit(0);
+const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const issues = JSON.parse(readFileSync(process.env.ISSUES, "utf8"));
+if (verb === "list") {
+  const r = spawnSync("jq", ["-r", flag("--jq")], { input: JSON.stringify([...issues].reverse()), encoding: "utf8" });
+  process.stderr.write(r.stderr);
+  process.stdout.write(r.stdout.replace(/^null$/m, "")); // As gh prints null.
+  process.exit(r.status);
+}
+const file = flag("--body-file");
+const body = readFileSync(file === "-" ? 0 : file, "utf8");
+if (verb === "create") issues.push({ number: issues.length + 1, title: flag("--title"), body });
+else Object.assign(issues[Number(args[0]) - 1], { body }, flag("--title") ? { title: flag("--title") } : {});
+writeFileSync(process.env.ISSUES, JSON.stringify(issues));
+`, { mode: 0o755 });
+  const store = join(root, "issues.json");
+  type Issue = { title: string; body: string };
+  const issues = () => JSON.parse(readFileSync(store, "utf8")) as Issue[];
+  const start = (...open: Issue[]) => writeFileSync(store, JSON.stringify(open.map((issue, i) => ({ number: i + 1, ...issue }))));
+  const file = (workingDirectory: string, report: string) => {
+    const cwd = join(root, workingDirectory);
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(join(cwd, "storysync-drift.md"), `${report}\n`);
+    const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", shellStep("Create or update issue")], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, ISSUES: store, GITHUB_ACTION_PATH: dirname(ACTION),
+        WORKING_DIRECTORY: workingDirectory, TOKEN_DRIFT: "", COMPONENT_DRIFT: "true",
+      },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  };
+  const shown = () => issues().map(({ title, body }) => [title, body.match(/\S+ drift$/m)?.[0]]);
+
+  start();
+  file("packages/a", "a-Button drift");
+  file("packages/b", "b-Button drift");
+  file("./packages/a/", "a-Card drift");
+  file(".", "root drift");
+  file("packages/b", "b-Card drift");
+  assert.deepEqual(shown(), [
+    ["storysync: drift detected in packages/a", "a-Card drift"],
+    ["storysync: drift detected in packages/b", "b-Card drift"],
+    ["storysync: drift detected", "root drift"],
+  ]);
+  assert.match(issues()[0].body, /^Project: `packages\/a`$/m);
+
+  // Renamed by someone, it is still the project's, and keeps its name.
+  start({ ...issues()[0], title: "Button is out of date" }, issues()[2]);
+  file("packages/a", "a-Input drift");
+  assert.deepEqual(shown(), [["Button is out of date", "a-Input drift"], ["storysync: drift detected", "root drift"]]);
+
+  // An earlier release's issue names no project: the first to drift takes
+  // it over, the only one there is in most repositories.
+  const legacy = { title: "storysync: drift detected", body: "old drift\n" };
+  start(legacy);
+  file(".", "root drift");
+  assert.deepEqual(shown(), [["storysync: drift detected", "root drift"]]);
+  start(legacy);
+  file("packages/a", "a-Button drift");
+  file(".", "root drift");
+  assert.deepEqual(shown(), [["storysync: drift detected in packages/a", "a-Button drift"], ["storysync: drift detected", "root drift"]]);
+
+  // Renamed since, it is known by how each release's report starts, and
+  // keeps its name. An issue someone labeled themselves is left alone, one
+  // whose heading only starts as a report's does included.
+  for (const heading of ["## Token drift", "## Storybook to Figma drift detected"]) {
+    const own = { title: "Watch for drift", body: `${heading} policy\n\nour-own drift\n` };
+    // GitHub's editor saves CRLF line endings.
+    for (const eol of ["\n", "\r\n"]) {
+      start(own, { title: "Button is out of date", body: `${heading}\n\nold drift\n`.replaceAll("\n", eol) });
+      file("packages/a", "a-Button drift");
+      file(".", "root drift");
+      assert.deepEqual(shown(), [
+        ["Watch for drift", "our-own drift"], ["Button is out of date", "a-Button drift"], ["storysync: drift detected", "root drift"],
+      ], heading);
+    }
+  }
+
+  // A directory's name is only ever text, to the shell, jq and the issue.
+  start();
+  const odd = `it's "$(touch pwned)" --> \\(1)`;
+  file(odd, "odd drift");
+  file(odd, "odd-again drift");
+  assert.deepEqual(shown(), [[`storysync: drift detected in ${odd}`, "odd-again drift"]]);
+  assert.equal(existsSync(join(root, odd, "pwned")), false);
+  assert.doesNotMatch(issues()[0].body.split("\n").at(-2) ?? "", /-->.*-->/);
 });
 
 test("action: an issue is still filed for drift found before a step that failed", () => {

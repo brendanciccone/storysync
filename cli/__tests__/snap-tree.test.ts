@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildTree, classEvidence, countInnerElements, firstLineHeight, lineBox, lineCount, paintsOwnBox, stylesJsonText } from "../snap-tree.js";
+import { buildTree, classEvidence, countInnerElements, firstLineHeight, holdsPart, lineBox, lineCount, paintsOwnBox, stylesJsonText } from "../snap-tree.js";
 import type { RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "../snap-tree.js";
 import { expandTree } from "../tree-types.js";
 import type { ComponentTree, TreeDelta, TreeNode } from "../tree-types.js";
@@ -399,6 +399,85 @@ test("buildTree: a native checkbox is kept as a picture of itself; one restyled 
   assert.equal(buildTree(tree(el("div", [0, 0, 16, 16], {}, [floating]))).nodes[1]?.raster, 1);
 });
 
+test("buildTree: a date input is its frame with a picture of the text the browser draws in it, restyled or the root alike", () => {
+  const date = (value: string, appearance: string) => el("input", [0, 0, 160, 36], { ...BORDER, "padding-left": "12px", appearance }, [], {
+    path: [], text: TEXT, input: { type: "date", value, placeholder: "", advance: 0, drawn: true },
+  });
+  for (const input of [date("2026-01-15", "auto"), date("", "none")]) {
+    const built = buildTree(tree(input));
+    assert.deepEqual(built.nodes.slice(1), [{ k: "#value", t: "I", el: "#value", box: [13, 1, 146, 34], raster: 1 }]);
+    assert.deepEqual(built.rasters, [{ key: "#value", path: [], why: "date", clip: [13, 1, 146, 34] }]);
+  }
+});
+
+test("buildTree: what is drawn in a control is a picture where it is drawn, whatever lays the control out, and under a progress bar's label", () => {
+  const png = Buffer.from("png");
+  const input = { type: "checkbox", value: "on", placeholder: "", advance: 14 };
+  // A switch that draws no more than its knob, and has a text color no one sees.
+  const knob = el("input", [20, 8, 44, 24], { appearance: "none", display: "flex" }, [], { path: [0], text: { ...TEXT, color: "rgba(0, 0, 0, 0)" }, input, parts: true, part: { box: [22, -3.004, 30, 30], png } });
+  const built = buildTree(tree(el("div", [0, 0, 100, 40], {}, [knob])));
+  assert.deepEqual(built.nodes.slice(1).map((n) => [n.k, n.t]), [["input", "F"], ["input/#value", "I"]]);
+  assert.deepEqual(built.nodes[2], { k: "input/#value", t: "I", el: "#value", box: [22, -3, 30, 30], abs: 1, raster: 1 });
+  assert.deepEqual(built.rasters, [{ key: "input/#value", path: [0], why: "part", png }]);
+  // Scaled by a transform of its own, its frame keeps its own size, which the picture is placed in.
+  const scaled = { ...knob, box: [9, 2, 66, 36] as RawBox, size: [44, 24] as [number, number], cs: { ...knob.cs, scale: "1.5" } };
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [scaled]))).nodes.slice(1).map((n) => n.box), [[20, 8, 44, 24], [22, -3, 30, 30]]);
+  // Nothing found in it, there is none, as in a file input kept off the page.
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [{ ...knob, part: undefined }]))).nodes.length, 1);
+  // With no picture to be had, its frame says so.
+  const lost = { ...knob, text: TEXT, part: null };
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [lost]))).nodes.slice(1).map((n) => [n.k, n.approx]), [["input", "raster-unavailable"]]);
+  const label: RawTreePseudo = { k: "p", which: "after", cs: { position: "absolute", "background-color": "rgb(0, 0, 0)" }, content: "", box: [0, 0, 10, 10], how: "abs" };
+  const bar = el("progress", [0, 0, 100, 8], {}, [label], { path: [0], parts: true, part: { box: [0, 0, 100, 8], png } });
+  assert.deepEqual(buildTree(tree(el("div", [0, 0, 100, 40], {}, [bar]))).nodes.map((n) => n.k), ["", "progress", "progress/#value", "progress/::after"]);
+});
+
+test("holdsPart: not a control that is hidden or turned, or one with an image behind it", () => {
+  const holds = (cs: Record<string, string>) => holdsPart(el("input", [0, 0, 20, 20], cs));
+  assert.equal(holds({}), true);
+  for (const [name, does, doesNot] of [["transform", "matrix(1.5, 0, 0, 1.5, 0, 0)", "matrix(0, -1, 1, 0, 0, 0)"], ["background-image", "linear-gradient(rgb(0, 0, 0), rgb(1, 1, 1))", 'none, url("data:image/svg+xml,noise")']]) {
+    assert.deepEqual([holds({ [name]: does }), holds({ [name]: doesNot })], [true, false], name);
+  }
+  assert.deepEqual([holds({ scale: "0.5" }), holds({ rotate: "45deg" }), holds({ visibility: "hidden" })], [true, false, false]);
+});
+
+/** A date input's node of its text and the picture of it: `box` by the size the page draws it at, 1px of border and 12px of padding at each side. */
+function dateText(size: [number, number], padding: [number, number], text: Record<string, string> = {}, extra: { cs?: Record<string, string>; scale?: number; size?: [number, number] } = {}) {
+  const input = el("input", [0, 0, ...size], {
+    ...BORDER, "padding-top": `${padding[0]}px`, "padding-right": "12px", "padding-bottom": `${padding[1]}px`, "padding-left": "12px", ...extra.cs,
+  }, [], {
+    path: [0], text: { ...TEXT, ...text }, ...(extra.size ? { size: extra.size } : {}),
+    input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true, ...(extra.scale ? { scale: extra.scale } : {}) },
+  });
+  const { nodes, rasters } = buildTree(tree(el("div", [0, 0, 300, 60], {}, [input])));
+  return { box: byKey(nodes).get("input/#value")!.box, clip: rasters[0].clip };
+}
+
+test("buildTree: a date input whose padding leaves its text too little height has a picture of all inside its border, as far as Chromium lets the text out", () => {
+  const normal = { "line-height": "normal" };
+  // 10px for 16px type, none at all for 14px, and 16px for a line of 20.
+  for (const [height, padding, text, inside] of [[36, 12, { ...normal, "font-size": "16px" }, 34], [20, 10, normal, 18], [34, 8, {}, 32]] as const) {
+    const all = { box: [13, 1, 174, inside], clip: [13, 1, 174, inside] };
+    assert.deepEqual(dateText([200, height], [padding, padding], text), all, `${height}px tall`);
+  }
+  // Where a line fits, exactly as in an input as tall as its text, its content box: 20px, a font's own 16px, 14px at line-height 1.
+  for (const [height, padding, text, content] of [[36, 4, {}, 26], [38, 8, {}, 20], [34, 8, normal, 16], [32, 8, { "line-height": "14px" }, 14]] as const) {
+    assert.deepEqual(dateText([200, height], [padding, padding], text).clip, [13, 1 + padding, 174, content], `${height}px tall`);
+  }
+});
+
+test("buildTree: the text of a zoomed or scaled date input is pictured where the page draws it, its padding scaled too", () => {
+  // 200x36 at .8, zoomed or in something scaled: its frame is as the page draws it, and so is its text.
+  const clip = [10.4, 4, 139.2, 20.8];
+  assert.deepEqual(dateText([160, 28.8], [4, 4], {}, { scale: 0.8 }), { box: clip, clip });
+  // Too short for a line by its own size, not by the size it is drawn at.
+  assert.deepEqual(dateText([160, 28.8], [12, 12], {}, { scale: 0.8 }).clip, [10.4, 0.8, 139.2, 27.2]);
+  assert.deepEqual(dateText([160, 28.8], [7, 7], {}, { scale: 0.8 }).clip, [10.4, 6.4, 139.2, 16]);
+  // Scaled by a transform of its own, its frame keeps its own size, and the picture is laid out in that.
+  const own = { cs: { transform: "matrix(0.8, 0, 0, 0.8, 0, 0)" }, size: [200, 36] as [number, number], scale: 0.8 };
+  assert.deepEqual(dateText([160, 28.8], [4, 4], {}, own), { box: [13, 5, 174, 26], clip });
+});
+
 test("buildTree: a select is a picture of itself, or restyled, its chosen option's label; options, which have no box, are never nodes", () => {
   const select = (cs: Record<string, string>) => el("select", [0, 0, 120, 36], { ...BORDER, "padding-left": "12px", ...cs }, [], {
     path: [0], text: TEXT, input: { type: "select", value: "Banana", placeholder: "", advance: 42 },
@@ -603,6 +682,10 @@ test("buildTree: paint as the root's styles have it: hex colors, scaled radii, v
     bm: "multiply", clip: "x", fl: "blur(4px)", bf: "blur(8px)", ol: [2, "solid", "#000000", 1], vis: 0, cp: "inset(1px)",
     cls: ["bg-accent", "bg-muted", "border-destructive", "rounded-full"],
   });
+  // A filter that changes nothing, as one that blurred a card in leaves, isn't kept: Figma would get an empty blur, or a warning.
+  for (const [filter, fl] of [["blur(0px)", undefined], ["blur(0px) grayscale(0)", undefined], ["blur(0px) grayscale(1)", "blur(0px) grayscale(1)"]] as const) {
+    assert.equal(buildTree(tree(el("div", [0, 0, 100, 40], { filter }))).nodes[0].fl, fl, filter);
+  }
   assert.equal(paintsOwnBox({ "background-color": "rgba(0, 0, 0, 0)" }), false);
   assert.equal(paintsOwnBox({ "border-left-width": "1px", "border-left-color": "rgba(0, 0, 0, 0)" }), true);
 });
@@ -624,12 +707,14 @@ test("buildTree: a flex or grid container's layout, leaving CSS's defaults out",
 test("buildTree: under a rotation, a box is its element's own size, centered where it drew", () => {
   const turned = el("div", [-10, -10, 120, 120], { ...BORDER, transform: "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)" }, [], { size: [100, 100] });
   const moved = el("div", [5, 5, 10, 10], { ...BORDER, transform: "matrix(1, 0, 0, 1, 5, 5)" });
-  const nodes = buildTree(tree(el("div", [0, 0, 100, 100], {}, [turned, moved]))).nodes;
+  // As a card animate.css flips in is left, flat.
+  const flat = el("div", [5, 5, 10, 10], { ...BORDER, transform: "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)" });
+  const nodes = buildTree(tree(el("div", [0, 0, 100, 100], {}, [turned, moved, flat]))).nodes;
   assert.deepEqual(nodes[1].box, [0, 0, 100, 100]);
   assert.equal(nodes[1].tf, "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)");
   assert.equal(nodes[1].approx, "transform");
-  // A translation needs nothing: the box is where it drew.
-  assert.equal(nodes[2].tf, undefined);
+  // A translation needs nothing, nor does a perspective alone: the box is where it drew.
+  assert.deepEqual([nodes[2].tf, nodes[3].tf], [undefined, undefined]);
 });
 
 test("buildTree: a rotate or scale set on its own turns an element as a transform does, as Tailwind 4's rotate-45 turns a tooltip's arrow", () => {
@@ -646,6 +731,42 @@ test("buildTree: a rotate or scale set on its own turns an element as a transfor
   for (const cs of [{ rotate: "0deg" }, { scale: "1" }, { scale: "1 1" }] as Record<string, string>[]) {
     assert.equal(buildTree(tree(el("div", [0, 0, 20, 20], {}, [el("div", [0, 0, 10, 10], { ...BORDER, ...cs })]))).nodes[1].tf, undefined, JSON.stringify(cs));
   }
+});
+
+test("buildTree: an element the page draws at no size is left out, as an unpicked radio's dot is, less one that holds what shows or is on its way in", () => {
+  const kept = (box: [number, number, number, number], cs: Record<string, string> = {}, kids: RawTreeElement[] = [], size: [number, number] = [10, 10]) =>
+    buildTree(tree(el("div", [0, 0, 20, 20], { ...BORDER }, [el("i", box, { ...BORDER, ...cs }, kids, { size })]))).nodes.some((n) => n.k === "i");
+  // At a scale of 0, down or across, and turned on edge.
+  for (const box of [[5, 5, 0, 0], [5, 0, 0, 10], [0, 5, 10, 0], [5, 0, 6e-16, 10]] as [number, number, number, number][]) assert.equal(kept(box), false, String(box));
+  // An inline element, which has its size at any scale.
+  assert.equal(kept([0, 0, 10, 10], { transform: "matrix(0, 0, 0, 0, 0, 0)" }), true);
+  // A cube on its side, whose face is turned back.
+  assert.equal(kept([5, 0, 0, 10], {}, [el("b", [0, 0, 10, 10], { ...BORDER })]), true);
+  // Of no size to begin with, as what only holds something it places is.
+  assert.equal(kept([5, 0, 0, 10], {}, [], [0, 10]), true);
+  assert.equal(kept([5, 5, 0, 0], { "animation-fill-mode": "forwards" }), true);
+  // And all it holds, though that is turned itself: a tooltip's arrow. Not what is at none in one at its size.
+  const arrow = el("b", [5, 5, 0, 0], { ...BORDER, rotate: "45deg" }, [], { size: [8, 8] });
+  const holding = (box: [number, number, number, number]) =>
+    buildTree(tree(el("div", [0, 0, 20, 20], { ...BORDER }, [el("i", box, { ...BORDER, "animation-fill-mode": "both" }, [arrow], { size: [10, 10] })]))).nodes.map((n) => n.k);
+  assert.deepEqual([holding([5, 5, 0, 0]), holding([0, 0, 10, 10])], [["", "i", "i/b"], ["", "i"]]);
+  // The root is the component, whatever its size.
+  assert.equal(buildTree(tree(el("div", [5, 5, 0, 0], {}, [], { size: [10, 10] }))).nodes.length, 1);
+});
+
+test("buildTree: a pseudo-element at a scale of 0 is left out, less one that is inline, turned in 3D or on its way in", () => {
+  const kept = (cs: Record<string, string>) => {
+    const before: RawTreePseudo = { k: "p", which: "before", cs: { position: "absolute", ...BORDER, ...cs }, content: "", box: [0, 0, 10, 10], how: "abs" };
+    return buildTree(tree(el("div", [0, 0, 20, 20], {}, [before]))).nodes.length === 2;
+  };
+  const ZERO = { transform: "matrix(0, 0, 0, 0, 0, 0)" };
+  for (const cs of [ZERO, { transform: "matrix(1, 0, 0, 0, 4, 0)" }, { transform: "matrix(0, 0, 0, 1, 0, 0)" }, { scale: "0" }, { scale: "0 1" }, { scale: "0.5 0" }] as Record<string, string>[]) {
+    assert.equal(kept(cs), false, JSON.stringify(cs));
+  }
+  for (const cs of [
+    { transform: "matrix(0, 1, -1, 0, 0, 0)" }, { transform: "matrix(0.05, 0, 0, 0.05, 0, 0)" }, { scale: "0.5" }, { scale: "1.05" },
+    { transform: "matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)" }, { ...ZERO, display: "inline" }, { ...ZERO, display: "contents" }, { ...ZERO, "animation-fill-mode": "both" },
+  ] as Record<string, string>[]) assert.equal(kept(cs), true, JSON.stringify(cs));
 });
 
 test("buildTree: a pseudo-element's box as the page found it, flagged where it can only be approximate", () => {
@@ -855,6 +976,10 @@ test("buildTree: a story of 1,000 elements keeps the first 400 and says where it
   const built = buildTree(tree(el("div", [0, 0, 10, 10000], {}, kids)));
   assert.equal(built.nodes.length, 400);
   assert.deepEqual(built.truncated, { nodes: 1001, at: "div:400" });
+  // What is drawn in a control comes with it, uncounted.
+  const part = { box: [2, 2, 6, 6] as RawBox, png: Buffer.from("png") };
+  const marked = buildTree(tree(el("div", [0, 0, 10, 10000], {}, kids.map(({ box }) => el("input", box, BORDER, [], { parts: true, part })))));
+  assert.deepEqual([marked.nodes.length, marked.nodes.at(-1)!.k, marked.truncated], [799, "input:399/#value", { nodes: 1001, at: "input:400" }]);
 });
 
 test("buildTree: a subtree deeper than 24 levels is dropped from there on", () => {
@@ -875,6 +1000,9 @@ test("buildTree: where the page stopped reading, the tree says it was cut there"
 test("countInnerElements: how many elements a tree would hold, without its root, for --root-only", () => {
   assert.equal(countInnerElements(raw("card")), 22);
   assert.equal(countInnerElements(raw("switch")), 1);
+  // What a control may draw in it, less one that would hold no picture of that.
+  const slider = (cs: Record<string, string> = {}) => tree(el("div", [0, 0, 100, 40], {}, [el("input", [0, 0, 100, 8], { ...BORDER, appearance: "none", ...cs }, [], { parts: true })]));
+  assert.deepEqual([countInnerElements(slider()), countInnerElements(slider({ rotate: "90deg" }))], [2, 1]);
 });
 
 // --- Writing ------------------------------------------------------------------------

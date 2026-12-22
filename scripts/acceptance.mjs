@@ -3011,10 +3011,70 @@ async function main() {
     return "the button inside both transparent wrappers, the gradient banner itself";
   });
 
+  await check("what is drawn in a restyled control is a picture of it alone, where it is drawn, and the page is left as it was", async () => {
+    const thumb = "::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid #111827; background: #fff }";
+    const mark = (css) => `[type=checkbox] { appearance: none; margin: 0 } [type=checkbox]::before { content: ""; display: block; ${css} }`;
+    const cases = [
+      // White on white, past its track, and under a canvas drawn again every frame.
+      { css: `[type=range] { appearance: none; display: block; margin: 0; width: 120px; height: 6px; background: #ddd } ${thumb}`,
+        html: `<canvas width="120" height="20" style="display: block"></canvas><input type="range"><script>(function draw(n) { const ctx = document.querySelector("canvas").getContext("2d"); ctx.fillStyle = "hsl(" + n + " 90% 50%)"; ctx.fillRect(0, 0, 120, 20); requestAnimationFrame(() => draw(n + 7)); })(0)</script>`,
+        box: [51, -6, 18, 18], middle: "255,255,255,255" },
+      // A switch lit by its own ring, which its knob's faint halo past it would cost it in Figma.
+      { css: `${mark("width: 20px; height: 20px; margin: 2px; border-radius: 50%; background: #111827; box-shadow: 0 0 0 8px rgb(0 0 0 / 0.15)")} [type=checkbox] { display: block; width: 44px; height: 24px; border-radius: 12px; box-shadow: inset 0 0 0 20px #34c759 }`,
+        html: `<input type="checkbox">`, box: [0, 0, 30, 24], middle: "17,24,39,255" },
+      // Its button in a color of its own, beside a field that has the focus.
+      { css: "[type=file] { display: block; width: 240px; font-size: 0; color: #111827 } ::file-selector-button { box-sizing: border-box; width: 100px; height: 20px; padding: 0; border: 0; border-left: 90px solid currentcolor; color: #dc2626 }",
+        html: `<input value="Name" autofocus><input type="file">`, box: [0, 0, 100, 20], middle: "220,38,38,255" },
+      { css: "progress { appearance: none; display: block; width: 100px; height: 8px } ::-webkit-progress-bar { background: #ddd } ::-webkit-progress-value { background: #2563eb; transition: all 1s }",
+        html: `<progress value="0.8"></progress>`, box: [0, 0, 100, 8], middle: "37,99,235,255" },
+      // On a page that takes no styles but its own, so its fades can't be stopped: hidden for the first one's picture, the second is back for its own.
+      { css: `</style><meta http-equiv="Content-Security-Policy" content="style-src 'nonce-own'"><style nonce="own">${mark("width: 20px; height: 20px; background: #2563eb")} [type=checkbox] { display: block; width: 40px; height: 20px; background: #ddd } *, ::before { transition: all 1s }`,
+        html: `<input type="checkbox"><input type="checkbox">`, count: 2, box: [0, 0, 20, 20], middle: "37,99,235,255" },
+      // Kept out of sight for its label to open.
+      { css: "[type=file] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }", html: `<label>Upload<input type="file"></label>` },
+    ];
+    const { resolveAndLaunch, createContext, captureStory } = await import(pathToFileURL(join(ROOT, "dist", "cli", "snap-browser.js")).href);
+    const { browser } = await resolveAndLaunch();
+    try {
+      const tab = await (await createContext(browser)).newPage();
+      // Nothing of a picture's own left on the page, and the focus where it was.
+      const look = () => tab.evaluate(() => `${document.querySelectorAll("[data-storysync-alone]").length} marked, ${document.adoptedStyleSheets.length} styles, focus on ${document.activeElement?.tagName}`);
+      for (const [i, { css, html, box, middle, count = box ? 1 : 0 }] of cases.entries()) {
+        const page = join(WORK, `control-${i}.html`);
+        writeFileSync(page, `<!doctype html><style>body { background: #fff } ${css}</style><div id="root">${html}</div>`);
+        const options = { timeoutMs: 10000, selector: "#root", screenshot: false };
+        await captureStory(tab, pathToFileURL(page).href, options);
+        const before = await look();
+        const { status, error, tree } = await captureStory(tab, pathToFileURL(page).href, { ...options, tree: "tree" });
+        assert(status === "ok", `${html}: capture ${status} ${error ?? ""}`);
+        const after = await look();
+        assert(after === before, `${html}: the page was left with ${after}, not ${before}`);
+        const pictures = tree.nodes.filter((n) => n.el === "#value" && n.raster);
+        assert(pictures.length === count, `${html}: ${pictures.length} pictures, not ${count}: ${JSON.stringify(tree.nodes)}`);
+        const node = pictures.at(-1);
+        if (!node) continue;
+        assert(String(node.box) === String(box), `${html}: pictured at ${node.box}, not ${box}`);
+        const drawn = await tab.evaluate(async (url) => {
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+          const ctx = document.createElement("canvas").getContext("2d");
+          ctx.drawImage(image, -Math.floor(image.naturalWidth / 2), -Math.floor(image.naturalHeight / 2));
+          return String(ctx.getImageData(0, 0, 1, 1).data);
+        }, `data:image/png;base64,${tree.images[node.img].bytes.toString("base64")}`);
+        assert(drawn === middle, `${html}: ${drawn} in the middle of its picture, not ${middle}`);
+      }
+    } finally {
+      await browser.close();
+    }
+    return `${cases.length} controls`;
+  });
+
   /**
    * Serves each page by name, as Storybook's iframe would serve a story,
    * and measures it through snap's capture as the component named, in the
-   * browser snap launches. `/slow.png` answers after `slowImageMs`.
+   * browser snap launches. `/slow.png` answers after `slowImageMs`,
+   * `/never.woff2` never.
    */
   async function captureStories(pages, { slowImageMs = 0 } = {}) {
     const { createServer } = await import("node:http");
@@ -3028,6 +3088,7 @@ async function main() {
         setTimeout(() => res.writeHead(200, { "content-type": "image/png" }).end(png), slowImageMs);
         return;
       }
+      if (name === "never.woff2") return;
       res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><html><head></head><body>${pages[name]?.html ?? ""}</body></html>`);
     });
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -3035,9 +3096,9 @@ async function main() {
     try {
       const tab = await (await createContext(browser)).newPage();
       const measured = {};
-      for (const [name, { component, timeoutMs = 10000, standIns }] of Object.entries(pages)) {
+      for (const [name, { component, timeoutMs = 10000, standIns, screenshot = false, tree }] of Object.entries(pages)) {
         const started = Date.now();
-        const capture = await captureStory(tab, `http://127.0.0.1:${server.address().port}/${name}`, { timeoutMs, screenshot: false, component: { name: component }, standIns });
+        const capture = await captureStory(tab, `http://127.0.0.1:${server.address().port}/${name}`, { timeoutMs, screenshot, component: { name: component }, standIns, tree });
         const styles = capture.status === "ok" ? normalizeStyles(capture.raw, capture.boundingBox, capture.textRaw, capture.fontAvailable, capture.fonts, capture.textLayout) : null;
         measured[name] = { ...capture, styles, ms: Date.now() - started };
       }
@@ -3183,6 +3244,34 @@ async function main() {
       && m.bare.standIns === undefined && Math.ceil(m.bare.boundingBox.width) !== 158, `without stand-ins: ${font(m.bare)}`);
     assert(m.avatar.styles.text === null, `the avatar measured its fallback, text ${JSON.stringify(m.avatar.styles.text)}`);
     return `system-ui drawn in Inter, ${m.stack.boundingBox.width} wide as Figma's 158 rounds it, ${m.bare.boundingBox.width} in the platform's face; no warning; the photo, after 1s`;
+  });
+
+  await check("what fades in is measured as it ends, what repeats, leaves or counts down as it starts, and a font that never loads is waited for less each time", async () => {
+    const story = (css, script = "") => ({
+      component: "Card",
+      html: `<style>@keyframes in { to { opacity: 1; background: #2563eb } } @keyframes out { to { opacity: 0 } } @keyframes grow { to { font-size: 16px } } #card { width: 200px; background: #dddddd; ${css} }</style><div id="storybook-root"><div id="card"><b>Saved</b></div></div><script>const card = document.getElementById("card"); ${script}</script>`,
+    });
+    const never = { ...story("font-family: Never", `const css = document.createElement("style"); css.textContent = "@font-face { font-family: Never; src: url(/never.woff2) }"; addEventListener("load", () => setTimeout(() => document.head.append(css)));`), timeoutMs: 1500, screenshot: true };
+    const m = await captureStories({
+      faded: story("opacity: 0; animation: in 0.3s 0.1s forwards"),
+      pulse: story("opacity: 0.5; animation: in 1s infinite alternate both"),
+      leaves: story("animation: out 0.3s forwards"),
+      countdown: story("animation: out 5s forwards"),
+      // A script's, and what fades in once that has ended.
+      script: story("opacity: 0", `card.animate([{ opacity: 0 }, { opacity: 0.5 }], { duration: 600 }).finished.then(() => { card.style.animation = "in 0.3s forwards"; });`),
+      // A mark an animation widens, which what follows is placed after.
+      mark: { ...story(`} #card::before { content: "New"; font-size: 0; animation: grow 0.3s forwards`), tree: "tree" },
+      font: never,
+      again: never,
+    });
+    const seen = Object.fromEntries(Object.entries(m).map(([name, c]) => [name, c.status === "ok" ? `${c.styles.opacity} ${c.styles.backgroundColor}` : `${c.status}: ${c.error}`]));
+    const say = JSON.stringify(seen);
+    for (const [name, want] of Object.entries({ faded: "1 #2563eb", pulse: "0.5 #dddddd", leaves: "1 #dddddd", countdown: "1 #dddddd", script: "1 #2563eb", mark: "1 #dddddd", font: "1 #dddddd", again: "1 #dddddd" })) assert(seen[name] === want, `${name}: ${say}`);
+    const [mark, text] = ["::before", "b"].map((k) => m.mark.tree.nodes.find((node) => node.k?.endsWith(k)));
+    assert(mark?.box[2] > 20 && Math.abs(text?.box[0] - mark.box[2]) < 1, `a mark an animation widens: ${JSON.stringify(m.mark.tree.nodes)}`);
+    for (const c of [m.font, m.again]) assert(c.styles.fontAvailable === false && c.screenshot, `a font that never loads: available ${c.styles.fontAvailable}, ${c.screenshot ? "" : "no "}picture`);
+    assert(m.font.ms < 2 * 1500 && m.again.ms < 1500, `a font that never loads: ${m.font.ms}ms, then ${m.again.ms}ms, for a --timeout of 1500`);
+    return `the font given up on in ${m.font.ms}ms, and in ${m.again.ms}ms the next time`;
   });
 
   await check("a refused connection is a render error even when the story's URL says timeout; a server that never answers is a timeout", async () => {
@@ -4897,6 +4986,7 @@ async function main() {
 
   await check("setup installs a Claude skill Claude Code will load", () => {
     const project = join(WORK, "project");
+    mkdirSync(project, { recursive: true });
     const r = cli(["setup", "--client", "claude", "--project", project]);
     assert(r.status === 0, `setup exited ${r.status}\n${r.out}`);
     const skill = join(project, ".claude", "skills", "storysync", "SKILL.md");

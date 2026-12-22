@@ -9,7 +9,7 @@
 
 import { createHash } from "node:crypto";
 import { fnv1a32 } from "./checksum.js";
-import { normalizeColor } from "./snap-normalize.js";
+import { normalizeColor, splitTopLevel } from "./snap-normalize.js";
 import { round2 as r2 } from "./tree-types.js";
 import type { Box } from "./tree-types.js";
 
@@ -231,7 +231,8 @@ export function serializeSvg(root: RawSvgNode, box: Box, inset: [number, number,
     if (SVG_DROPPED_TAGS.includes(node.tag)) return;
     if (node.raw !== undefined) {
       flags.push(node.tag);
-      pieces.push(rawPaint(node.raw));
+      // The one entity outerHTML writes that XML doesn't define.
+      pieces.push(rawPaint(node.raw).replace(/&nbsp;/g, "&#160;"));
       return;
     }
     if (node.tag === "g") {
@@ -283,6 +284,12 @@ export function serializeSvg(root: RawSvgNode, box: Box, inset: [number, number,
     for (const [i, pair] of rootAttrs.entries()) if (pair[0] === "viewBox") rootAttrs.splice(i, 1);
     rootAttrs.splice(3, 0, ["viewBox", drawn]);
   }
+  // Markup kept as written may use the prefix the page's own <svg> declared,
+  // or HTML let it leave undeclared, which XML doesn't. Only then, as an
+  // icon's id is its markup's hash.
+  if (pieces.some((piece) => typeof piece === "string" && /<[^>]*\sxlink:/.test(piece) && !piece.includes("xmlns:xlink="))) {
+    rootAttrs.splice(1, 0, ["xmlns:xlink", "http://www.w3.org/1999/xlink"]);
+  }
   for (const name of PAINT_ORDER) if (hoisted[name] !== undefined) rootAttrs.push([name, hoisted[name]]);
   const body = pieces.map((piece) => {
     if (typeof piece === "string") return piece;
@@ -314,16 +321,29 @@ export interface ImageCrop {
 }
 
 /**
- * One axis of `object-position`: a percentage of the room left over, or a
- * length from the start. Chromium computes keywords to percentages.
+ * A computed length or percentage, of `whole`, or a calc() adding the two,
+ * in px: Chromium computes `right 10px` to `calc(100% - 10px)`. Null for
+ * anything else, as `min()`.
+ */
+function lengthOf(value: string, whole: number): number | null {
+  const number = "(\\d*\\.?\\d+(?:e[+-]?\\d+)?)(px|%)";
+  const one = new RegExp(`^([+-]?)${number}$`, "i").exec(value);
+  const sum = one ? null : new RegExp(`^calc\\(\\s*([+-]?)${number}\\s+([+-])\\s+([+-]?)${number}\\s*\\)$`, "i").exec(value);
+  const term = (sign: string, n: string, unit: string) => (sign === "-" ? -1 : 1) * (unit === "%" ? (Number(n) / 100) * whole : Number(n));
+  if (one) return term(one[1], one[2], one[3]);
+  if (sum) return term(sum[1], sum[2], sum[3]) + (sum[4] === "-" ? -1 : 1) * term(sum[5], sum[6], sum[7]);
+  return null;
+}
+
+/**
+ * One axis of `object-position`: a percentage of the room left over, a
+ * length from the start, or both in a calc(). Chromium computes keywords to
+ * percentages. Throws on a value it can't read (imageCrop).
  */
 function positionOffset(token: string | undefined, room: number): number {
-  const value = (token ?? "50%").trim();
-  const percent = /^(-?\d*\.?\d+)%$/.exec(value);
-  if (percent) return (Number(percent[1]) / 100) * room;
-  const px = /^(-?\d*\.?\d+)px$/.exec(value);
-  if (px) return Number(px[1]);
-  return room / 2;
+  const offset = lengthOf(token ?? "50%", room);
+  if (offset === null) throw new Error(`can't read the image position ${token}`);
+  return offset;
 }
 
 /**
@@ -332,15 +352,13 @@ function positionOffset(token: string | undefined, room: number): number {
  * one side keeps the image's shape; on both, its own size.
  */
 function backgroundSize(value: string, natural: [number, number], box: [number, number]): [number, number] | null {
-  const tokens = value.trim().split(/\s+/);
+  const tokens = splitTopLevel(value, " ");
   if (tokens.length > 2) return null;
   const side = (token: string, i: 0 | 1): number | null | undefined => {
     if (token === "auto") return null;
-    const px = /^(\d*\.?\d+)px$/.exec(token);
-    if (px) return Number(px[1]);
-    const percent = /^(\d*\.?\d+)%$/.exec(token);
-    if (percent) return (Number(percent[1]) / 100) * box[i];
-    return undefined;
+    const length = lengthOf(token, box[i]);
+    // A calc() below 0 is 0, as CSS clamps it, which draws nothing.
+    return length !== null && length > 0 ? length : undefined;
   };
   const w = side(tokens[0], 0);
   const h = side(tokens[1] ?? "auto", 1);
@@ -361,29 +379,38 @@ function backgroundSize(value: string, natural: [number, number], box: [number, 
  * it. Independent of the box's scale for `fit`'s keywords and
  * percentages: the 24, 32 and 40px Avatar show the same crop, so share one
  * asset.
+ *
+ * `natural` is the source's own pixels, and `laidOut` the size the page lays
+ * it out at unscaled, which is smaller for a `2x` candidate of a srcset.
+ * Only `none` goes by it: Chromium's `scale-down` goes by the source's own.
+ * Throws on a size or position it can't read, of which captureTree keeps a
+ * screenshot.
  */
-export function imageCrop(natural: [number, number], box: [number, number], fit: string, position: string): ImageCrop {
+export function imageCrop(natural: [number, number], box: [number, number], fit: string, position: string, laidOut: [number, number] = natural): ImageCrop {
   const [W, H] = natural;
   const [bw, bh] = box;
   const full: ImageCrop["dst"] = [0, 0, 1, 1];
   if (!(W > 0 && H > 0 && bw > 0 && bh > 0)) return { src: [0, 0, r2(W), r2(H)], dst: full, key: `0,0,${r2(W)},${r2(H)}` };
+  // One density for both axes, from the longer side: the page reports whole pixels.
+  const unscaled = W >= H ? laidOut[0] / W : laidOut[1] / H;
   let sx: number;
   let sy: number;
   switch (fit.trim()) {
     case "contain": sx = sy = Math.min(bw / W, bh / H); break;
     case "cover": sx = sy = Math.max(bw / W, bh / H); break;
-    case "none": sx = sy = 1; break;
+    case "none": sx = sy = unscaled; break;
     case "scale-down": sx = sy = Math.min(1, bw / W, bh / H); break;
     case "fill": sx = bw / W; sy = bh / H; break;
     default: {
       const size = backgroundSize(fit, natural, box);
-      [sx, sy] = size ? [size[0] / W, size[1] / H] : [bw / W, bh / H];
+      if (!size) throw new Error(`can't read the image size ${fit}`);
+      [sx, sy] = [size[0] / W, size[1] / H];
       break;
     }
   }
   const rw = W * sx;
   const rh = H * sy;
-  const [px, py] = position.trim().split(/\s+/);
+  const [px, py] = splitTopLevel(position, " ");
   const ox = positionOffset(px, bw - rw);
   const oy = positionOffset(py, bh - rh);
   // The image's rendered rectangle, cut to the box.

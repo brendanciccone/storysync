@@ -694,10 +694,13 @@ C5. **Image paints carry their size**, `img:<fnv>:<scaleMode>:<w>x<h>`, with
    reads as unreadable, and the read goes on. The spike kept the bytes (item
    10), so content is scored by the FNV; the size stays in the record for a
    verify run with `imageBytesKept` off.
-C6. **A gradient's transparent stops are kept** as `#rrggbb00`, as snap
-   writes them. A paint whose own color draws nothing is still left out of
-   `fills`. The RGB of an alpha-0 stop is compared too, since snap records it
-   and B builds it.
+C6. **A gradient's transparent stops are kept** as `#rrggbb00`, as Figma
+   holds them. A paint whose own color draws nothing is still left out of
+   `fills`. B builds each in its neighbor's color, or as two stops between
+   two colors, where snap has `transparent`'s black, which Figma would fade
+   through gray (cli/figma-gradient.ts). The RGB of an alpha-0 stop is
+   compared too: V expects what B builds, and still takes the stop as snap
+   has it, in its own color or a neighbor's, as earlier pushes built it.
 C7. **Owner decision pending: no variable bindings, and no textLayout, in
    element-tree entries.**
    - r3/small's binding report reads `bound` and `unbound` from root-only
@@ -1059,8 +1062,9 @@ T8. **Which text.** A font stack text is drawn on, whose first family is a
     `monospace` and the rest) or a face in `PLATFORM_FACES`, gets the
     stand-in ahead of it, as `"storysync Inter", <stack>`, inline and
     important, on every element computed on it, so its ancestors' and
-    children's inheritance holds: after the story settles and before
-    anything is measured or chosen by its box. Text is drawn on a stack
+    children's inheritance holds: as the story settles, before anything is
+    measured or chosen by its box, and again for what a script brings in
+    meanwhile. Text is drawn on a stack
     where an element's text node lays out on screen, a form control is on
     it, or a ::before or ::after has text of its own. html and body,
     which hold no text but carry Chrome's default Times, and Storybook's own
@@ -1753,13 +1757,15 @@ O1. **How snap opens one** (`snap-browser.ts` openOverlay). First the
     `resetStoryArgs`, Escape, the mouse moved to -1,-1, focus dropped).
     The registry's shadcn overlays need no arg: none of their docs list
     `open`. vaul's Drawer does, and opens by it.
-O2. **Settling.** Once open: fonts, images and stand-ins again (the
-    content mounted after the story's own settle), then the content's
-    animations that end (`getAnimations({ subtree: true })`, those with a
-    finite end) and its boxes and its children's unchanged for 3 frames,
-    within OPEN_SETTLE_MS (2000). snap's stylesheet already stops CSS
-    animations and transitions, so Radix's Presence mounts at once; this
-    waits out what scripts move, as a popper's placement.
+O2. **Settling.** Once open, as the story's own load is: CSS animations
+    ended, fonts, images and stand-ins (the content mounted after the
+    story's own settle), then the page's animations that end
+    (`getAnimations({ subtree: true })`, those with a finite end) and its
+    markup, boxes and canvases unchanged for 3 frames, within REST_WAIT_MS
+    (2000), and all of it again where something moved meanwhile. snap's
+    stylesheet already stops CSS animations and transitions, so Radix's
+    Presence mounts at once; this waits out what scripts move, as a
+    popper's placement.
 O3. **Closed again** after it is measured, whatever came of it: the arg
     reset, or Escape, the mouse off the page and focus dropped, and up to
     CLOSE_WAIT_MS (1000) for the content to go. Each variant navigates

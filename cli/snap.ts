@@ -2083,16 +2083,17 @@ async function snapComponent(
           tree: opts.rootOnly ? "count" : "tree",
         });
       };
-      // Once more on a timeout loading the story: a busy Storybook times out
-      // stories that render a moment later, and a variant left unmeasured is
-      // built as a placeholder. Given TIMEOUT_RETRY_FACTOR times as long, as
-      // a slow story times out at --timeout again, until such a load times
-      // out too; the component's later loads then get --timeout again, so a
-      // Storybook that stays slow costs twice --timeout a variant, not four
-      // times. Not on one after it loaded, which would only take as long again.
+      // Once more on a timeout loading the story, or on a page that reloaded
+      // itself (retryable): a busy Storybook times out stories that render a
+      // moment later, and a variant left unmeasured is built as a placeholder.
+      // Given TIMEOUT_RETRY_FACTOR times as long, as a slow story times out at
+      // --timeout again, until such a load times out too; the component's
+      // later loads then get --timeout again, so a Storybook that stays slow
+      // costs twice --timeout a variant, not four times. Not on a timeout
+      // after it loaded, which would only take as long again.
       const loadOnce = async (globals = theme.globals): Promise<CaptureResult> => {
         const first = await capture(opts.timeoutMs, globals);
-        if (first.status !== "timeout" || !first.retryable) return first;
+        if (!first.retryable) return first;
         const long = !longTimedOut;
         const again = await capture(long ? opts.timeoutMs * TIMEOUT_RETRY_FACTOR : opts.timeoutMs, globals);
         if (long && again.status === "timeout") longTimedOut = true;
@@ -2530,7 +2531,14 @@ export function writeScreenshot(
 ): string {
   // By title, or by ID without one: by name, two untitled components of one
   // name wrote over each other's screenshots.
-  const path = join(outDir, componentSlug(entry.name, entry.title ?? entry.id), screenshotName(slug));
+  const title = entry.title ?? entry.id;
+  let dir = componentSlug(entry.name, title);
+  // A slug keeps ASCII letters and digits alone: `部品/ボタン` and `部品/入力`
+  // both came to `component`. Where it drops others, or has none, a hash of
+  // the title tells them apart, from the title alone, so the path is the
+  // same whichever components a run measures.
+  if (/[^\p{ASCII}\P{L}]|[^\p{ASCII}\P{N}]/u.test(title) || !/[a-z0-9]/i.test(title)) dir += `--${createHash("sha1").update(title).digest("hex").slice(0, 10)}`;
+  const path = join(outDir, dir, screenshotName(slug));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, png);
   // Recorded relative to the directory holding styles.json, with posix

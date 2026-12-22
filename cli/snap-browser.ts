@@ -7,7 +7,7 @@
 
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, Request, Response } from "playwright-core";
+import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, JSHandle, Request, Response } from "playwright-core";
 import {
   CAPTURED_PROPERTIES, TEXT_PROPERTIES, WRAPPER_PROPERTIES, NON_RENDERED_TAGS, OVERLAY_SELECTOR,
   chooseMeasuredElement, componentSlots, contentSlots, describeElement, describeOpenFailure, describeOpenWay, resolveFontFamily,
@@ -22,8 +22,8 @@ import {
 import type { ArgRejection, StoryArgsCheck, StoryArgsSnapshot, StoryArgType } from "./snap-args.js";
 import type { FigmaVariantProperty } from "./mapper.js";
 import type { StoryOwn } from "./snap-stories.js";
-import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements } from "./snap-tree.js";
-import type { PendingImage, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
+import { RAW_TREE_LIMITS, TEXT_TREE_PROPERTIES, TREE_PROPERTY_DEFAULTS, buildTree, countInnerElements, holdsPart, shadowSpreads } from "./snap-tree.js";
+import type { PendingImage, PendingRaster, RawBox, RawTreeCapture, RawTreeElement, RawTreeItem, RawTreePseudo, RawTreeText } from "./snap-tree.js";
 import {
   SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING,
   decodeDataUrl, imageAssetId, imageCrop, pngSize, sniffImageType, thumbnailSize,
@@ -204,8 +204,9 @@ export interface CaptureResult {
   error: string | null;
   /**
    * Whether trying again may succeed: a timeout while the story loaded, as a
-   * busy Storybook's are. One later on, as a screenshot's of an element that
-   * never becomes visible, would only time out again.
+   * busy Storybook's are, or a page that reloaded itself meanwhile. A timeout
+   * later on, as a screenshot's of an element that never becomes visible,
+   * would only come again.
    */
   retryable: boolean;
   /**
@@ -339,7 +340,13 @@ const ROOT_CONTAINERS = ["#storybook-root", "#root"] as const;
 const STORYBOOK_ERROR_SELECTORS = ["body.sb-show-errordisplay", "body.sb-show-preparingstory-error"] as const;
 
 /** The longest settle() waits for images still loading, within --timeout. */
-const IMAGE_WAIT_MS = 5000;
+const LOAD_WAIT_MS = 5000;
+
+/** The longest it waits for what scripts animate to come to rest, and what a CSS animation takes less than where it is no countdown. */
+const REST_WAIT_MS = 2000;
+
+/** How many frames in a row a page at rest stays as it is. */
+const STILL_FRAMES = 3;
 
 /** How much of a story chooseMeasuredElement is shown: a chart can render thousands of SVG nodes. */
 const TREE_LIMITS = { maxDepth: 12, maxNodes: 600 } as const;
@@ -408,9 +415,8 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
       }
     }
 
-    await settle(page, images, Math.min(opts.timeoutMs, IMAGE_WAIT_MS));
     // Before anything is measured, or chosen by its box.
-    if (opts.standIns !== false) await drawStandIns(page, Math.min(opts.timeoutMs, IMAGE_WAIT_MS));
+    await settle(page, images, { timeoutMs: opts.timeoutMs, standIns: opts.standIns !== false });
 
     let located = opts.selector ? await locateSelector(page, opts.selector) : await locateComponent(page, slots);
     if ("error" in located) return { status: "element_not_found", error: located.error, ...empty };
@@ -435,6 +441,7 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
       } else if (opts.openOverlays !== false) {
         // Found again: an arg set and reset remounted the story, and the trigger with it.
         await closed.target.dispose().catch(() => { /* gone with a remount */ });
+        await settle(page, images, { timeoutMs: opts.timeoutMs, standIns: opts.standIns !== false });
         const again = await locateComponent(page, slots);
         if ("error" in again) return { status: "element_not_found", error: again.error, ...empty };
         located = again;
@@ -538,10 +545,13 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
     // a refused connection into a timeout. Its TimeoutError names itself, and
     // this file imports only playwright's types, so the class isn't to hand.
     const isTimeout = err instanceof Error && err.name === "TimeoutError";
+    // As Vite reloads a page once it has bundled what a story imports. The new page is let in first: it would interrupt another try.
+    const reloaded = err instanceof Error && err.message.includes("Execution context was destroyed");
+    if (reloaded) await page.evaluate(() => null).catch(() => { /* the next try says */ });
     // One before the page loaded that isn't a timeout is a refused
     // connection, a reset, a lookup that failed: Storybook wasn't there.
     return {
-      status: isTimeout ? "timeout" : "render_error", error: firstLine(err), ...empty, retryable: isTimeout && !loaded,
+      status: isTimeout ? "timeout" : "render_error", error: firstLine(err), ...empty, retryable: reloaded || (isTimeout && !loaded),
       ...(!loaded ? { rendered: false as const } : {}),
     };
   } finally {
@@ -605,12 +615,6 @@ async function pairOf(page: Page, field: ElementHandle<Element>, content: Elemen
 /** The longest snap waits for an overlay to open after each way it tries, within --timeout. */
 export const OPEN_WAIT_MS = 3000;
 
-/** The longest snap waits for an open overlay's animations to end and its boxes to stay put. */
-export const OPEN_SETTLE_MS = 2000;
-
-/** How many frames in a row an open overlay's boxes must stay put. */
-const OPEN_STILL_FRAMES = 3;
-
 /** The longest snap waits for an overlay it measured to close again. */
 export const CLOSE_WAIT_MS = 1000;
 
@@ -664,11 +668,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * again where that left its trigger open. Once it is open, the mouse
  * is moved off the page, unless hovering opened it: a select's listbox
  * opens under the pointer a click left on its field, which would measure
- * its first item hovered and highlighted. Then it waits for fonts, images
- * and stand-ins as the story's own load did, and for its animations to
- * end and its boxes to stay put (overlaySettledInPage). Content that
- * closes as the pointer leaves opened only while hovered over, and the
- * next way is tried, as after one that opened nothing.
+ * its first item hovered and highlighted. Then the page is brought to rest
+ * as the story's own load was (settle). Content that closes as the pointer
+ * leaves opened only while hovered over, and the next way is tried, as
+ * after one that opened nothing.
  */
 async function openOverlay(page: Page, closed: Located & { trigger: OpenableTrigger }, ctx: OpenContext): Promise<Opening> {
   // The same wait for every way and every variant, so a note that says it is the same for each.
@@ -849,16 +852,12 @@ export function triggerOpenInPage(el: Element): boolean {
 }
 
 /**
- * Brings open content to the state the story's own load was measured in:
- * fonts, images and stand-ins (settle, drawStandIns), then its animations
- * ended and its boxes put (overlaySettledInPage), each within --timeout;
- * then locates it again, as a stand-in may have moved it. Null where it
- * has gone meanwhile.
+ * Brings open content to the state the story's own load was measured in
+ * (settle), then locates it again, as a stand-in may have moved it. Null
+ * where it has gone meanwhile.
  */
 async function settleOverlay(page: Page, located: Located, ctx: OpenContext): Promise<Located | null> {
-  await settle(page, ctx.images, Math.min(ctx.timeoutMs, IMAGE_WAIT_MS));
-  if (ctx.standIns) await drawStandIns(page, Math.min(ctx.timeoutMs, IMAGE_WAIT_MS));
-  await located.target.evaluate(overlaySettledInPage, { ms: Math.min(ctx.timeoutMs, OPEN_SETTLE_MS), frames: OPEN_STILL_FRAMES }).catch(() => false);
+  await settle(page, ctx.images, ctx);
   const again = await locateComponent(page, ctx.slots);
   if ("error" in again || !(again.portal || again.content)) {
     if (!("error" in again)) await again.target.dispose().catch(() => { /* gone */ });
@@ -873,50 +872,6 @@ async function settleOverlay(page: Page, located: Located, ctx: OpenContext): Pr
 /** Runs in the page: whether an element has gone, or has no box left. */
 export function goneInPage(el: Element): boolean {
   return !el.isConnected || el.getClientRects().length === 0;
-}
-
-/**
- * Runs in the page: waits, at most `ms`, for the animations on `el` and in
- * it to finish, those that ever do (one that repeats forever, a spinner's,
- * never does), then for its box and those in it to stay put `frames`
- * frames in a row, so content a script places or animates as it opens is
- * measured where it comes to rest. snap's stylesheet (settle) already
- * stops CSS animations and transitions; this waits out what scripts run.
- * True once settled, false when the time ran out first.
- */
-export async function overlaySettledInPage(el: Element, args: { ms: number; frames: number }): Promise<boolean> {
-  const deadline = Date.now() + args.ms;
-  const remaining = () => Math.max(0, deadline - Date.now());
-  const running = () => (typeof el.getAnimations === "function" ? el.getAnimations({ subtree: true }) : [])
-    .filter((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime ?? Infinity));
-  while (running().length && remaining() > 0) {
-    await Promise.race([
-      Promise.all(running().map((a) => a.finished.catch(() => null))),
-      new Promise((r) => setTimeout(r, remaining())),
-    ]);
-  }
-  const frame = () => new Promise((r) => {
-    // A page that draws no frames, hidden, still moves on.
-    const timer = setTimeout(() => r(null), 100);
-    requestAnimationFrame(() => {
-      clearTimeout(timer);
-      r(null);
-    });
-  });
-  const boxes = () => [el, ...Array.from(el.querySelectorAll("*"))].map((e) => {
-    const r = e.getBoundingClientRect();
-    return `${r.x},${r.y},${r.width},${r.height}`;
-  }).join(";");
-  let last = boxes();
-  let still = 0;
-  while (remaining() > 0) {
-    await frame();
-    const now = boxes();
-    still = now === last ? still + 1 : 0;
-    last = now;
-    if (still >= args.frames) return running().length === 0;
-  }
-  return false;
 }
 
 /**
@@ -1225,30 +1180,193 @@ function imagesLoadingInPage(): boolean {
 }
 
 /**
- * Kills animations, then waits for fonts, two frames, and any image still
- * loading, so styles are stable and an image is measured as it ends up.
+ * Styles for all a page draws, and all the browser draws in a control, as a
+ * progress bar's stripes. Each in a rule of its own, as a browser without
+ * one of these drops the whole rule it is in.
+ */
+const onAllDrawn = (styles: string): string =>
+  ["", "::before", "::after", "::file-selector-button", "::-webkit-slider-runnable-track", "::-webkit-slider-thumb", "::-webkit-progress-bar", "::-webkit-progress-value"]
+    .map((part) => `*${part} { ${styles} }`).join("\n");
+
+/**
+ * Runs in the page: waits two frames, then for the fonts its text is set in,
+ * each at most `ms`, or the share of it `shares` names. Those still loading:
+ * one whose request hangs never ends.
+ */
+export async function fontsLoadingInPage({ ms, shares }: { ms: number; shares: Record<string, number> }): Promise<string[]> {
+  const started = performance.now();
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  await frame();
+  await frame();
+  while (document.fonts.status === "loading") {
+    const loading = Array.from(document.fonts).filter((f) => f.status === "loading").map((f) => [f.family, f.style, f.weight, f.unicodeRange].join(" "));
+    // None is listed where the page has let go of the one it waits for.
+    const late = loading.length ? loading : [""];
+    if (performance.now() - started >= ms * Math.max(...late.map((font) => shares[font] ?? 1))) return late;
+    await frame();
+  }
+  return [];
+}
+
+/** The fonts that hung, each with the share of --timeout it is next waited for: half as long each time, as every page asks for it again. */
+const hungFonts: Record<string, number> = {};
+
+/**
+ * Runs in the page: stops its CSS animations and transitions, so two runs
+ * measure the same, and holds one that ends, and stays as it ends
+ * (`forwards` or `both`), at its end, so what it fades in is measured as the
+ * page leaves it. Run again, it holds what has come since too.
+ *
+ * What is measured as if it never ran: one that repeats forever, one that
+ * hides what it is on, and one of `soonMs` or more on what shows without it,
+ * as a toast's countdown is.
+ */
+export function endAnimationsInPage({ css, soonMs }: { css: string; soonMs: number }): void {
+  const page = window as unknown as { storysyncStill?: CSSStyleSheet };
+  if (!page.storysyncStill) {
+    page.storysyncStill = new CSSStyleSheet();
+    page.storysyncStill.replaceSync(css);
+    // One held tells the page it has ended, which one that is stopped never does.
+    for (const type of ["animationstart", "animationend"] as const) {
+      window.addEventListener(type, (event) => {
+        if (event.isTrusted && getComputedStyle(event.target as Element, event.pseudoElement).animationName === "none") event.stopImmediatePropagation();
+      }, true);
+    }
+  }
+  const sheet = page.storysyncStill;
+  if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
+  for (const a of document.getAnimations()) if (a.id === "storysync") a.cancel();
+
+  // Off while they are listed: one it stops is no animation.
+  sheet.disabled = true;
+  const animations = document.getAnimations();
+  sheet.disabled = false;
+  // Set !important, it isn't stopped: one that ends is waited for (atRestInPage).
+  const running = document.getAnimations();
+  const endOf = (a: Animation) => a.effect!.getComputedTiming().endTime as number;
+  const parts: CSSAnimation[][] = [];
+  for (const a of animations) {
+    if (!(a instanceof CSSAnimation)) continue;
+    if (running.includes(a)) {
+      if (!Number.isFinite(endOf(a))) a.cancel();
+      continue;
+    }
+    // Not one that scrolling moves, or nothing does.
+    if (a.playState === "paused" || a.timeline !== document.timeline || !Number.isFinite(endOf(a))) continue;
+    const [effect, last] = [a.effect, parts.at(-1)?.[0].effect] as (KeyframeEffect | undefined)[];
+    if (last && last.target === effect!.target && last.pseudoElement === effect!.pseudoElement) parts.at(-1)!.push(a);
+    else parts.push([a]);
+  }
+
+  const hold = (a: Animation): Animation => {
+    const copy = new Animation(new KeyframeEffect(a.effect as KeyframeEffect));
+    copy.id = "storysync";
+    copy.finish();
+    return copy;
+  };
+  // Whether what they are on shows, by its own style.
+  const shows = ([{ effect }]: Animation[]): boolean => {
+    const { target, pseudoElement } = effect as KeyframeEffect;
+    const cs = getComputedStyle(target!, pseudoElement);
+    const { a, b, c, d } = new DOMMatrix(cs.transform);
+    const dash = parseFloat(cs.strokeDasharray);
+    // One of no size still shows what sticks out of it.
+    const empty = (cs.width === "0px" || cs.height === "0px") && (pseudoElement || cs.overflow !== "visible" || !target!.children.length);
+    return !(empty || cs.display === "none" || cs.visibility !== "visible" || parseFloat(cs.opacity) < 0.005 || Math.abs(a * d - b * c) < 1e-6 || /^(?:0|\S+ 0)(?: |$)/.test(cs.scale) ||
+      (dash > 0 && Math.abs(parseFloat(cs.strokeDashoffset)) >= dash));
+  };
+  // And whether it is in the window, which it may slide out of.
+  const seen = (part: Animation[]): boolean => {
+    const { left, top, right, bottom } = (part[0].effect as KeyframeEffect).target!.getBoundingClientRect();
+    return shows(part) && right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;
+  };
+  const before = parts.map(seen);
+  const held = parts.map((part) => part.filter((a) => endOf(a) < soonMs).map(hold));
+  parts.forEach((part, i) => {
+    const letGo = () => held[i].forEach((copy) => copy.cancel());
+    if (before[i] && !seen(part)) letGo();
+    if (shows(part)) return;
+    for (const a of part.filter((late) => endOf(late) >= soonMs)) {
+      const shown = shows(part);
+      const copy = hold(a);
+      if (shown && !shows(part)) copy.cancel();
+      else held[i].push(copy);
+    }
+    // Hidden all along, it is left as the page has it: a picture of what is `visibility: hidden` waits until it times out.
+    if (!shows(part)) letGo();
+  });
+}
+
+/**
+ * Runs in the page: waits, at most `ms`, for what scripts animate in it to
+ * come to rest, as Motion fades in a card or a chart draws its bars: until
+ * no animation that ends is running (one that repeats forever, a spinner's,
+ * never does), and its markup, and each box and canvas in it, stay as they
+ * are `frames` frames in a row. Whether they were from the start.
+ */
+export async function atRestInPage({ ms, frames }: { ms: number; frames: number }, root: Element = document.body): Promise<boolean> {
+  // The page's own clock may be set to stand still.
+  const deadline = performance.now() + ms;
+  const running = () => root.getAnimations({ subtree: true }).some((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime));
+  const look = () => root.outerHTML + [root, ...Array.from(root.querySelectorAll("*"))].map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    let drawn = "";
+    try {
+      if (el.tagName === "CANVAS") drawn = (el as HTMLCanvasElement).toDataURL();
+    } catch { /* it holds a picture from elsewhere */ }
+    return [x, y, width, height, drawn];
+  }).join();
+  let last: string | null = null;
+  let changes = 0;
+  for (let still = 0; performance.now() < deadline;) {
+    const now = running() ? null : look();
+    if (now !== null && now === last) still++;
+    else [still, changes] = [0, changes + 1];
+    if (still >= frames) return changes === 1;
+    last = now;
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  return false;
+}
+
+/**
+ * Brings the page to rest, so styles are stable and an image is measured as
+ * it ends up: ends its animations (endAnimationsInPage), waits for any image
+ * still loading and for fonts, draws its text in the stand-ins Figma will set
+ * it in, and waits for what scripts animate (atRestInPage), then does the same
+ * for what that brought in.
  *
  * An image is waited for while an `<img>` is incomplete or a request for one
  * is in flight. Radix's and Base UI's Avatar load theirs with `new Image()`
  * and show the fallback until it has loaded, so without the request there is
  * nothing in the page to say one is coming, and the same story measured its
- * initials in one run and its photo in the next. Bounded by `budgetMs`: an
- * image slower than that is measured as the page shows it then.
+ * initials in one run and its photo in the next. Bounded: an image slower
+ * than LOAD_WAIT_MS, or a font slower than --timeout, is measured as the page
+ * shows it then.
  */
-async function settle(page: Page, images: ImageRequests, budgetMs: number): Promise<void> {
-  await page.addStyleTag({
-    content: "*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }",
-  }).catch(() => { /* a missing head is not worth failing over */ });
-
-  const deadline = Date.now() + budgetMs;
+async function settle(page: Page, images: ImageRequests, { timeoutMs, standIns }: { timeoutMs: number; standIns: boolean }): Promise<void> {
+  const css = onAllDrawn("animation-name: none !important; transition: none !important; caret-color: transparent !important;");
+  const loadMs = Math.min(timeoutMs, LOAD_WAIT_MS);
+  const loadBy = Date.now() + loadMs;
+  const imagesLoading = async () => Date.now() < loadBy && (images.pending() > 0 || await page.evaluate(imagesLoadingInPage));
+  let restBy = 0;
   for (;;) {
-    await page.evaluate(async () => {
-      try { await document.fonts.ready; } catch { /* fonts API unavailable */ }
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
-    });
-    const loading = images.pending() > 0 || await page.evaluate(imagesLoadingInPage);
-    if (!loading || Date.now() >= deadline) return;
-    await new Promise((r) => setTimeout(r, 50));
+    await page.evaluate(endAnimationsInPage, { css, soonMs: REST_WAIT_MS }).catch(() => { /* measured as they stand */ });
+    do {
+      // Images first: what one brings in as it loads, or fails, may be the first text in a font.
+      while (await imagesLoading()) await sleep(50);
+      const hung: unknown = await page.evaluate(fontsLoadingInPage, { ms: timeoutMs, shares: hungFonts });
+      // Only a stand-in for a page lists none.
+      for (const font of Array.isArray(hung) ? hung as string[] : []) {
+        hungFonts[font] = (hungFonts[font] ?? 1) / 2;
+        // Playwright waits for fonts too, before each picture, and would wait for this one until it gave up.
+        process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY = "1";
+      }
+    } while (await imagesLoading());
+    if (standIns) await drawStandIns(page, loadMs);
+    restBy ||= Date.now() + Math.min(timeoutMs, REST_WAIT_MS);
+    const ms = restBy - Date.now();
+    if (ms <= 0 || await page.evaluate(atRestInPage, { ms, frames: STILL_FRAMES }) !== false) return;
   }
 }
 
@@ -2693,9 +2811,28 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
     return out;
   };
-  const readText = (cs: CSSStyleDeclaration): Record<string, string> => {
+  // The underline or line-through around `el` that the browser draws through
+  // its text too, though no computed style but the element's own says so:
+  // `<a class="underline"><span>` underlines the span's text. The nearest
+  // up the DOM, past the root, until a box decorations stop at: an atomic
+  // inline, a float (in a flex container too) or one out of the flow.
+  const lines = /underline|line-through/;
+  const flatParent = (el: Element): Element | null => el.assignedSlot ?? el.parentElement ?? (el.parentNode as ShadowRoot | null)?.host ?? null;
+  const decorationAround = (el: Element | null, cs: CSSStyleDeclaration): string | null => {
+    let from = cs;
+    for (let at = el; at; at = flatParent(at)) {
+      if (/inline-/.test(from.display) || from.getPropertyValue("float") !== "none" || from.position === "absolute" || from.position === "fixed") return null;
+      from = getComputedStyle(at);
+      const line = from.getPropertyValue("text-decoration-line");
+      if (lines.test(line) && from.display !== "contents" && !clear(from.getPropertyValue("text-decoration-color"))) return line;
+    }
+    return null;
+  };
+  // `around` is the element its text's decoration may come from: its parent, or a pseudo-element's host.
+  const readText = (cs: CSSStyleDeclaration, around: Element | null = null): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const p of args.textProperties) out[p] = cs.getPropertyValue(p);
+    if (!lines.test(out["text-decoration-line"])) out["text-decoration-line"] = decorationAround(around, cs) ?? out["text-decoration-line"];
     if (tree && !(out["font-family"] in fonts)) fonts[out["font-family"]] = probeFonts(cs);
     return out;
   };
@@ -2749,12 +2886,13 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     }
   };
 
+  // What an SVG draws only by reference, kept as written.
+  const definitions = "defs, clipPath, mask, symbol, pattern, marker";
   const svgOf = (svg: Element): { svg?: RawSvgNode; shapes?: RawBox[]; svgElements?: number } => {
     const count = svg.getElementsByTagName("*").length;
     if (count > args.maxSvgElements) return { svgElements: count };
     if (!tree) return { svg: { tag: "svg", attrs: {}, kids: [] }, shapes: [] };
     const box = svg.getBoundingClientRect();
-    const hidden = "defs, clipPath, mask, symbol, pattern, marker";
     // The transform the browser draws `el` with, where its CSS gives it one
     // its attribute doesn't say, as `matrix()`: a spinner may turn each of
     // its bars with a style's rotate about the icon's center. Its
@@ -2855,9 +2993,34 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       write(el, copy, null);
       return copy.outerHTML;
     };
-    const visit = (el: Element): RawSvgNode | null => {
+    // What isn't displayed or visible is left out: an icon may hold the glyph
+    // of each of its states and hide all but one. `gone` is inside a group
+    // that isn't displayed, which its children's own style doesn't say: what
+    // such a group defines stays, as a gradient. `visibility` is each
+    // element's own, as a child may show in a hidden group; in an icon hidden
+    // whole, its node says so (`vis`).
+    const iconShows = getComputedStyle(svg).visibility === "visible";
+    const DRAWN = [...args.svgShapes, "text", "use", "image", "foreignObject"];
+    let left = 0;
+    const visit = (el: Element, gone = false): RawSvgNode | null => {
       const tag = el.tagName;
       if (args.svgDropped.includes(tag)) return null;
+      const group = ["g", "svg", "a", "switch"].includes(tag);
+      if (group || DRAWN.includes(tag)) {
+        const cs = getComputedStyle(el);
+        const undisplayed = cs.display === "none";
+        if (group && (gone || undisplayed)) {
+          left++;
+          const kids = Array.from(el.children).map((k) => visit(k, true)).filter((k): k is RawSvgNode => k !== null);
+          return kids.length ? { tag: "g", attrs: {}, kids } : null;
+        }
+        if (!group && (gone || undisplayed || (iconShows && cs.visibility !== "visible" && !Array.from(el.querySelectorAll("*")).some((e) => getComputedStyle(e).visibility === "visible")))) {
+          // Not for a shape that isn't displayed itself, whose empty group
+          // stays, as ever: an icon's id is its markup's hash.
+          if (gone || !undisplayed || !args.svgShapes.includes(tag)) left++;
+          return null;
+        }
+      }
       const attrs: Record<string, string> = {};
       for (const a of args.svgGeometry) {
         const v = el.getAttribute(a);
@@ -2872,11 +3035,14 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const cs = getComputedStyle(el);
         const paint: Record<string, string> = {};
         for (const p of args.svgGroup) paint[p] = cs.getPropertyValue(p);
-        return { tag, attrs, paint, kids: Array.from(el.children).map(visit).filter((k): k is RawSvgNode => k !== null) };
+        const before = left;
+        const kids = Array.from(el.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
+        // All it held is hidden: no empty group in its place.
+        if (!kids.length && left > before) return null;
+        return { tag, attrs, paint, kids };
       }
       if (args.svgShapes.includes(tag)) {
         const cs = getComputedStyle(el);
-        if (cs.display === "none") return null;
         const paint: Record<string, string> = {};
         for (const p of args.svgPaint) {
           const v = cs.getPropertyValue(p);
@@ -2884,7 +3050,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         }
         return { tag, attrs, paint };
       }
-      const drawn = (tag === "text" || tag === "use") && !el.closest(hidden);
+      const drawn = (tag === "text" || tag === "use") && !el.closest(definitions);
       return { tag, attrs: {}, raw: (drawn ? presented(el) : el.outerHTML).replace(/>\s+</g, "><") };
     };
     const attrs: Record<string, string> = {};
@@ -2892,10 +3058,11 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       const v = svg.getAttribute(a);
       if (v !== null) attrs[a] = v;
     }
-    const kids = Array.from(svg.children).map(visit).filter((k): k is RawSvgNode => k !== null);
+    const kids = Array.from(svg.children).map((k) => visit(k)).filter((k): k is RawSvgNode => k !== null);
     const shapes = Array.from(svg.querySelectorAll(args.svgShapes.join(",")))
       .filter((s) => {
-        if (s.closest(hidden)) return false;
+        if (s.closest(definitions)) return false;
+        for (let at = s.parentElement; at && at !== svg; at = at.parentElement) if (getComputedStyle(at).display === "none") return false;
         const cs = getComputedStyle(s);
         return cs.display !== "none" && cs.visibility === "visible" && (cs.fill !== "none" || cs.stroke !== "none");
       })
@@ -2905,6 +3072,71 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       });
     return { svg: { tag: "svg", attrs, kids }, shapes };
   };
+  // svgOf, with what each `<use>` of a shape or group draws in its place: a
+  // copy of it, shown or not where it is, in the `<use>`'s paint and color
+  // where it sets none. The markup keeps no id for the `<use>` to name, nor
+  // what is hidden. The copy is in the page while the icon is read, for the
+  // browser to say how it draws it.
+  const svgWithUses = (svg: Element): ReturnType<typeof svgOf> => {
+    const idOf = (use: Element) => (use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? "").replace(/^#/, "");
+    const uses = tree ? Array.from(svg.querySelectorAll("use")) : [];
+    const ids = new Set(uses.map(idOf));
+    const named = new Map<string, Element>();
+    if (uses.length) for (const el of Array.from(svg.getElementsByTagName("*"))) {
+      if (el.id && ids.has(el.id) && !named.has(el.id) && !el.closest(definitions)) named.set(el.id, el.cloneNode(true) as Element);
+    }
+    if (!named.size) return svgOf(svg);
+    const swapped: [copy: Element, use: Element][] = [];
+    try {
+      for (const use of uses) {
+        const id = idOf(use);
+        const from = named.get(id);
+        // Not in what is kept as written, as a clip path or a link is.
+        let at = use.parentElement!;
+        let around = use.id === id;
+        for (; at !== svg && at.tagName === "g"; at = at.parentElement!) around ||= at.id === id;
+        if (at !== svg || !from || ![...args.svgShapes, "g", "text", "use"].includes(from.tagName)) continue;
+        // svgOf then says how many there are.
+        if (svg.getElementsByTagName("*").length > args.maxSvgElements) break;
+        const copy = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        const cs = getComputedStyle(use);
+        // What svgOf reads of a group, and of a shape in one. All of its style took seconds for a page of icons.
+        for (const p of ["color", "display", "visibility", "transform-origin", "transform-box", "translate", "rotate", "scale", ...args.svgPaint]) {
+          copy.style.setProperty(p, cs.getPropertyValue(p));
+        }
+        const { x, y } = use as SVGUseElement;
+        copy.style.setProperty("transform", new DOMMatrix(cs.transform).translate(x.baseVal.value, y.baseVal.value).toString());
+        // A `<use>` inside what it names draws nothing.
+        if (around) copy.style.setProperty("display", "none");
+        else copy.appendChild(from.cloneNode(true));
+        use.replaceWith(copy);
+        swapped.push([copy, use]);
+        uses.push(...Array.from(copy.querySelectorAll("use")));
+      }
+      const read = svgOf(svg);
+      // What a `<use>` still there names, as in a clip path, where the markup lost it.
+      const lost: string[] = [];
+      const has = (node: RawSvgNode, id: string): boolean => node.raw?.includes(` id="${id}"`) || (node.kids ?? []).some((kid) => has(kid, id));
+      const left = read.svg ? Array.from(svg.querySelectorAll("use")) : [];
+      for (const use of left) {
+        const from = named.get(idOf(use));
+        if (!from || has(read.svg!, from.id)) continue;
+        named.delete(from.id);
+        lost.push(from.outerHTML.replace(/>\s+</g, "><"));
+        left.push(...Array.from(from.querySelectorAll("use")));
+      }
+      if (lost.length) read.svg!.kids!.unshift({ tag: "defs", attrs: {}, raw: `<defs>${lost.join("")}</defs>` });
+      return read;
+    } finally {
+      for (const [copy, use] of swapped) copy.replaceWith(use);
+    }
+  };
+
+  // What holds an element, or a pseudo-element of it, as its animations leave it (endAnimationsInPage).
+  const heldOn = (el: Element, pseudo: string | null = null) => el.getAnimations({ subtree: pseudo !== null })
+    .filter((a) => a.id === "storysync").map((a) => a.effect as KeyframeEffect).filter((effect) => effect.target === el && effect.pseudoElement === pseudo);
+  // Whether it stays as it is read: not one another animation repeats on for good.
+  const ended = (held: KeyframeEffect[], cs: CSSStyleDeclaration) => held.length > 0 && !cs.animationIterationCount.includes("infinite");
 
   const pseudoOf = (el: Element, which: "before" | "after", elCs: CSSStyleDeclaration, rect: DOMRect): RawTreePseudo | null => {
     const pcs = getComputedStyle(el, `::${which}`);
@@ -2922,7 +3154,9 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const outline = pcs.outlineStyle !== "none" && parseFloat(pcs.outlineWidth) > 0;
     if (clear(pcs.backgroundColor) && pcs.backgroundImage === "none" && !border && !shadow && !outline && !text.trim()) return null;
     const out: RawTreePseudo = { k: "p", which, cs: readCss(pcs, null), content: text, box: [0, 0, 0, 0], how: "flow" };
-    if (text.trim()) out.text = readText(pcs);
+    if (text.trim()) out.text = readText(pcs, el);
+    const held = heldOn(el, `::${which}`);
+    if (ended(held, pcs)) delete out.cs["animation-fill-mode"];
     const px = (v: string) => parseFloat(v) || 0;
     if (pcs.position === "absolute" || pcs.position === "fixed") {
       // A pseudo-element has no rect: placed from its insets and size, in
@@ -2970,6 +3204,8 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     const after = watched.map((n) => n.getBoundingClientRect());
     span.remove();
     el.removeAttribute(HIDE);
+    // The page makes another in its place, which what holds it is put on in turn.
+    for (const effect of held) effect.pseudoElement = `::${which}`;
     out.box = rel(box);
     if (before.some((b, i) => ["left", "top", "width", "height"].some((k) => Math.abs(b[k as "left"] - after[i][k as "left"]) > 0.5))) out.moved = true;
     for (const p of Object.keys(out.cs)) if (p.endsWith("-radius")) out.cs[p] = resolveRadius(out.cs[p], box);
@@ -2989,7 +3225,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         const run: RawTreeText = { k: "t", text: raw, rects };
         // Text in a `display: contents` element is drawn in that element's
         // style, which may not be the one whose child it becomes.
-        if (el !== owner) run.style = readText(getComputedStyle(el));
+        if (el !== owner) run.style = readText(getComputedStyle(el), flatParent(el));
         into.push(run);
         continue;
       }
@@ -3041,14 +3277,17 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     } else if (turned && el instanceof HTMLElement) {
       node.size = [el.offsetWidth, el.offsetHeight];
     }
+    // One a script animates goes on: at no scale now, it can be on its way in.
+    if (node.size && el.getAnimations().length) node.cs["animation-fill-mode"] = ended(heldOn(el), cs) ? "none" : "both";
     if (tag === "svg") {
       const lucide = classes.find((c) => c.startsWith("lucide-"));
       if (lucide) node.lucide = lucide;
-      return Object.assign(node, svgOf(el));
+      return Object.assign(node, svgWithUses(el));
     }
     if (tag === "img") {
       const img = el as HTMLImageElement;
       node.img = { src: img.currentSrc || img.src, natural: [img.naturalWidth, img.naturalHeight] };
+      if (img.getAttribute("srcset") || img.parentElement?.tagName === "PICTURE") node.img.picked = true;
       return node;
     }
     if (tag === "canvas" || tag === "video") return node;
@@ -3066,15 +3305,37 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
+      // Restyled, as a file input always is, it is no picture of the whole: what its parts or a mark draw in it is looked for.
+      const marked = () => ["::before", "::after"].some((which) => !/^(?:none|normal)$/.test(getComputedStyle(el, which).content));
+      // One sent behind what holds it, as under its label's own background, would be drawn over that.
+      const restyled = tag === "input" && cs.getPropertyValue("appearance") === "none" && !(parseInt(cs.zIndex) < 0);
+      if (restyled && (/^(?:file|range|color)$/.test(input.type) || (/^(?:checkbox|radio)$/.test(input.type) && marked()))) node.parts = true;
+      const drawsText = tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null));
+      // Not an inert one, which keeps its value: what lies over it, as over a
+      // form while it loads or behind a modal dialog, can't be found and left
+      // out of a picture of its text (uncoverInPage).
+      if (drawsText && !input.closest("[inert]") && !Array.from(document.querySelectorAll(":modal")).some((open) => !open.contains(input))) {
+        // How many times its own size it is drawn, by a zoom or a transform,
+        // its own or around it: as much down as across, or it is turned, and
+        // a part of its picture would be no upright text. It keeps its value
+        // then. offsetWidth and offsetHeight are whole pixels, off by up to 1.
+        const scale = Math.abs(rect.width - input.offsetWidth) < 1 ? 1 : rect.width / input.offsetWidth;
+        if (Math.abs(rect.height / scale - input.offsetHeight) <= 2) {
+          node.input.drawn = true;
+          if (scale !== 1) node.input.scale = scale;
+        }
+      }
       if (!value && placeholder) node.input.placeholderColor = getComputedStyle(el, "::placeholder").color;
       return node;
     }
-    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs);
+    if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? "").trim())) node.text = readText(cs, flatParent(el));
     const before = pseudoOf(el, "before", cs, rect);
     if (before) node.kids.push(before);
     childrenOf(el, path, depth, node.kids, el);
     const after = pseudoOf(el, "after", cs, rect);
     if (after) node.kids.push(after);
+    // Not the browser's own bar for one that doesn't say how far it is: that moves, so no two pictures of it are alike.
+    if (tag === "meter" || (tag === "progress" && ((el as HTMLProgressElement).position >= 0 || cs.getPropertyValue("appearance") === "none"))) node.parts = true;
     return node;
   };
 
@@ -3236,18 +3497,278 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
   return element as ElementHandle<Element> | null;
 }
 
-/** A screenshot of the element at `path`, or null when it has no box to take one of. */
-async function rasterOf(root: ElementHandle<Element>, path: number[], timeoutMs: number): Promise<Buffer | null> {
+/**
+ * Runs in the page: draws `el` with no opacity, filter or blend mode of its
+ * own or of what is around it, until what this returns is called, which puts
+ * their styles back. A picture of it, or of its text, goes in layers that
+ * have them already, and would be faded twice.
+ */
+export function unfadeInPage(el: Element): () => void {
+  // Each as it is where there is none, and what to draw with instead: what is
+  // fixed in an element with a filter is placed by it, so by one that does nothing.
+  const fades = [["opacity", "1", "1"], ["filter", "none", "opacity(1)"], ["mix-blend-mode", "normal", "normal"]];
+  const looks: (() => void)[] = [];
+  const rest: (() => void)[] = [];
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) {
+    const cs = getComputedStyle(at);
+    const faded = fades.filter(([name, none]) => cs.getPropertyValue(name) !== none);
+    const { style } = at as HTMLElement;
+    if (!faded.length || !style) continue;
+    // Inline and important, which only a transition is over. Put back unless the page has set it since.
+    const set = (name: string, value: string) => {
+      const [was, priority] = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+      style.setProperty(name, value, "important");
+      return () => {
+        if (style.getPropertyValue(name) === value && style.getPropertyPriority(name)) style.setProperty(name, was, priority);
+      };
+    };
+    const text = at.getAttribute("style");
+    const transitions = set("transition-property", "none");
+    const still = at.getAttribute("style");
+    // Any of them stacks what the element holds as one, which it goes on doing.
+    looks.push(set("isolation", "isolate"), ...faded.map(([name, , value]) => set(name, value)));
+    rest.push(() => {
+      if (at.getAttribute("style") !== still) transitions();
+      else if (text === null) at.removeAttribute("style");
+      else at.setAttribute("style", text);
+    });
+  }
+  return () => {
+    looks.forEach((put) => put());
+    // Drawn as it was before its transitions are back, or one would run to that from the picture's look.
+    void getComputedStyle(el).opacity;
+    rest.forEach((put) => put());
+  };
+}
+
+/**
+ * Runs in the page: draws nothing of what lies over `el`, until what this
+ * returns is called, which brings it back. It has layers of its own, and a
+ * picture that had a disabled form's see-through cover in it would be under
+ * that cover twice.
+ */
+export function uncoverInPage(el: Element): () => void {
+  const page = el.getRootNode() as Document | ShadowRoot;
+  const around = new Set<Element>();
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) around.add(at);
+  const hidden: Animation[] = [];
+  // Clipped away by an animation that stands still, which changes no markup
+  // and can be a pseudo-element's.
+  const hide = (over: Element, pseudoElement?: string) => {
+    const clipped = over.animate({ clipPath: ["inset(100%)", "inset(100%)"] }, { duration: 1000, pseudoElement });
+    hidden.push(clipped);
+    clipped.pause();
+  };
+  const above = (x: number, y: number) => {
+    const found = page.elementsFromPoint(x, y);
+    return found.slice(0, Math.max(0, found.indexOf(el))).filter((over) => !el.contains(over));
+  };
+  const uncover = (x: number, y: number) => {
+    for (const over of above(x, y)) {
+      if (!around.has(over)) hide(over);
+      // What holds `el` is over it by a pseudo-element, found as the element: one may be over it, and the other under it.
+      else for (const pseudo of ["::after", "::before"]) if (above(x, y).includes(over)) hide(over, pseudo);
+    }
+  };
+  // Only what is on the screen, and takes the pointer, is found at a point.
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const reach = new CSSStyleSheet();
+  reach.replaceSync("*, ::before, ::after { pointer-events: auto !important; }");
+  page.adoptedStyleSheets.push(reach);
+  try {
+    const box = el.getBoundingClientRect();
+    // In the middle of `el`, and of what each box of another element shares with it.
+    for (const other of [el, ...page.querySelectorAll("*")]) {
+      if (other !== el && el.contains(other)) continue;
+      for (const at of other.getClientRects()) {
+        const [left, right] = [Math.max(0, box.left, at.left), Math.min(innerWidth, box.right, at.right)];
+        const [top, bottom] = [Math.max(0, box.top, at.top), Math.min(innerHeight, box.bottom, at.bottom)];
+        if (left < right && top < bottom) uncover((left + right) / 2, (top + bottom) / 2);
+      }
+    }
+  } catch { /* what is still over it stays in the picture */ } finally {
+    page.adoptedStyleSheets.pop();
+  }
+  return () => hidden.forEach((clipped) => clipped.cancel());
+}
+
+/**
+ * A screenshot of the element at `path`, unfaded and with nothing over it
+ * (unfadeInPage, uncoverInPage), or null when it is hidden or has no box to
+ * take one of: of all of it, or of the part `clip` gives, cut from it in
+ * `page` as a PNG, as a JPEG would blur the text it is of.
+ */
+async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
   if (!element) return null;
+  const undo: JSHandle<() => void>[] = [];
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
-    return await element.screenshot({ type: "png", timeout: timeoutMs });
+    // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
+    if (!(await element.isVisible())) return null;
+    for (const bare of [unfadeInPage, uncoverInPage]) undo.unshift(await element.evaluateHandle(bare));
+    // An input with a `clip` has no caret, and hiding one rewrites the style of every input on the page.
+    const png = await element.screenshot({ type: "png", timeout: timeoutMs, ...(clip ? { caret: "initial" as const } : {}) });
+    const size = clip ? pngSize(png) : null;
+    if (!clip || !size) return png;
+    // Playwright takes the whole CSS pixels the element's box touches.
+    const at = await element.boundingBox() ?? box;
+    const [left, top] = [Math.floor(at.x + 1e-3), Math.floor(at.y + 1e-3)];
+    const scale = size[0] / (Math.ceil(at.x + at.width - 1e-3) - left);
+    const [w, h] = [clip[2] * scale, clip[3] * scale];
+    if (!(w >= 1 && h >= 1)) return null;
+    const cut: Parameters<typeof thumbnailInPage>[0] = {
+      url: dataUrl(png, "image/png"), src: [(at.x - left + clip[0]) * scale, (at.y - top + clip[1]) * scale, w, h], dst: [0, 0, 1, 1],
+      size: [Math.round(w), Math.round(h)], encoding: { ...THUMBNAIL_ENCODING, opaque: "image/png" },
+    };
+    const drawn = await page.evaluate(thumbnailInPage, cut);
+    return Buffer.from(drawn.base64, "base64");
   } catch {
     return null;
   } finally {
+    for (const handed of undo) {
+      await handed.evaluate((put) => put()).catch(() => { /* the page went */ });
+      await handed.dispose();
+    }
     await element.dispose();
+  }
+}
+
+/**
+ * Runs in the page: draws nothing on it but what is drawn in the control
+ * `el`, not its own box either, until what this returns is called. Nothing
+ * moves, and what has the focus keeps it, as losing it can close what it is
+ * in. With `unscaled`, `el` has no transform of its own meanwhile. `still` is
+ * the rules under which nothing fades.
+ */
+export function aloneInPage(el: Element, { unscaled, still }: { unscaled: boolean; still: string }): () => void {
+  const name = "data-storysync-alone";
+  const [own, around] = [`[${name}="own"]`, `[${name}="around"]`];
+  const cs = getComputedStyle(el);
+  const bare = ["background: none", "border-color: transparent", "border-image: none", "box-shadow: none", "outline: none"];
+  // Set only on one that has either: a progress bar with a background or border set, even to none, isn't drawn as the browser draws its own.
+  const boxed = cs.backgroundColor !== "rgba(0, 0, 0, 0)" || cs.backgroundImage !== "none" ||
+    ["top", "right", "bottom", "left"].some((side) => parseFloat(cs.getPropertyValue(`border-${side}-width`)) > 0);
+  // Set apart from the text's color, or following it, as each of its parts has a color of its own.
+  const fill = cs.getPropertyValue("-webkit-text-fill-color");
+  const rules: [at: string, styles: string[]][] = [
+    // An input's pseudo-elements are its marks. A progress bar's are layers of their own.
+    [`:not([${name}]), ${around}::before, ${around}::after, ${own}:not(input)::before, ${own}:not(input)::after, ::backdrop`, ["opacity: 0"]],
+    // What holds the focus can't be hidden, or it is lost.
+    [`:not(${own}, :focus-within)`, ["visibility: hidden"]],
+    [`${around}:focus-within`, ["-webkit-text-fill-color: transparent", ...bare]],
+    // Or it would still be on its way to the control when that is looked at.
+    [around, ["scroll-behavior: auto"]],
+    [":root, body", ["background: none"]],
+    [own, [
+      "visibility: visible", `-webkit-text-fill-color: ${fill === cs.color ? "currentcolor" : fill}`,
+      ...(boxed ? bare : bare.slice(3)), ...(unscaled ? ["transform: none", "rotate: none", "scale: none"] : []),
+    ]],
+  ];
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync([still, ...rules.map(([at, styles]) => `${at} { ${styles.map((style) => `${style} !important;`).join(" ")} }`)].join("\n"));
+  const pages = new Set<Document | ShadowRoot>();
+  const undo: (() => void)[] = [];
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) {
+    const [holder, left, top] = [at, at.scrollLeft, at.scrollTop];
+    holder.setAttribute(name, holder === el ? "own" : "around");
+    pages.add(holder.getRootNode() as Document | ShadowRoot);
+    undo.push(() => {
+      holder.removeAttribute(name);
+      if (holder.scrollLeft !== left || holder.scrollTop !== top) holder.scrollTo({ left, top, behavior: "instant" });
+    });
+  }
+  for (const page of pages) {
+    page.adoptedStyleSheets.push(sheet);
+    undo.push(() => { page.adoptedStyleSheets = page.adoptedStyleSheets.filter((other) => other !== sheet); });
+  }
+  return () => {
+    // What a page has fade is back at once, not on its way when the next picture is taken.
+    sheet.replaceSync(still);
+    document.documentElement.getBoundingClientRect();
+    undo.forEach((put) => put());
+  };
+}
+
+/**
+ * Runs in the page: a PNG of a place `width` px across, cut to what isn't
+ * see-through in it, and where that is in it, in px too. Null where all of
+ * it is see-through. Cut to `frame` where only what is faint, less than a
+ * quarter drawn, passes that: a soft shadow.
+ */
+export async function inkInPage({ url, width, frame }: { url: string; width: number; frame: RawBox | null }): Promise<{ box: RawBox; base64: string } | null> {
+  const canvasOf = (w: number, h: number) => Object.assign(document.createElement("canvas"), { width: w, height: h });
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const whole = canvasOf(image.naturalWidth, image.naturalHeight);
+  const scale = whole.width / width;
+  const ctx = whole.getContext("2d")!;
+  ctx.drawImage(image, 0, 0);
+  const { data } = ctx.getImageData(0, 0, whole.width, whole.height);
+  // The whole pixels in the frame.
+  const [fromX, fromY, toX, toY] = frame ? [Math.ceil(frame[0] * scale), Math.ceil(frame[1] * scale), Math.floor((frame[0] + frame[2]) * scale), Math.floor((frame[1] + frame[3]) * scale)] : [0, 0, whole.width, whole.height];
+  let passes = false;
+  let [left, top, right, bottom] = [whole.width, whole.height, 0, 0];
+  for (let pixel = 0; pixel < data.length / 4; pixel++) {
+    const alpha = data[pixel * 4 + 3];
+    if (alpha === 0) continue;
+    const [x, y] = [pixel % whole.width, Math.floor(pixel / whole.width)];
+    [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x + 1), Math.max(bottom, y + 1)];
+    if (alpha >= 64 && (x < fromX || y < fromY || x >= toX || y >= toY)) passes = true;
+  }
+  if (!passes) [left, top, right, bottom] = [Math.max(left, fromX), Math.max(top, fromY), Math.min(right, toX), Math.min(bottom, toY)];
+  if (right <= left || bottom <= top) return null;
+  const cut = canvasOf(right - left, bottom - top);
+  cut.getContext("2d")!.drawImage(image, -left, -top);
+  return { box: [left, top, cut.width, cut.height].map((side) => side / scale) as RawBox, base64: cut.toDataURL("image/png").split(",")[1] };
+}
+
+/**
+ * A picture of what is drawn in a control, as a slider's thumb or a
+ * checkbox's mark, see-through around it, and where that is from its border
+ * box. Undefined where nothing is, as in a file input kept off the page for
+ * its label to open, and null where no picture can be had.
+ */
+async function partOf(page: Page, element: ElementHandle<Element>, el: RawTreeElement, timeoutMs: number): Promise<RawTreeElement["part"]> {
+  // Its own, where something of its own turns or scales it.
+  const { size } = el;
+  const undo: JSHandle<() => void>[] = [];
+  try {
+    undo.unshift(await element.evaluateHandle(aloneInPage, { unscaled: size !== undefined, still: onAllDrawn("transition: none !important;") }));
+    undo.unshift(await element.evaluateHandle(unfadeInPage));
+    // In the middle of what scrolls where it isn't on the screen, as a thumb can stand out of its track.
+    await element.evaluate((at) => (at as Element & { scrollIntoViewIfNeeded: () => void }).scrollIntoViewIfNeeded());
+    const at = await element.boundingBox();
+    if (!at) return null;
+    // Where its box is drawn, which is at whole px.
+    const [fromX, fromY] = [Math.round(at.x), Math.round(at.y)];
+    const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+    const room = 32;
+    const [x, y] = [Math.max(0, Math.floor(at.x - room)), Math.max(0, Math.floor(at.y - room))];
+    const clip = { x, y, width: Math.min(width, Math.ceil(at.x + at.width + room)) - x, height: Math.min(height, Math.ceil(at.y + at.height + room)) - y };
+    if (clip.width <= 0 || clip.height <= 0) return undefined;
+    // What is inside its border, where a mark's soft shadow past that would cost it a ring of its own.
+    const inside = shadowSpreads(el) ? await element.evaluate((control) => {
+      const scale = control.getBoundingClientRect().width / (control as HTMLElement).offsetWidth || 1;
+      return [control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight].map((side) => side * scale);
+    }) : null;
+    const frame: RawBox | null = inside && [fromX - x + inside[0], fromY - y + inside[1], inside[2], inside[3]];
+    const png = await page.screenshot({ type: "png", timeout: timeoutMs, caret: "initial", omitBackground: true, clip });
+    const ink = await page.evaluate(inkInPage, { url: dataUrl(png, "image/png"), width: clip.width, frame });
+    if (!ink) return undefined;
+    const [left, top, w, h] = ink.box;
+    // Scaled by what is around it, while its frame has its own size. That is in whole pixels, off by up to 1.
+    const scale = size && Math.abs(at.width - size[0]) >= 1 ? at.width / size[0] : 1;
+    return { box: [x + left - fromX, y + top - fromY, w, h].map((side) => side / scale) as RawBox, png: Buffer.from(ink.base64, "base64") };
+  } catch {
+    return null;
+  } finally {
+    for (const handed of undo) {
+      await handed.evaluate((put) => put()).catch(() => { /* the page went */ });
+      await handed.dispose();
+    }
   }
 }
 
@@ -3282,13 +3803,26 @@ export async function captureTree(
   };
   const raw = await target.evaluate(treeReader, args) as RawTreeCapture | null;
   if (!raw?.root) throw new Error("the page returned no tree");
+  // Each control is found before any is looked at: a long list can draw other rows once it is scrolled to one.
+  // One the tree is cut before isn't, as over half the switches in a table of 100 rows are: a picture of each takes some 100 ms.
+  const controls: { el: RawTreeElement; element: ElementHandle<Element> | null }[] = [];
+  let cut: Set<RawTreeElement> | undefined;
+  const find = async (el: RawTreeElement): Promise<void> => {
+    if (el.parts && holdsPart(el) && !(cut ??= buildTree(raw).cut).has(el)) controls.push({ el, element: await elementAt(target, el.path) });
+    for (const kid of el.kids) if (kid.k === "e") await find(kid);
+  };
+  await find(raw.root);
+  for (const { el, element } of controls) {
+    el.part = element && await partOf(page, element, el, timeoutMs);
+    await element?.dispose();
+  }
   const built = buildTree(raw);
   const byKey = new Map(built.nodes.map((node) => [node.k, node]));
   const images: Record<string, CapturedImage> = {};
 
-  const raster = async (key: string, path: number[]) => {
+  const raster = async (key: string, path: number[], clip?: PendingRaster["clip"], taken?: Buffer) => {
     const node = byKey.get(key)!;
-    const png = await rasterOf(target, path, timeoutMs);
+    const png = taken ?? await rasterOf(page, target, path, timeoutMs, clip);
     const size = png ? pngSize(png) : null;
     if (!png || !size) {
       // Nothing to keep a picture of: a frame its size, saying so.
@@ -3306,16 +3840,24 @@ export async function captureTree(
     images[id] = { bytes: png, mime: "image/png", natural: size, crop, box: [node.box[2], node.box[3]], raster: true };
   };
 
+  const decodedSize = async (source: { bytes: Buffer; mime: string }) => page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime));
   // An image from its source's bytes, or false to keep a screenshot of it.
   const image = async (pending: PendingImage): Promise<boolean> => {
     const node = byKey.get(pending.key)!;
     const source = await imageBytes(page, pending.src, responses, timeoutMs);
     let natural = pending.natural;
     if (source && !(natural[0] > 0 && natural[1] > 0)) {
-      natural = await page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime)).catch(() => [0, 0] as [number, number]);
+      natural = await decodedSize(source).catch(() => [0, 0] as [number, number]);
     }
     if (!source || !(natural[0] > 0 && natural[1] > 0) || !(pending.content[0] > 0 && pending.content[1] > 0)) return false;
-    const crop = imageCrop(natural, pending.content, pending.fit, pending.position);
+    const laidOut = natural;
+    if (pending.picked) {
+      // The page reports a srcset's `2x` candidate at half its file's
+      // pixels, which are what the thumbnail is cut from.
+      const decoded = await decodedSize(source).catch(() => laidOut);
+      if (decoded[0] > 0 && decoded[1] > 0) natural = decoded;
+    }
+    const crop = imageCrop(natural, pending.content, pending.fit, pending.position, laidOut);
     const id = imageAssetId(source.bytes, crop.key);
     node.img = id;
     const known = images[id];
@@ -3330,7 +3872,7 @@ export async function captureTree(
     const kept = await image(pending).catch(() => false);
     if (!kept) await raster(pending.key, pending.path);
   }
-  for (const pending of built.rasters) await raster(pending.key, pending.path);
+  for (const { key, path, clip, png } of built.rasters) await raster(key, path, clip, png);
   return {
     nodes: built.nodes,
     ...(built.truncated ? { truncated: built.truncated } : {}),
@@ -3407,16 +3949,24 @@ export async function makeThumbnail(page: Page, image: CapturedImage): Promise<{
  * Runs in the page: `el`, or when neither it nor anything in it draws, the
  * nearest element around it inside the story's root that does (section 6.1
  * of the design). Draws: a fill, picture, border, shadow or outline of its
- * own, an `<svg>`, `<img>`, `<canvas>` or `<video>`, text, or an input
- * showing a value or placeholder.
+ * own, an `<svg>`, `<img>`, `<canvas>`, `<video>`, `<progress>` or
+ * `<meter>`, text, or an input showing a value, a placeholder, or a text or
+ * button of the browser's own.
  */
 export function drawingElementInPage(el: Element, containers: readonly string[]): Element {
   // rgba() with alpha 0, or the slash syntax's `/ 0`: not rgb(r, g, 0), which is opaque.
   const clear = (c: string) => !c || c === "transparent" || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(c) || /\/\s*0(?:\.0+)?\s*\)$/.test(c);
   const own = (e: Element, cs: CSSStyleDeclaration): boolean => {
     const tag = e.tagName.toLowerCase();
-    if (["svg", "img", "canvas", "video"].includes(tag)) return true;
+    if (["svg", "img", "canvas", "video", "progress", "meter"].includes(tag)) return true;
     if ((tag === "input" || tag === "textarea") && ((e as HTMLInputElement).value || e.getAttribute("placeholder"))) return true;
+    // A text of the browser's own, as captureTreeInPage's `drawn`.
+    if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test((e as HTMLInputElement).type) || (/^(?:submit|reset)$/.test((e as HTMLInputElement).type) && e.getAttribute("value") === null))) return true;
+    // A file input's button, unless it is kept out of sight for its label to open.
+    if (tag === "input" && (e as HTMLInputElement).type === "file" && cs.visibility === "visible" && !(parseInt(cs.zIndex) < 0)) {
+      const { width, height, right, bottom } = e.getBoundingClientRect();
+      if (width > 1 && height > 1 && right > 0 && bottom > 0) return true;
+    }
     if (!clear(cs.backgroundColor) || cs.backgroundImage !== "none") return true;
     if (["Top", "Right", "Bottom", "Left"].some((s) => parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`)) > 0)) return true;
     if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) return true;

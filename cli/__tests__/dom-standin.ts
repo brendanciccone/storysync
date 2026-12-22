@@ -17,17 +17,25 @@ export interface FakeElementSpec {
   style?: Record<string, string>;
   rect: Rect;
   kids?: (FakeElementSpec | FakeTextSpec)[];
-  /** Computed style of ::before and ::after; `standIn` is the rect a stand-in span for it measures. */
-  before?: Record<string, string> & { standIn?: string };
-  after?: Record<string, string> & { standIn?: string };
+  /** Computed style of ::before and ::after; `standIn` is the rect a stand-in span for it measures, and `held` whether snap holds it as an animation leaves it. */
+  before?: Record<string, string> & { standIn?: string; held?: string };
+  after?: Record<string, string> & { standIn?: string; held?: string };
   /** For an input: its value and placeholder, and ::placeholder's color. */
   value?: string;
   placeholderColor?: string;
   offset?: [number, number];
   /** For an image: its pixel size. */
   natural?: [number, number];
+  /** Whether a script animates it, or snap holds it as an animation of its own leaves it. */
+  animated?: boolean | "held";
+  /** For a progress bar: how far it is, or -1 where it doesn't say. */
+  position?: number;
+  /** A dialog open by showModal(). */
+  modal?: boolean;
   /** Kept case, as an SVG element's tagName is: `clipPath`. */
   svg?: boolean;
+  /** Of `style`, what it sets itself, which a copy of it in a group the page made keeps; all of it, if not given. */
+  own?: Record<string, string>;
 }
 
 export interface FakeTextSpec {
@@ -52,14 +60,17 @@ const FAKE_DEFAULTS: Record<string, string> = {
   "overflow-x": "visible", "overflow-y": "visible", "outline-style": "none", "outline-width": "3px", "outline-color": "rgb(0, 0, 0)",
   "outline-offset": "0px", "object-fit": "fill", "object-position": "50% 50%", appearance: "auto",
   color: "rgb(0, 0, 0)", "font-family": "Times", "font-size": "16px", "font-weight": "400", "font-style": "normal",
-  "line-height": "normal", "letter-spacing": "normal", "text-transform": "none", "text-decoration-line": "none", "text-align": "start",
+  "line-height": "normal", "letter-spacing": "normal", "text-transform": "none", "text-decoration-line": "none", "text-decoration-color": "rgb(0, 0, 0)", float: "none", "text-align": "start",
   "white-space": "normal", "text-overflow": "clip", "-webkit-line-clamp": "none", "text-wrap-style": "auto", content: "normal",
   fill: "rgb(0, 0, 0)", "fill-opacity": "1", stroke: "none", "stroke-opacity": "1", "stroke-width": "1px", "stroke-linecap": "butt",
   "stroke-linejoin": "miter", "fill-rule": "nonzero", "clip-rule": "nonzero", "stroke-dasharray": "none", "stroke-dashoffset": "0px",
   "vector-effect": "none", mask: "none", isolation: "auto", width: "auto", height: "auto", left: "auto", top: "auto",
-  translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none", "will-change": "auto",
+  translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none", "will-change": "auto", "animation-fill-mode": "none",
   contain: "none", "content-visibility": "visible", "transform-style": "flat",
 };
+
+/** What an SVG element has from the one around it, where it sets none itself. */
+const INHERITED = ["color", "visibility", "fill", "fill-opacity", "fill-rule", "clip-rule", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset"];
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
@@ -69,6 +80,17 @@ class FakeRect {
   get top() { return this.y; }
   get right() { return this.x + this.width; }
   get bottom() { return this.y + this.height; }
+}
+
+/** A computed `transform`, `none` or a `matrix()`, and moved. */
+class FakeMatrix {
+  private readonly m: number[];
+  constructor(css: string) { this.m = /^matrix\((.*)\)$/.exec(css)?.[1].split(",").map(Number) ?? [1, 0, 0, 1, 0, 0]; }
+  translate(x: number, y: number): FakeMatrix {
+    const [a, b, c, d, e, f] = this.m;
+    return new FakeMatrix(`matrix(${[a, b, c, d, a * x + c * y + e, b * x + d * y + f].join(", ")})`);
+  }
+  toString(): string { return `matrix(${this.m.join(", ")})`; }
 }
 
 const asRect = (r: Rect | number[]) => new FakeRect(r[0], r[1], r[2], r[3]);
@@ -111,6 +133,7 @@ class FakeElement extends FakeNode {
   get naturalWidth(): number { return this.spec.natural?.[0] ?? 0; }
   get naturalHeight(): number { return this.spec.natural?.[1] ?? 0; }
   get type(): string { return this.attrs.type ?? "text"; }
+  get position(): number | undefined { return this.spec.position; }
   /** A select's chosen option: the one marked `selected`, else the first. */
   get selectedOptions(): { label: string }[] {
     const options = this.children.filter((c) => c.tagName === "OPTION");
@@ -130,6 +153,9 @@ class FakeElement extends FakeNode {
   }
   get classList(): string[] { return (this.attrs.class ?? "").split(/\s+/).filter(Boolean); }
   get id(): string { return this.attrs.id ?? ""; }
+  /** Where a `<use>` puts its copy. */
+  get x() { return { baseVal: { value: Number(this.attrs.x ?? 0) } }; }
+  get y() { return { baseVal: { value: Number(this.attrs.y ?? 0) } }; }
   setAttribute(name: string, value: string): void { this.attrs[name] = value; }
   removeAttribute(name: string): void { delete this.attrs[name]; }
   hasAttribute(name: string): boolean { return name in this.attrs; }
@@ -146,6 +172,12 @@ class FakeElement extends FakeNode {
     return asRect(this.spec.rect);
   }
   getClientRects(): FakeRect[] { return [this.getBoundingClientRect()]; }
+  getAnimations({ subtree = false } = {}): object[] {
+    const animation = (id: string, pseudoElement: string | null = null) => ({ id, effect: { target: this, pseudoElement } });
+    const parts = (["before", "after"] as const).filter((which) => subtree && this.spec[which]?.held).map((which) => animation("storysync", `::${which}`));
+    const inside = subtree ? this.children.flatMap((kid) => kid.getAnimations({ subtree })) : [];
+    return [...(this.spec.animated ? [animation(this.spec.animated === "held" ? "storysync" : "")] : []), ...parts, ...inside];
+  }
   insertBefore(node: FakeElement, before: FakeNode | null): void {
     node.parentElement = this;
     const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
@@ -154,6 +186,12 @@ class FakeElement extends FakeNode {
   appendChild(node: FakeElement): FakeElement {
     this.insertBefore(node, null);
     return node;
+  }
+  replaceWith(other: FakeElement): void {
+    const parent = this.parentElement!;
+    parent.childNodes[parent.childNodes.indexOf(this)] = other;
+    other.parentElement = parent;
+    this.parentElement = null;
   }
   remove(): void {
     const parent = this.parentElement;
@@ -185,8 +223,11 @@ class FakeElement extends FakeNode {
     return null;
   }
   closest(selector: string): FakeElement | null {
-    const tags = selector.split(",").map((s) => s.trim());
-    for (let at: FakeElement | null = this; at; at = at.parentElement) if (tags.includes(at.tagName)) return at;
+    const parts = selector.split(",").map((s) => s.trim());
+    for (let at: FakeElement | null = this; at; at = at.parentElement) {
+      const { tagName, attrs } = at;
+      if (parts.some((part) => (part.startsWith("[") ? part.slice(1, -1) in attrs : part === tagName))) return at;
+    }
     return null;
   }
   get outerHTML(): string {
@@ -200,6 +241,8 @@ class FakeWorld {
   moves = new Map<FakeElementSpec, Rect>();
   /** Elements the page made, other than stand-in spans: probes. */
   made = new Set<FakeElement>();
+  /** SVG groups the page made, to put a copy of an element in. */
+  groups = new Set<FakeElement>();
 }
 
 /** What getComputedStyle returns: getPropertyValue, camelCase properties, and the list of every property. */
@@ -231,10 +274,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
   const head = new FakeElement({ tag: "head", rect: [0, 0, 0, 0] }, world);
   const body = new FakeElement({ tag: "body", rect: [0, 0, 0, 0] }, world);
   const scope = globalThis as Record<string, unknown>;
-  const saved = Object.fromEntries(["document", "getComputedStyle", "Node", "HTMLElement", "DOMRect"].map((k) => [k, scope[k]]));
+  const saved = Object.fromEntries(["document", "getComputedStyle", "Node", "HTMLElement", "DOMRect", "DOMMatrix"].map((k) => [k, scope[k]]));
   scope.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
   scope.HTMLElement = FakeElement;
   scope.DOMRect = FakeRect;
+  scope.DOMMatrix = FakeMatrix;
   scope.getComputedStyle = (el: FakeElement, pseudo?: string) => {
     if (pseudo === "::placeholder") return computed({ color: el.spec.placeholderColor ?? "rgb(117, 117, 117)" });
     if (pseudo) {
@@ -243,7 +287,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
       if (!own || el.getAttribute("data-storysync-pseudo") === which) return computed({ content: "none" });
       return computed(own);
     }
-    if (world.standIns.has(el)) return computed(el.style.values);
+    if (world.standIns.has(el) || world.groups.has(el)) return computed(el.style.values);
+    if ([...world.groups].some((group) => group.contains(el))) {
+      const around = (scope.getComputedStyle as (e: FakeElement) => CSSStyleDeclaration)(el.parentElement!);
+      return computed({ ...Object.fromEntries(INHERITED.map((name) => [name, around.getPropertyValue(name)])), ...(el.spec.own ?? el.spec.style) });
+    }
     if (classColors && world.made.has(el)) {
       const parent = el.parentElement;
       const inherited = parent && world.made.has(parent) ? String((scope.getComputedStyle as (e: FakeElement) => Record<string, unknown>)(parent).color) : FAKE_DEFAULTS.color;
@@ -255,6 +303,7 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
     head, body,
     fonts: { check: () => true },
     querySelector: (selector: string) => (selector.startsWith("#") ? element.find(selector.slice(1)) : null),
+    querySelectorAll: (selector: string) => element.getElementsByTagName().filter((el) => selector === ":modal" && el.spec.modal),
     createRange: () => {
       let node: FakeText | null = null;
       return { selectNodeContents: (n: FakeText) => { node = n; }, getClientRects: () => (node?.rects ?? []).map(asRect) };
@@ -264,6 +313,11 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
       const made = new FakeElement({ tag, rect: [0, 0, 0, 0] }, world);
       if (tag === "span") world.standIns.add(made);
       else world.made.add(made);
+      return made;
+    },
+    createElementNS: (_: string, tag: string) => {
+      const made = new FakeElement({ tag, svg: true, rect: [0, 0, 0, 0] }, world);
+      world.groups.add(made);
       return made;
     },
   };

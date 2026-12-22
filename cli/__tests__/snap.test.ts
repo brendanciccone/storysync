@@ -508,6 +508,20 @@ test("writeScreenshot: an untitled component's screenshots go under its ID, not 
   assert.equal(readFileSync(join(dir, base), "utf8"), "base");
 });
 
+test("writeScreenshot: titles whose letters a file name drops keep their screenshots apart, the same every run", () => {
+  const dir = tempDir();
+  const write = (title: string | undefined, id = "x") => writeScreenshot(dir, { id, name: "Button", title } as never, "default", Buffer.from("png"));
+  const titles = ["部品/ボタン", "部品/入力", "UI/ボタン", "UI/入力", "Формы/Кнопка", "!!!", "???"];
+  const paths = titles.map((title) => write(title));
+  assert.equal(new Set(paths).size, titles.length, paths.join("\n"));
+  for (const path of paths) assert.match(path, /^[a-z]+--[0-9a-f]{10}\/default\.png$/);
+  assert.match(paths[2], /^ui--/);
+  assert.deepEqual(titles.map((title) => write(title)), paths);
+  assert.notEqual(write(undefined, "部品-ボタン"), write(undefined, "部品-入力"));
+  // Nothing a title in ASCII, or one with an emoji beside it, is told apart by is lost.
+  assert.deepEqual([write("Forms/Button"), write("🔥 Forms/Button")], ["forms-button/default.png", "forms-button/default.png"]);
+});
+
 test("writeScreenshot: a slug too long for a file name is shortened, distinctly and the same every run", () => {
   // Every combination of vaul's Drawer is a slug of some 330 characters, past
   // the 255 a file name can have: writing it failed the whole component.
@@ -965,33 +979,33 @@ test("runSnap: a browser that goes away twice fails the run rather than failing 
   assert.equal(existsSync(join(dir, "styles.json")), false);
 });
 
-test("runSnap: a story that times out is tried once more before it is recorded", async () => {
+test("runSnap: a story that times out, or whose page reloads itself, is tried once more before it is recorded", async () => {
   // A busy Storybook times out stories that render a moment later, and the
   // push builds an unmeasured variant from source.
-  const dir = tempDir();
-  let navigations = 0;
-  const waits: number[] = [];
   const timeout = Object.assign(new Error("page.goto: Timeout 1000ms exceeded."), { name: "TimeoutError" });
-  const result = await runSnap(options(dir), {
-    storybook: {
-      listComponents: async () => [{ id: "forms-button", name: "Button" }],
-      getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
-    } as never,
-    launch: async () => ({
-      via: "stub",
-      browser: {
-        newContext: async () => ({
-          newPage: async () => ({ on: () => {}, off: () => {}, goto: async (_url: string, o: { timeout: number }) => { navigations++; waits.push(o.timeout); throw timeout; } }),
+  const reloaded = new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
+  for (const [error, status] of [[timeout, "timeout"], [reloaded, "render_error"]] as const) {
+    const waits: number[] = [];
+    const result = await runSnap(options(tempDir()), {
+      storybook: {
+        listComponents: async () => [{ id: "forms-button", name: "Button" }],
+        getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
+      } as never,
+      launch: async () => ({
+        via: "stub",
+        browser: {
+          newContext: async () => ({
+            newPage: async () => ({ on: () => {}, off: () => {}, evaluate: async () => null, goto: async (_url: string, o: { timeout: number }) => { waits.push(o.timeout); throw error; } }),
+            close: async () => {},
+          }),
           close: async () => {},
-        }),
-        close: async () => {},
-      },
-    }) as never,
-  });
-  assert.equal(navigations, 2);
-  // The second time with longer to load: a slow story times out at --timeout again.
-  assert.deepEqual(waits, [1000, 1000 * TIMEOUT_RETRY_FACTOR]);
-  assert.equal(result.components[0].variants[0].status, "timeout");
+        },
+      }) as never,
+    });
+    // The second time with longer to load: a slow story times out at --timeout again.
+    assert.deepEqual(waits, [1000, 1000 * TIMEOUT_RETRY_FACTOR]);
+    assert.equal(result.components[0].variants[0].status, status);
+  }
 });
 
 test("runSnap: a story that times out after it loaded is not tried again", async () => {
@@ -1015,7 +1029,6 @@ test("runSnap: a story that times out after it loaded is not tried again", async
     on: () => {}, off: () => {},
     goto: async () => { navigations++; return null; },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (_fn: unknown, arg?: unknown) => (arg ? {} : null),
   };
@@ -1039,7 +1052,6 @@ function screenshotPage(onNavigate: () => void = () => {}) {
     on: () => {}, off: () => {},
     goto: async () => { onNavigate(); return null; },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => {
       let described = false;
       return {
@@ -1359,7 +1371,6 @@ function badgeBrowser(configure: (args: Record<string, unknown>) => Omit<Paramet
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (fn: unknown, arg?: unknown) => {
       if (fn === storyArgsInPage || fn === applyStoryArgsInPage) return inPage(fake.preview, () => (fn as (a: unknown) => Promise<unknown>)(arg));
@@ -1612,7 +1623,6 @@ function treeBrowser(opts: {
       return null;
     },
     waitForSelector: async () => null,
-    addStyleTag: async () => null,
     $: async () => target,
     evaluate: async (fn: unknown, arg?: unknown) => {
       if (fn === storiesOwnInPage && readFails-- > 0) throw new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");

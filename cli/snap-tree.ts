@@ -26,7 +26,7 @@ import type { FontProbe } from "./snap-normalize.js";
 import { isStandInFamily, stackFamilies, standInDrawn } from "./fonts.js";
 import { serializeSvg, svgAssetId } from "./snap-assets.js";
 import type { RawSvgNode } from "./snap-assets.js";
-import { ROOT_FIELDS, TREE_LIMITS, round2 as r2, utilitySetsColor } from "./tree-types.js";
+import { ROOT_FIELDS, TREE_LIMITS, round2 as r2, turnOf, utilitySetsColor } from "./tree-types.js";
 import { canonicalJson } from "./checksum.js";
 import { colorToHex } from "./color.js";
 import type { Box, NoClassPaint, Shadow, Sides, TextFacts, TreeLayout, TreeNode, TreeSelf } from "./tree-types.js";
@@ -59,6 +59,8 @@ export const TREE_PROPERTY_DEFAULTS: Readonly<Record<string, string>> = {
   // What else makes an element the containing block of fixed and absolute ones: see holdsFixed.
   translate: "none", rotate: "none", scale: "none", perspective: "none", "offset-path": "none",
   "will-change": "auto", contain: "none", "content-visibility": "visible", "transform-style": "flat",
+  // Says that what brings it in may be an animation it is measured without, as one that repeats forever is: see isBroughtIn.
+  "animation-fill-mode": "none",
 };
 
 /** What the page reads off an element holding a run of text, an input, or a pseudo-element with text: all of them, every time. */
@@ -127,9 +129,25 @@ export interface RawTreeElement {
   shapes?: RawBox[];
   /** An `<svg>` too big to read as structure: how many elements it holds. */
   svgElements?: number;
-  img?: { src: string; natural: [number, number] };
-  /** An input's, a textarea's or a select's: its value (a select's chosen option's label), placeholder, and how wide the one shown draws. */
-  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number };
+  /** `picked` where a srcset or a `<picture>` chose the source, whose own pixels `natural` may not be. */
+  img?: { src: string; natural: [number, number]; picked?: true };
+  /**
+   * An input's, a textarea's or a select's: its value (a select's chosen
+   * option's label), placeholder, and how wide the one shown draws. `drawn`
+   * where it shows a text of the browser's own instead, in its language,
+   * which no page can read: a date or time input's fields, or the label of a
+   * submit or reset input with no value. `scale` is how many times its own
+   * size a zoom or a transform draws such an input, where that isn't 1.
+   */
+  input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number; drawn?: true; scale?: number };
+  /**
+   * Whether it may draw something in it that no page can read, as a slider's
+   * thumb or a checkbox's mark, its ::before. And that, once captureTree has
+   * looked and found any: a picture of it, and where that is from its border
+   * box, at its own size, or null where no picture could be had.
+   */
+  parts?: true;
+  part?: { box: RawBox; png: Buffer } | null;
 }
 
 /** A run of text: its characters as the DOM holds them, and its line rects. */
@@ -201,6 +219,8 @@ export interface PendingImage {
   path: number[];
   src: string;
   natural: [number, number];
+  /** RawTreeElement's `img.picked`. */
+  picked?: true;
   fit: string;
   position: string;
   /** The content box the image is drawn into, in CSS px. */
@@ -212,6 +232,10 @@ export interface PendingRaster {
   key: string;
   path: number[];
   why: string;
+  /** The part of the element it shows, in CSS px from its border box, where that isn't all of it. */
+  clip?: Box;
+  /** The screenshot, where it is taken already (`part`). */
+  png?: Buffer;
 }
 
 export interface BuiltTree {
@@ -219,6 +243,8 @@ export interface BuiltTree {
   nodes: TreeNode[];
   /** Nodes past the limits, dropped with their subtrees. */
   truncated?: { nodes: number; at: string };
+  /** The elements among those dropped, as the page read them. */
+  cut: Set<RawTreeElement>;
   /** Every SVG kept as a vector, by asset id. */
   svg: Record<string, string>;
   images: PendingImage[];
@@ -485,18 +511,18 @@ interface Item {
 function elementPaints(el: RawTreeElement): boolean {
   if (paintsOwnBox(el.cs) || DRAWING_TAGS.has(el.tag) || isNativeControl(el)) return true;
   if (el.kids.some((kid) => kid.k === "t" && kid.rects.length > 0 && kid.text.trim() !== "")) return true;
-  return showsValue(el);
+  return !!el.part || showsValue(el);
 }
 
 /**
  * Whether an input, textarea or select shows its value or placeholder as
  * text: not a native control, which is a picture, nor a checkbox, radio,
  * range, color or file input restyled, whose value (a checkbox's `on`) is
- * never drawn.
+ * never drawn. Or a text of the browser's own (`drawn`), kept as a picture.
  */
 function showsValue(el: RawTreeElement): boolean {
   if (!el.input || isNativeControl(el) || (el.tag === "input" && NATIVE_INPUTS.has(el.input.type))) return false;
-  return el.input.value !== "" || el.input.placeholder !== "";
+  return el.input.drawn === true || el.input.value !== "" || el.input.placeholder !== "";
 }
 
 /**
@@ -527,17 +553,18 @@ function runCharacters(text: string, whiteSpace: string): string {
 /**
  * The items an element becomes: none when pruned, its one child when it is
  * a wrapper the child's size, or itself. The root is never pruned or
- * collapsed: its box is the component's.
+ * collapsed: its box is the component's. `arriving` where what holds it is
+ * kept though it is at a scale of 0, and so is all that is in it.
  */
-function buildItem(el: RawTreeElement, isRoot: boolean): Item[] {
+function buildItem(el: RawTreeElement, isRoot: boolean, arriving = false): Item[] {
   const css = reader(el.cs);
   const box = holdsText(el) ? textBox(el.box) : roundBox(el.box);
   const item: Item = { kind: "el", box, kids: [], el, css, wrappers: [], paints: elementPaints(el) };
 
   // 1. sr-only: out of flow, a pixel or less, clipping what it holds.
   if (!isRoot && outOfFlow(css) && el.box[2] <= 1 && el.box[3] <= 1 && (clips(css) || css("clip-path") !== "none")) return [];
-  // 2. Opacity 0: nothing of it shows, and Figma would show nothing either.
-  if (!isRoot && Number(css("opacity")) === 0) return [];
+  // 2. Opacity 0: nothing of it shows, and Figma would show nothing either. At a scale of 0, Figma would show it whole.
+  if (!isRoot && (Number(css("opacity")) === 0 || (!arriving && scaledAway(el)))) return [];
 
   if (el.tag !== "svg") {
     for (const kid of el.kids) {
@@ -547,17 +574,18 @@ function buildItem(el: RawTreeElement, isRoot: boolean): Item[] {
       } else if (kid.k === "p") {
         // 5. A pseudo-element that paints nothing: Switch's hit area, say.
         const content = kid.content.trim() !== "";
-        if (!paintsOwnBox(kid.cs) && !content) continue;
+        if ((!paintsOwnBox(kid.cs) && !content) || pseudoScaledAway(reader(kid.cs))) continue;
         item.kids.push({ kind: "pseudo", box: kid.content !== "" ? textBox(kid.box) : roundBox(kid.box), kids: [], pseudo: kid, css: reader(kid.cs), wrappers: [], paints: true });
       } else if (kid.k === "cut") {
         item.kids.push({ kind: "cut", box: [0, 0, 0, 0], kids: [], wrappers: [], paints: false });
       } else {
-        item.kids.push(...buildItem(kid, false));
+        item.kids.push(...buildItem(kid, false, arriving || (!!el.size && !hasArea(el.box))));
       }
     }
   }
-  if (showsValue(el)) {
-    item.kids.push({ kind: "value", box: contentBox(el), kids: [], el, css, wrappers: [], paints: true });
+  // Under what else a progress bar holds, as a label its ::after is; an input holds nothing else.
+  if (el.part || showsValue(el)) {
+    item.kids.unshift({ kind: "value", box: contentBox(el), kids: [], el, css, wrappers: [], paints: true });
   }
   for (const kid of item.kids) kid.parent = item;
   if (isRoot) return [item];
@@ -565,7 +593,7 @@ function buildItem(el: RawTreeElement, isRoot: boolean): Item[] {
   // 3. Out of flow with nothing in it that draws: input-otp's overlay.
   if (outOfFlow(css) && !subtreePaints(item)) return [];
   // 4. An input no one sees, laid over what draws: its box paints nothing and its text is transparent.
-  if ((el.tag === "input" || el.tag === "textarea") && !paintsOwnBox(el.cs) && el.text && isFullyTransparent(el.text["color"])) return [];
+  if ((el.tag === "input" || el.tag === "textarea") && !paintsOwnBox(el.cs) && !el.part && el.text && isFullyTransparent(el.text["color"])) return [];
   // 6. Drawing nothing, holding nothing, and out of flow or of no size.
   if (!item.paints && !item.kids.length && (outOfFlow(css) || el.box[2] <= 0 || el.box[3] <= 0)) return [];
 
@@ -633,6 +661,25 @@ function contentBox(el: RawTreeElement): Box {
   const css = reader(el.cs);
   const [t, r, b, l] = SIDES.map((side) => sideWidth(css, side) + px(css(`padding-${side}`)));
   return roundBox([el.box[0] + l, el.box[1] + t, el.box[2] - l - r, el.box[3] - t - b]);
+}
+
+/**
+ * Where an input draws a text of the browser's own, from its border box, at
+ * its own size: its content box or, where that is shorter than a line, all
+ * the height inside its border, which is as far as Chromium lets the text
+ * out of it.
+ */
+function drawnTextBox(el: RawTreeElement): RawBox {
+  const css = reader(el.cs);
+  const [w, h] = [el.box[2], el.box[3]].map((side) => side / (el.input?.scale ?? 1));
+  const border = SIDES.map((side) => sideWidth(css, side));
+  const [t, r, b, l] = SIDES.map((side, i) => border[i] + px(css(`padding-${side}`)));
+  const size = px(el.text?.["font-size"] ?? "");
+  const set = normalizeLineHeight(el.text?.["line-height"]);
+  // A font's own line, `normal`, is 1.1 times its size or more.
+  const line = set === "normal" ? 1.1 * size : Math.max(set, size);
+  const [top, bottom] = h - t - b < line - 0.5 ? [border[0], border[2]] : [t, b];
+  return [l, top, w - l - r, h - top - bottom];
 }
 
 // --- Elements placed against the page -------------------------------------------
@@ -899,6 +946,44 @@ function transformOf(css: Css): string | null {
   return parts.length ? parts.join("; ") : null;
 }
 
+/**
+ * Whether a control can hold a picture of what is drawn in it (`part`): not
+ * one that is hidden, one that is turned, which the build turns only while
+ * it holds nothing (unturnedBecause), or one with an image behind it, which
+ * while it holds nothing is a picture of it all.
+ */
+export function holdsPart(el: RawTreeElement): boolean {
+  const css = reader(el.cs);
+  return css("visibility") === "visible" && !turnOf(transformOf(css) ?? undefined) && !backgroundLayers(css("background-image")).some((layer) => layerUrl(layer) !== null);
+}
+
+const hasArea = ([, , w, h]: Box | readonly number[]) => w > 0.01 && h > 0.01;
+
+/** Whether a shadow of its own spreads, as a ring does, which Figma draws only on a frame that nothing in it draws past (spreadDrawn in figma-code.ts). */
+export const shadowSpreads = (el: RawTreeElement) => parseBoxShadow(reader(el.cs)("box-shadow")).some((shadow) => shadow.spread !== 0);
+
+/** Whether what brings it in may be an animation it is measured without: one that repeats forever, or a script's. One that ends is held there, and says `none` (captureTreeInPage). */
+const isBroughtIn = (css: Css) => /forwards|both/.test(css("animation-fill-mode"));
+
+/**
+ * Whether the page draws an element with a size of its own at none, as
+ * `scale(0)` does a radio's dot until it is picked, and all that is in it.
+ * The page is asked, as an inline element keeps its size at any scale, and
+ * one turned on edge can hold one that isn't.
+ */
+function scaledAway(el: RawTreeElement): boolean {
+  const shows = (at: RawTreeElement): boolean => hasArea(at.box) || at.kids.some((kid) => kid.k === "e" && shows(kid));
+  return !!el.size && hasArea([0, 0, ...el.size]) && !isBroughtIn(reader(el.cs)) && !shows(el);
+}
+
+/** The same of a pseudo-element, whose size on the page can't be asked for: one turned in 3D may show, and isn't told. */
+function pseudoScaledAway(css: Css): boolean {
+  // No transform applies to an inline one, or to one with no box.
+  if (/^(?:inline|contents)$/.test(css("display")) || isBroughtIn(css)) return false;
+  const [a, b, c, d] = /^matrix\(([^)]*)\)$/.exec(css("transform"))?.[1].split(",").map(Number) ?? [1, 0, 0, 1];
+  return Math.abs(a * d - b * c) < 1e-9 || /^(?:0|\S+ 0)(?: |$)/.test(css("scale"));
+}
+
 function shapeTransform(value: string): string | null {
   if (!value || value === "none") return null;
   const m = /^matrix\(([^)]*)\)$/.exec(value);
@@ -909,7 +994,8 @@ function shapeTransform(value: string): string | null {
   const m3 = /^matrix3d\(([^)]*)\)$/.exec(value);
   if (m3) {
     const v = m3[1].split(",").map((x) => Number(x.trim()));
-    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    // Its third column, as `perspective()` leaves one, moves nothing flat.
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0];
     if (identity.every((want, i) => v[i] === want) && v[15] === 1) return null;
   }
   return value;
@@ -1095,6 +1181,27 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
     const holder = item.css!;
     const text = item.run?.style ?? item.el!.text ?? {};
     let node: TreeNode;
+    if (item.kind === "value" && item.el!.part) {
+      // Where it is drawn, not where the control's layout would put it.
+      const { box, png } = item.el!.part;
+      ctx.rasters.push({ key, path: item.el!.path, why: "part", png });
+      return { k: key, t: "I", el: "#value", box: roundBox(box), abs: 1, raster: 1 };
+    }
+    if (item.kind === "value" && item.el!.input!.drawn) {
+      // The browser's own text, `01/15/2026` or `Submit`: a picture of the
+      // part it is drawn in, whatever the input's appearance, as restyled it
+      // still draws that text. Not of the whole input, whose frame has its
+      // paint already, and which may be the root, no picture itself.
+      const el = item.el!;
+      const { type, scale = 1 } = el.input!;
+      const box = drawnTextBox(el);
+      const clip = roundBox(box.map((side) => side * scale) as RawBox);
+      // Under a transform of its own its frame keeps its own size (`size`), so its text does.
+      node = { k: key, t: "I", el: "#value", box: el.size ? roundBox(box) : clip, raster: 1 };
+      if (holder("visibility") !== "visible") node.vis = 0;
+      ctx.rasters.push({ key, path: el.path, why: type, clip });
+      return node;
+    }
     if (item.kind === "text") {
       const run = item.run!;
       const ink = inkOf(run.rects);
@@ -1179,6 +1286,7 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
     node.tf = transform;
     approx.push("transform");
   }
+  if (el.part === null) approx.push("raster-unavailable");
   if (item.kids.length && !item.leaf) node.L = layoutFacts(css);
   if (!isRoot) applyPaint(node, el.cs, el.box, css);
   applyEffects(node, css, kind === "T");
@@ -1213,7 +1321,7 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
   } else if (el.tag === "img" && el.img) {
     const content = contentBox(el);
     ctx.images.push({
-      key, path: el.path, src: el.img.src, natural: el.img.natural,
+      key, path: el.path, src: el.img.src, natural: el.img.natural, ...(el.img.picked ? { picked: true as const } : {}),
       fit: css("object-fit"), position: css("object-position"), content: [content[2], content[3]],
     });
   } else if (kind === "F" && backgroundLayers(css("background-image")).some((layer) => layerUrl(layer) !== null)) {
@@ -1340,6 +1448,9 @@ function applyPaint(node: TreeNode, cs: Record<string, string>, box: RawBox, css
   if (Number.isFinite(op) && op !== 1) node.op = r2(op);
 }
 
+/** No filter, or what is left of one that blurred something in, as with tw-animate-css: it changes nothing. */
+const NO_FILTER = /^(?:none|(?:blur\(0px\)|grayscale\(0\)| )+)$/;
+
 /** Blend, clip, filters, outline, visibility and clip-path: what the root keeps too. */
 function applyEffects(node: TreeNode, css: Css, isText: boolean): void {
   if (css("mix-blend-mode") !== "normal") node.bm = css("mix-blend-mode");
@@ -1348,7 +1459,7 @@ function applyEffects(node: TreeNode, css: Css, isText: boolean): void {
     const y = css("overflow-y") !== "visible";
     node.clip = x && y ? 1 : x ? "x" : "y";
   }
-  if (css("filter") !== "none") node.fl = css("filter");
+  if (!NO_FILTER.test(css("filter"))) node.fl = css("filter");
   if (css("backdrop-filter") !== "none") node.bf = css("backdrop-filter");
   if (hasOutline(css)) node.ol = [px(css("outline-width")), css("outline-style"), normalizeColor(css("outline-color")), px(css("outline-offset"))];
   if (css("visibility") !== "visible") node.vis = 0;
@@ -1380,6 +1491,8 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
 
   const nodes: TreeNode[] = [];
   const movedInside: string[] = [];
+  const kept = new Set<Item>();
+  const cut = new Set<RawTreeElement>();
   let total = 0;
   let at: string | null = null;
   // The facts of a node are made only when it is kept, so an image past
@@ -1391,10 +1504,16 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
       at ??= key;
       return;
     }
-    total++;
-    const keep = depth <= maxDepth && nodes.length < maxNodes;
-    if (!keep && at === null) at = key;
+    // What is drawn in a control comes with it and isn't counted, or a long table with a switch in each row would be cut for it.
+    const isPart = item.kind === "value" && !!item.el!.part;
+    if (!isPart) total++;
+    const keep = isPart ? kept.has(parent!) : depth <= maxDepth && kept.size < maxNodes;
+    if (!keep) {
+      at ??= key;
+      if (item.kind === "el") cut.add(item.el!);
+    }
     if (keep) nodes.push(factsOf(item, key, parent, parentBox, ctx));
+    if (keep && !isPart) kept.add(item);
     if (keep && item.drewOutside) movedInside.push(key);
     if (item.leaf || item.kind !== "el" || item.el!.tag === "svg") return;
     const counts = new Map<string, number>();
@@ -1414,6 +1533,7 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
   return {
     nodes,
     ...(at !== null ? { truncated: { nodes: total, at } } : {}),
+    cut,
     svg: ctx.svg,
     images: ctx.images.filter((i) => keptKeys.has(i.key)),
     rasters: ctx.rasters.filter((r) => keptKeys.has(r.key)),
@@ -1424,11 +1544,13 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
 
 /**
  * How many elements under the root a tree would hold, for `--root-only`,
- * which records the count so verify can say how much went unmeasured.
+ * which records the count so verify can say how much went unmeasured. What a
+ * control may draw in it counts as one, as no picture is taken to tell.
  */
 export function countInnerElements(capture: RawTreeCapture): number {
   const [root] = buildItem(capture.root, true);
-  const count = (item: Item): number => (item.kind === "cut" ? 0 : 1) + (item.leaf || item.kind !== "el" ? 0 : item.kids.reduce((sum, kid) => sum + count(kid), 0));
+  const inside = (item: Item) => item.kids.reduce((sum, kid) => sum + count(kid), item.el!.parts && holdsPart(item.el!) ? 1 : 0);
+  const count = (item: Item): number => (item.kind === "cut" ? 0 : 1) + (item.leaf || item.kind !== "el" ? 0 : inside(item));
   return count(root) - 1;
 }
 
