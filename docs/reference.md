@@ -842,7 +842,7 @@ Where the stylesheets set variables for a dark theme, in `.dark`, `[data-theme="
 { "name": "background", "value": "oklch(1 0 0)", "hex": "#ffffff", "dark": { "value": "oklch(0.145 0 0)", "hex": "#0a0a0a" } }
 ```
 
-The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only. An `@theme` variable that `.dark` sets itself gets a `dark` value too, but not one in `@theme inline`, whose value Tailwind writes into each utility.
+The push makes them a Dark variable mode beside Light, and `diff` and the audit compare each mode. A dark theme's rules never override the light values: a `:root` inside `prefers-color-scheme: dark` gives `dark` values only. An `@theme` variable that `.dark` sets itself gets a `dark` value too, but not one in `@theme inline`, whose value Tailwind writes into each utility. In either theme, a value inside a conditional `@media`, such as a breakpoint, is read only for a variable no other rule sets.
 
 ### `var()` references
 

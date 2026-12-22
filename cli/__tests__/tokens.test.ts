@@ -941,7 +941,7 @@ test("CSS: a :root in a conditional @media sets only what no other :root does, w
 .dark { --bg: #000000; }
 @media not screen { :root { --bg: #dddddd; } }`,
     "src/b.css": `:root { --ink: #111111; }
-@media (min-width: 768px) { :root { --bg: #00ff00; } }`,
+@media (min-width: 768px) { :root { --bg: #00ff00; } :root, .dark { --space-gutter: 40px; } }`,
   });
   const result = extractTokens(dir);
   assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
@@ -984,6 +984,31 @@ test("CSS: an at-rule that holds on any screen by default, as `@media not print`
     "@media (forced-colors: active)", "@media not (forced-colors: none)",
     "@variant print", "@variant motion-reduce", "@variant contrast-more", "@variant forced-colors", "@variant not-md",
   ]) assert.equal(bg(atRule), "#ffffff", atRule);
+});
+
+test("CSS: an @theme variable built from :root's gets the value the dark theme sets for it", () => {
+  // Set in `.dark`, it counted as :root's own and was left out of the dark
+  // theme, so the token had no dark value, and no warning said so.
+  const css = `:root { --radius: 8px; --shadow-color: #aaaaaa; --font-geist: Geist; }
+@theme { --shadow-card: 0 1px 2px var(--shadow-color); --radius-card: calc(var(--radius) + 2px); --radius-same: calc(var(--radius) + 1px); }
+@theme inline { --radius-fixed: calc(var(--radius) + 4px); --font-sans: var(--font-geist); }`;
+  const set = "--shadow-card: none; --radius-card: 0px; --radius-fixed: 0px; --font-sans: Other;";
+  for (const dark of [`.dark { ${set} }`, `@media (prefers-color-scheme: dark) { :root { ${set} } }`]) {
+    const result = extractTokens(makeProject({ "src/app.css": `${css}\n${dark}` }), "css");
+    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+      ["colors", [["shadow/color", "#aaaaaa", undefined]]],
+      ["typography", [["font/geist", "Geist", undefined], ["font/sans", "Geist", undefined]]],
+      ["radius", [
+        ["DEFAULT", "8px", undefined],
+        ["card", "calc(8px + 2px)", "0px"],
+        ["same", "calc(8px + 1px)", undefined],
+        // Tailwind writes an inline variable's value into the utilities, where .dark can't change it.
+        ["fixed", "calc(8px + 4px)", undefined],
+      ]],
+      ["shadows", [["card", "0 1px 2px #aaaaaa", "none"]]],
+    ], dark);
+    assert.deepEqual(result.warnings, [], dark);
+  }
 });
 
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {

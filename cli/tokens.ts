@@ -2122,17 +2122,22 @@ function refersToRoot(value: string, root: Map<string, string>, declared: Map<st
  * value, as it wins in the browser. The rest of `@theme`'s tokens are named
  * in a warning: those `--source tailwind` would read, and apart, those whose
  * var() it couldn't resolve either. `root` is `:root`'s variables as
- * written.
+ * written. With `darkFiles`, it holds the dark theme's too, and `lightRoot`
+ * is `:root`'s alone: the light theme says which variables are read, as
+ * `.dark` may set an `@theme` one, and the dark theme what they hold.
  */
 function addRootDerivedTheme(
   projectPath: string,
   root: Map<string, string>,
   categorized: Record<TokenCategory, TokenValue[]>,
   warnings: string[],
+  darkFiles?: string[],
+  lightRoot = root,
 ): void {
   const files = findTailwindThemeCSS(projectPath);
   if (!files.length) return;
-  const declared = readThemeDeclarations(files, warnings);
+  const declared = readThemeDeclarations(files, warnings, darkFiles);
+  const light = darkFiles ? readThemeDeclarations(files, []) : declared;
   // :root wins a variable both declare, for what a var() resolves to as for
   // which token is read: Tailwind puts @theme's variables in its theme
   // layer, which a :root unlayered or in the base layer overrides. With
@@ -2148,11 +2153,11 @@ function addRootDerivedTheme(
   const unresolved = new Map<TokenCategory, string[]>();
   const add = (to: Map<TokenCategory, string[]>, category: TokenCategory, entry: string) => to.set(category, [...(to.get(category) ?? []), entry]);
   for (const [varName, value] of declared) {
-    if (!isThemeTokenName(varName) || root.has(varName)) continue;
+    if (!isThemeTokenName(varName) || lightRoot.has(varName)) continue;
     const token = themeToken(varName);
     if (!token) continue;
     const resolved = resolveTailwindCssRefs(value, vars);
-    if (!refersToRoot(value, root, declared)) {
+    if (!refersToRoot(light.get(varName) ?? value, lightRoot, light)) {
       const why = unresolvedRefs(resolved, vars, ":root or @theme");
       if (why) add(unresolved, token.category, `${token.name} (${why})`);
       else add(left, token.category, token.name);
@@ -2200,6 +2205,9 @@ const BARE_SCALES = new Map<string, TokenCategory>([
 function extractFromCSS(files: string[], projectPath: string, darkFiles?: string[]): Extraction {
   const warnings: string[] = [];
   const declared = readRootDeclarations(files, warnings, darkFiles);
+  // Which variables are read is the light theme's to say. One only `.dark`
+  // sets is no token, and may be an `@theme inline` one's, which it can't change.
+  const light = darkFiles ? readRootDeclarations(files) : declared;
 
   if (!declared.size) {
     return { source: "css", sourcePath: files[0] ?? "", collections: [], warnings: [...warnings, "No custom properties found"] };
@@ -2238,6 +2246,7 @@ function extractFromCSS(files: string[], projectPath: string, darkFiles?: string
   ];
 
   for (const [varName, value] of allVars) {
+    if (!light.has(varName)) continue;
     const shortName = varName.replace(/^--/, "").replace(/-/g, "/");
 
     const isSemanticColor = semanticColorNames.has(varName) ||
@@ -2262,7 +2271,7 @@ function extractFromCSS(files: string[], projectPath: string, darkFiles?: string
     }
   }
 
-  addRootDerivedTheme(projectPath, declared, categorized, warnings);
+  addRootDerivedTheme(projectPath, declared, categorized, warnings, darkFiles, light);
 
   const collections: TokenCollection[] = [];
   for (const [category, tokens] of Object.entries(categorized) as [TokenCategory, TokenValue[]][]) {
