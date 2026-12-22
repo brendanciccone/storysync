@@ -12,7 +12,7 @@ import type { FakeArgType } from "./preview-standin.js";
 import {
   captureStory, browserInstallCommand, storybookErrorInPage, storyReadySelector, storyArgsInPage, applyStoryArgsInPage,
   captureTree, captureTreeInPage, drawingElementInPage, readStoryTreeInPage, thumbnailInPage, textFontStacksInPage, standInFontsInPage, standInsLoadedInPage, standInsMeasured,
-  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, unfadeInPage, RENDERED_GRACE_MS,
+  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, uncoverInPage, unfadeInPage, RENDERED_GRACE_MS,
 } from "../snap-browser.js";
 import type { OpenMemory } from "../snap-browser.js";
 import { SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING, imageAssetId, rawPaint, serializeSvg } from "../snap-assets.js";
@@ -592,8 +592,8 @@ test("captureTree: the text a date input draws itself is the part of the input's
     evaluateHandle: async () => ({
       asElement: () => ({
         boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {},
-        // Nothing fades it.
-        evaluateHandle: async (fn: unknown) => { assert.equal(fn, unfadeInPage); return { evaluate: async () => {}, dispose: async () => {} }; },
+        // Nothing fades it, or lies over it.
+        evaluateHandle: async (fn: unknown) => { assert.ok(fn === unfadeInPage || fn === uncoverInPage); return AS_IT_IS(); },
       }),
       dispose: async () => {},
     }),
@@ -717,6 +717,7 @@ test("captureTree: a date input's text, a checkbox and a background only a scree
             boundingBox: async () => ({ x: 0, y: 20 * index, width: 100, height: 20 }),
             isVisible: async () => true,
             evaluateHandle: async (fn: (el: Element) => () => void) => {
+              if (fn !== unfadeInPage) return AS_IT_IS();
               const handed = fn(chains[index][0] as unknown as Element);
               return { evaluate: async (call: (handed: () => void) => void) => call(handed), dispose: async () => {} };
             },
@@ -761,6 +762,95 @@ test("unfadeInPage: puts back its own styles alone, where the page has set one s
     assert.equal(el.text, "opacity: 1; color: red;");
   } finally {
     scope.getComputedStyle = saved;
+  }
+});
+
+/** An element as uncoverInPage finds it on a DrawnPage: where it is drawn, and what an animation clips away of it, "" for all of it. */
+class DrawnElement {
+  assignedSlot = null;
+  style = null;
+  clipped = new Set<string>();
+  constructor(private readonly page: DrawnPage, private readonly boxes: number[][], readonly parentElement: DrawnElement | null = null) {}
+  get parentNode() { return this.parentElement; }
+  getRootNode() { return this.page; }
+  scrollIntoView() {}
+  getClientRects() { return this.boxes.map(([left, top, right, bottom]) => ({ left, top, right, bottom })); }
+  getBoundingClientRect() {
+    const side = (i: number, of: typeof Math.min) => of(...this.boxes.map((box) => box[i]));
+    return { left: side(0, Math.min), top: side(1, Math.min), right: side(2, Math.max), bottom: side(3, Math.max) };
+  }
+  contains(other: DrawnElement | null): boolean { return other !== null && (other === this || this.contains(other.parentElement)); }
+  animate(frames: { clipPath: string[] }, { pseudoElement = "" }: { pseudoElement?: string }) {
+    assert.deepEqual(frames.clipPath, ["inset(100%)", "inset(100%)"]);
+    this.page.refuses?.(this);
+    this.clipped.add(pseudoElement);
+    return { pause: () => {}, cancel: () => this.clipped.delete(pseudoElement) };
+  }
+}
+
+/** A page's elements and pseudo-elements from the top down, each found at a point as Chromium finds it: a pseudo-element as its element, and one `through` which the pointer goes only with a style that stops that. */
+class DrawnPage {
+  adoptedStyleSheets: object[] = [{}];
+  refuses?: (el: DrawnElement) => void;
+  layers: { name: string; el: DrawnElement; pseudo?: string; through?: true }[] = [];
+  querySelectorAll() { return [...new Set(this.layers.filter((layer) => !layer.pseudo).map((layer) => layer.el))].reverse(); }
+  drawn() { return this.layers.filter(({ el, pseudo }) => !el.clipped.has("") && !(pseudo && el.clipped.has(pseudo))); }
+  elementsFromPoint(x: number, y: number) {
+    const at = this.drawn().filter(({ el, through }) => !(through && this.adoptedStyleSheets.length === 1)
+      && el.getClientRects().some((box) => x >= box.left && x < box.right && y >= box.top && y < box.bottom));
+    return at.map((layer) => layer.el).filter((el, i, all) => el !== all[i - 1]);
+  }
+}
+
+test("captureTree: what lies over an element is not in a picture of it, what is under it is, and all is put back, even where the picture fails", async () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000c8000000280806000000", "hex");
+  const scope = globalThis as Record<string, unknown>;
+  const names = ["getComputedStyle", "CSSStyleSheet", "innerWidth", "innerHeight"];
+  const saved = names.map((name) => scope[name]);
+  scope.getComputedStyle = () => ({ getPropertyValue: (name: string) => ({ opacity: "1", filter: "none" })[name] ?? "normal" });
+  scope.CSSStyleSheet = class { replaceSync() {} };
+  [scope.innerWidth, scope.innerHeight] = [300, 200];
+  const input = { k: "e", tag: "input", box: [0, 0, 100, 20], cs: {}, path: [0], kids: [], text: {}, input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true } };
+  try {
+    for (const fails of ["", "the picture", "hiding the icon"]) {
+      const page = new DrawnPage();
+      const all = [0, 0, 300, 100];
+      const form = new DrawnElement(page, [all]);
+      // A note that wraps, from the field's right end to under its start.
+      const [note, spinner, tint, icon, field, panel] = [[[150, 0, 300, 20], [0, 20, 60, 40]], [all], [all], [[180, 12, 196, 28]], [[20, 10, 200, 40]], [all]].map((boxes) => new DrawnElement(page, boxes, form));
+      page.layers = [
+        { name: "note", el: note }, { name: "tint", el: tint, through: true }, { name: "spinner", el: spinner }, { name: "form::after", el: form, pseudo: "::after" }, { name: "icon", el: icon, through: true },
+        { name: "field", el: field, through: true }, { name: "form::before", el: form, pseudo: "::before" }, { name: "panel", el: panel }, { name: "form", el: form },
+      ];
+      if (fails === "hiding the icon") page.refuses = (el) => { if (el === icon) throw new TypeError("animate is not a function"); };
+      const before = page.drawn().map((layer) => layer.name);
+      let seen: string[] = [];
+      const element = {
+        boundingBox: async () => ({ x: 20, y: 10, width: 100, height: 20 }),
+        isVisible: async () => true,
+        evaluateHandle: async (fn: (el: Element) => () => void) => {
+          const handed = fn(field as unknown as Element);
+          return { evaluate: async (call: (handed: () => void) => void) => call(handed), dispose: async () => {} };
+        },
+        screenshot: async () => {
+          seen = page.drawn().map((layer) => layer.name);
+          if (fails === "the picture") throw new TimeoutError("elementHandle.screenshot: Timeout 1000ms exceeded.");
+          return png;
+        },
+        dispose: async () => {},
+      };
+      const target = {
+        evaluate: async () => ({ root: { k: "e", tag: "form", box: [0, 0, 300, 100], cs: {}, path: [], kids: [input] }, fonts: {} }),
+        evaluateHandle: async () => ({ asElement: () => element, dispose: async () => {} }),
+      };
+      const tree = await captureTree({ evaluate: async () => ({ mime: "image/png", base64: png.toString("base64") }) } as unknown as Page, target as never, null, 1000);
+      // What is still over it when one can't be hidden stays in the picture, which is better than none.
+      assert.deepEqual(seen, [...(fails === "hiding the icon" ? ["note", "icon"] : []), "field", "form::before", "panel", "form"], fails);
+      assert.equal(tree.nodes[2].raster, fails === "the picture" ? undefined : 1);
+      assert.deepEqual([page.drawn().map((layer) => layer.name), page.adoptedStyleSheets.length], [before, 1], fails);
+    }
+  } finally {
+    names.forEach((name, i) => { scope[name] = saved[i]; });
   }
 });
 
@@ -1253,6 +1343,17 @@ test("captureTreeInPage: says which inputs draw a text of the browser's own", ()
   const input = (attrs: Record<string, string>): FakeElementSpec => ({ tag: "input", attrs, rect: [0, 0, 100, 20] });
   const raw = readTree({ tag: "div", rect: [0, 0, 300, 40], kids: [input({ type: "date" }), input({ type: "submit" }), input({ type: "submit", value: "" }), input({ type: "text" })] });
   assert.deepEqual((raw.root.kids as RawTreeElement[]).map((k) => k.input!.drawn), [true, true, undefined, undefined]);
+});
+
+test("captureTreeInPage: an input in an inert form, or behind an open modal dialog, is no picture of the browser's own text, as what lies over it couldn't be left out of one: a date input keeps its value", () => {
+  const kids = ["date", "submit"].map((type): FakeElementSpec => ({ tag: "input", attrs: { type }, value: type === "date" ? "2026-01-15" : "", rect: [0, 0, 100, 20] }));
+  const read = (...parts: FakeElementSpec[]) => readTree({ tag: "div", rect: [0, 0, 300, 40], kids: parts }).root.kids
+    .map((part) => ((part as RawTreeElement).kids as RawTreeElement[]).map((k) => [k.input!.drawn, k.input!.value]));
+  const part = (tag: string, more: Partial<FakeElementSpec> = {}): FakeElementSpec => ({ tag, rect: [0, 0, 300, 40], kids, ...more });
+  const [asText, asPicture] = [[[undefined, "2026-01-15"], [undefined, ""]], [[true, "2026-01-15"], [true, ""]]];
+  assert.deepEqual(read(part("form", { attrs: { inert: "" } })), [asText]);
+  assert.deepEqual(read(part("form"), part("dialog", { modal: true })), [asText, asPicture]);
+  assert.deepEqual(read(part("form"), part("dialog")), [asPicture, asPicture]);
 });
 
 test("captureTreeInPage: an input with a text of the browser's own says the scale it is drawn at, and one that is turned keeps its value instead", () => {

@@ -3175,7 +3175,11 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
-      if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null))) {
+      const drawsText = tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null));
+      // Not an inert one, which keeps its value: what lies over it, as over a
+      // form while it loads or behind a modal dialog, can't be found and left
+      // out of a picture of its text (uncoverInPage).
+      if (drawsText && !input.closest("[inert]") && !Array.from(document.querySelectorAll(":modal")).some((open) => !open.contains(input))) {
         // How many times its own size it is drawn, by a zoom or a transform,
         // its own or around it: as much down as across, or it is turned, and
         // a part of its picture would be no upright text. It keeps its value
@@ -3401,21 +3405,72 @@ export function unfadeInPage(el: Element): () => void {
 }
 
 /**
- * A screenshot of the element at `path`, unfaded (unfadeInPage), or null
- * when it is hidden or has no box to take one of: of all of it, or of the
- * part `clip` gives, cut from it in `page` as a PNG, as a JPEG would blur
- * the text it is of.
+ * Runs in the page: draws nothing of what lies over `el`, until what this
+ * returns is called, which brings it back. It has layers of its own, and a
+ * picture that had a disabled form's see-through cover in it would be under
+ * that cover twice.
+ */
+export function uncoverInPage(el: Element): () => void {
+  const page = el.getRootNode() as Document | ShadowRoot;
+  const around = new Set<Element>();
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) around.add(at);
+  const hidden: Animation[] = [];
+  // Clipped away by an animation that stands still, which changes no markup
+  // and can be a pseudo-element's.
+  const hide = (over: Element, pseudoElement?: string) => {
+    const clipped = over.animate({ clipPath: ["inset(100%)", "inset(100%)"] }, { duration: 1000, pseudoElement });
+    hidden.push(clipped);
+    clipped.pause();
+  };
+  const above = (x: number, y: number) => {
+    const found = page.elementsFromPoint(x, y);
+    return found.slice(0, Math.max(0, found.indexOf(el))).filter((over) => !el.contains(over));
+  };
+  const uncover = (x: number, y: number) => {
+    for (const over of above(x, y)) {
+      if (!around.has(over)) hide(over);
+      // What holds `el` is over it by a pseudo-element, found as the element: one may be over it, and the other under it.
+      else for (const pseudo of ["::after", "::before"]) if (above(x, y).includes(over)) hide(over, pseudo);
+    }
+  };
+  // Only what is on the screen, and takes the pointer, is found at a point.
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const reach = new CSSStyleSheet();
+  reach.replaceSync("*, ::before, ::after { pointer-events: auto !important; }");
+  page.adoptedStyleSheets.push(reach);
+  try {
+    const box = el.getBoundingClientRect();
+    // In the middle of `el`, and of what each box of another element shares with it.
+    for (const other of [el, ...page.querySelectorAll("*")]) {
+      if (other !== el && el.contains(other)) continue;
+      for (const at of other.getClientRects()) {
+        const [left, right] = [Math.max(0, box.left, at.left), Math.min(innerWidth, box.right, at.right)];
+        const [top, bottom] = [Math.max(0, box.top, at.top), Math.min(innerHeight, box.bottom, at.bottom)];
+        if (left < right && top < bottom) uncover((left + right) / 2, (top + bottom) / 2);
+      }
+    }
+  } catch { /* what is still over it stays in the picture */ } finally {
+    page.adoptedStyleSheets.pop();
+  }
+  return () => hidden.forEach((clipped) => clipped.cancel());
+}
+
+/**
+ * A screenshot of the element at `path`, unfaded and with nothing over it
+ * (unfadeInPage, uncoverInPage), or null when it is hidden or has no box to
+ * take one of: of all of it, or of the part `clip` gives, cut from it in
+ * `page` as a PNG, as a JPEG would blur the text it is of.
  */
 async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
   if (!element) return null;
-  let undo: JSHandle<() => void> | null = null;
+  const undo: JSHandle<() => void>[] = [];
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
     // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
     if (!(await element.isVisible())) return null;
-    undo = await element.evaluateHandle(unfadeInPage);
+    for (const bare of [unfadeInPage, uncoverInPage]) undo.unshift(await element.evaluateHandle(bare));
     // An input with a `clip` has no caret, and hiding one rewrites the style of every input on the page.
     const png = await element.screenshot({ type: "png", timeout: timeoutMs, ...(clip ? { caret: "initial" as const } : {}) });
     const size = clip ? pngSize(png) : null;
@@ -3435,8 +3490,10 @@ async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[]
   } catch {
     return null;
   } finally {
-    await undo?.evaluate((put) => put()).catch(() => { /* the page went */ });
-    await undo?.dispose();
+    for (const handed of undo) {
+      await handed.evaluate((put) => put()).catch(() => { /* the page went */ });
+      await handed.dispose();
+    }
     await element.dispose();
   }
 }

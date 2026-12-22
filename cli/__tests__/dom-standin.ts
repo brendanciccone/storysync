@@ -26,6 +26,8 @@ export interface FakeElementSpec {
   offset?: [number, number];
   /** For an image: its pixel size. */
   natural?: [number, number];
+  /** A dialog open by showModal(). */
+  modal?: boolean;
   /** Kept case, as an SVG element's tagName is: `clipPath`. */
   svg?: boolean;
   /** Of `style`, what it sets itself, which a copy of it in a group the page made keeps; all of it, if not given. */
@@ -210,8 +212,11 @@ class FakeElement extends FakeNode {
     return null;
   }
   closest(selector: string): FakeElement | null {
-    const tags = selector.split(",").map((s) => s.trim());
-    for (let at: FakeElement | null = this; at; at = at.parentElement) if (tags.includes(at.tagName)) return at;
+    const parts = selector.split(",").map((s) => s.trim());
+    for (let at: FakeElement | null = this; at; at = at.parentElement) {
+      const { tagName, attrs } = at;
+      if (parts.some((part) => (part.startsWith("[") ? part.slice(1, -1) in attrs : part === tagName))) return at;
+    }
     return null;
   }
   get outerHTML(): string {
@@ -287,6 +292,7 @@ export function inFakePage<T>(root: FakeElementSpec, fn: (el: Element) => T, mov
     head, body,
     fonts: { check: () => true },
     querySelector: (selector: string) => (selector.startsWith("#") ? element.find(selector.slice(1)) : null),
+    querySelectorAll: (selector: string) => element.getElementsByTagName().filter((el) => selector === ":modal" && el.spec.modal),
     createRange: () => {
       let node: FakeText | null = null;
       return { selectNodeContents: (n: FakeText) => { node = n; }, getClientRects: () => (node?.rects ?? []).map(asRect) };
