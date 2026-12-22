@@ -791,6 +791,62 @@ test("StorybookClient: a hand-written block is read to its end, past a helper ty
   assert.deepEqual(await variantsOf(block("type CardProps = {", '  size?: "sm"/* it\'s small */ | "md"; tone?: "a" | "b";// its tone', "}")), ["size: sm md = sm?", "tone: a b = a?"]);
 });
 
+test("StorybookClient: a code sample or heading in a prop's description costs no prop after it", async () => {
+  // addon-mcp prints a description as written, and the first fence in one
+  // ended the props: react-datepicker's DatePicker had 32 of its 100.
+  const samples = {
+    "a sample": ["Such as:", "```tsx", '<Card tone="danger" />', "```"],
+    "a sample with a line of its own for the }": ["Such as:", "```ts", "const card = {", '  tone: "danger",', "}", "```"],
+    "a sample of a type": ["Such as:", "```ts", "export type Props = {", '  look: "x" | "y";', "}", "```", "and so on."],
+    "a sample in no language, not closed": ["Such as:", "```"],
+    "a heading": ["Its tone.", "", "## Usage", "", "On cards."],
+  };
+  for (const [what, lines] of Object.entries(samples)) {
+    const described = propsDoc("  /**", "    Its size.", "  */", SIZE, "  names?: { root?: string };", "  /**", `    ${lines.join("\n")}`, "  */", TONE);
+    for (const doc of [described, `${described}\n\n## Stories\n\n### Default\n\nStory ID: x-card--default\n\n\`\`\`\nconst Default = () => <Card />;\n\`\`\``]) {
+      assert.deepEqual(await variantsOf(doc), SIZE_AND_TONE, what);
+      assert.deepEqual(await variantsOf(doc.replace(/\n/g, "\r\n")), SIZE_AND_TONE, `${what}, CRLF`);
+    }
+  }
+
+  // An `@default` tag may hold one too.
+  for (const sample of [["{ columns: 2 }"], ["{", "  columns: 2,", "}"]]) {
+    assert.deepEqual(await variantsOf(propsDoc("  grid?: Grid = ```ts", ...sample, "```;", SIZE, TONE)), SIZE_AND_TONE);
+  }
+
+  // In a hand-written block, however its type is declared, and outside one,
+  // where the sample's `}` closed the type.
+  const sample = ["  /**", "Such as:", "```ts", "const card = {", "}", "```", 'Accepts: "x" | "y"', "  */"];
+  for (const head of ["export type CardProps = {", "type CardProps = {", "  export type CardProps = {", "export interface CardProps {", "interface CardProps extends BaseProps {", "declare interface CardProps {"]) {
+    assert.deepEqual(await variantsOf(["# Card", "", "```ts", head, SIZE, ...sample, TONE, "}", "```"].join("\n")), SIZE_AND_TONE, head);
+    assert.deepEqual(await variantsOf(["# Card", "", "```html", "<Card />", "```", "", "```ts", head, SIZE, ...sample, TONE, "}", "```"].join("\n")), SIZE_AND_TONE, `${head}, under a sample`);
+  }
+  for (const head of ["export type Props = {", "export interface CardProps {"]) {
+    assert.deepEqual(await variantsOf(["# Card", "", head, SIZE, ...sample, TONE, "}", "", 'Accepts: "x" | "y"'].join("\n")), SIZE_AND_TONE, `${head}, with no block`);
+  }
+
+  // Above the type, a line may start with a `/*` that nothing closes.
+  assert.deepEqual(await variantsOf(propsDoc("  /** Its size. */", SIZE, TONE).replace("ID: x-card", "ID: x-card\n\nFor files, by glob:\n/*.png")), SIZE_AND_TONE);
+});
+
+test("StorybookClient: a code sample in a description hides none of the props Storybook 11 prints for Vue, Svelte or web components", async () => {
+  // Their renderers print their own markdown in place of React's Props block.
+  const sample = ["  /**", "   * Its tone:", "   *", "   * ```html", '   * <x-card tone="danger" />', "   * ```", "   */"];
+  const docs = {
+    vue: ["## Props", "", "```", "export type CardProps = {", '  /** @default "md" */', "  size?: 'sm' | 'md' | 'lg';", ...sample, "  tone?: 'neutral' | 'danger';", "}", "```"],
+    svelte: ["## Props", "", "```", "export type CardProps = {", SIZE, "  grid?: Grid = ```ts { columns: 2 } ```;", ...sample, `${TONE} // bind:tone={...}`, "} & HTMLAttributes<HTMLDivElement>", "```"],
+    "web component": ["## Attributes", "", "```", "export type CardAttributes = {", "  /** Its size. */", "  size?: 'sm' | 'md' | 'lg' = 'md'; // property: cardSize", ...sample, "  tone?: 'neutral' | 'danger' = 'neutral';", "}", "```"],
+  };
+  for (const [renderer, lines] of Object.entries(docs)) {
+    const expected = renderer === "vue" ? ["size: sm md lg = sm?", "tone: neutral danger = neutral?"] : SIZE_AND_TONE;
+    assert.deepEqual(await variantsOf(["# Card", "", "ID: x-card", "", ...lines].join("\n")), expected, renderer);
+    // The component's own description is above them, with a sample in any language.
+    for (const described of [["```vue", "<Card />", "```"], ["```tsx live", "<Card />", "```"], ["- ```ts", "  const card = {}", "  ```"], ["Or ```<Card />``` for short."]]) {
+      assert.deepEqual(await variantsOf(["# Card", "", "ID: x-card", "", "A card:", "", ...described, "", ...lines].join("\n")), expected, `${renderer}, described with ${described[0]}`);
+    }
+  }
+});
+
 test("StorybookClient: a shadcn component's cva variants, printed with `| null`, map to variant properties", async () => {
   // addon-mcp 10.6.1 for shadcn/ui's Radix Button (shadcn-storybook-registry).
   // cva's VariantProps add `| null` to every variant, which once dropped

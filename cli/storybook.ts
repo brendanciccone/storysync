@@ -409,39 +409,45 @@ const COMPONENT_LINE = /^[-*]\s+(?:\*\*\s*)?(\S(?:.*?\S)?)(?:\s*\*\*)?\s*\((?:id
 const STORY_LINE = /^\s+[-*]\s+(?:\S.*)?\((?:id:\s*)?[`"']?([^\s()`"']+)[`"']?\)\s*$/;
 
 /**
- * The part of a docs-show response about the component's own props.
- *
- * addon-mcp prints them under "## Props". The same response prints each
- * subcomponent's props too, under "#### Props" in "## Subcomponents", and,
- * last, the source of any MDX docs page attached to the component, under
- * "## Docs". Read as the component's, a subcomponent's prop, or a type in an
- * MDX code sample, became a Figma variant property the component doesn't
- * have, and multiplied the variants snap measures. So this is the "## Props"
- * section when there is one, and otherwise everything but the Docs section
- * and the subcomponents' props.
+ * A docs-show response without the comments in the types it prints. Those are
+ * the props' descriptions, printed as written, and one may hold a code sample
+ * or a heading: read to the first of either, a type lost every prop after it.
+ * What is above the first type is left alone, since a line of prose may start
+ * with a `/*` that nothing closes.
  */
-function ownPropsText(doc: string): string {
-  // Anchored on the block addon-mcp generates, not the first "## Props": the
-  // component's own description, printed above it, may hold a "## Props" or
-  // "## Docs" heading of its own.
-  const generated = GENERATED_PROPS.exec(doc);
-  if (generated) {
-    const body = doc.slice(generated.index + "## Props".length);
-    const next = body.search(/^## /m);
-    return next === -1 ? body : body.slice(0, next);
-  }
-  // With no generated block, read the rest, but not a subcomponent's props or
-  // an attached MDX page, whose "## Docs" heading is followed by its own "### ".
-  const docs = /^## Docs[ \t]*\r?\n\s*^### /m.exec(doc);
-  const text = docs ? doc.slice(0, docs.index) : doc;
-  return text.replace(SUBCOMPONENT_PROPS, "");
+function withoutComments(doc: string): string {
+  return doc.replace(/\b(?:type\s+\w+\s*=\s*\{|interface\s+\w)[\s\S]*/, (types) => types.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, ""));
 }
 
-// The component's own Props block, as addon-mcp generates it.
-const GENERATED_PROPS = /^## Props[ \t]*\r?\n\s*```[^\n]*\n[ \t]*export type Props = \{/m;
+// The component's own Props type, as addon-mcp generates it: under a heading,
+// in a code block of its own, to the `}` with the block's fence under it. The
+// component's description, printed above it, may hold a "## Props" heading too,
+// but not one with the type under it.
+const GENERATED_PROPS = /^## Props[ \t]*\r?\n\s*```[^\n]*\n[ \t]*export type Props = \{([\s\S]*?)^\}.*\s*```[ \t]*$/m;
+
+/**
+ * The part of a docs-show response about the component's own props, when it
+ * has no generated Props type.
+ *
+ * The same response prints each subcomponent's props too, under "#### Props"
+ * in "## Subcomponents", and, last, the source of any MDX docs page attached
+ * to the component, under "## Docs", followed by its own "### ". Read as the
+ * component's, a subcomponent's prop, or a type in an MDX code sample, became
+ * a Figma variant property the component doesn't have, and multiplied the
+ * variants snap measures.
+ */
+function ownPropsText(doc: string): string {
+  const docs = /^## Docs[ \t]*\r?\n\s*^### /m.exec(doc);
+  return (docs ? doc.slice(0, docs.index) : doc).replace(SUBCOMPONENT_PROPS, "");
+}
 
 // A subcomponent's props: the "#### Props" heading and the code block after it.
 const SUBCOMPONENT_PROPS = /^#### Props[ \t]*\r?\n\s*```[\s\S]*?```/gm;
+
+// A code block, up to a fence that starts or ends a line, as one in a default
+// doesn't. A fence with a type under it opens a block, even where one before
+// it, in a language not read here, left the count off by one.
+const CODE_BLOCK = /```(?:typescript|ts|tsx)?\s*\n([\s\S]*?)(?:^[ \t]*```|```[ \t]*$)(?![^\n]*\n[ \t]*(?:export|declare|type|interface) )/gm;
 
 export interface StorybookClientOptions {
   /**
@@ -755,18 +761,17 @@ export class StorybookClient {
     return entries;
   }
 
-  // Extracts props from TypeScript type definitions in the documentation.
-  // Looks for `export type Props = { ... }` blocks in code fences, in the part
-  // of the documentation that is about the component's own props.
-  private parseProps(doc: string): StorybookProp[] {
+  // Extracts props from TypeScript type definitions in the documentation: the
+  // Props type addon-mcp generates, or without one the types in the code blocks
+  // of the part that is about the component's own props.
+  private parseProps(printed: string): StorybookProp[] {
+    const doc = withoutComments(printed);
+    const generated = GENERATED_PROPS.exec(doc);
+    if (generated) return this.propsIn(generated[1]);
+
     const text = ownPropsText(doc);
     const props: StorybookProp[] = [];
-    const codeBlocks = /```(?:typescript|ts|tsx)?\s*\n([\s\S]*?)```/g;
-    let m: RegExpExecArray | null;
-
-    while ((m = codeBlocks.exec(text)) !== null) {
-      props.push(...this.parsePropsBlock(m[1]));
-    }
+    for (const [, code] of text.matchAll(CODE_BLOCK)) props.push(...this.parsePropsBlock(code));
 
     if (!props.length) {
       // To the brace that closes the type: the last on the type's own line, or
@@ -864,9 +869,6 @@ const MEMBER_START = /^(?:(?:[\w$-]+|"[^"]*"|'[^']*')\??[:(]|\[)/;
 // side of it.
 const TYPE_GOES_ON = /(?:[|&?:,<=]|=>)\n|\n[|&?:,>=]/;
 
-// A comment that starts a line, as a prop's description does.
-const COMMENT_LINES = /^[ \t]*\/\*[\s\S]*?\*\//gm;
-
 // Text whose brackets, quotes and separators aren't code's: a comment, a string
 // or a regular expression. An unquoted default may hold `//` or `/*` that start
 // no comment, as `https://`, `image/*` and `//` alone do.
@@ -883,7 +885,7 @@ function codeOnly(text: string): string {
  * members of its own.
  */
 function propDeclarations(body: string): PropDeclaration[] {
-  const lines = body.replace(COMMENT_LINES, "").split("\n")
+  const lines = body.split("\n")
     .map((line) => line.replace(COMMENT_OR_QUOTED, (found, comment?: string) => (comment ? "" : found)))
     // A hand-written type may have several members on a line.
     .flatMap((line) => (line.includes(" = ") ? line : line.split(/(?<=;)\s*(?=[\w$-]+\??:)/)))
