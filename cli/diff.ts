@@ -46,12 +46,6 @@ export interface ComponentDiffEntry {
 
 // --- Combined result ---
 
-export interface DiffResult {
-  tokens: TokenDiffEntry[];
-  components: ComponentDiffEntry[];
-  summary: DiffSummary;
-}
-
 export interface DiffSummary {
   tokensMatched: number;
   tokensMismatched: number;

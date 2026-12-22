@@ -288,6 +288,9 @@ export interface PlanBinding {
   keys: string[];                            // node keys, sorted, "" the root
 }
 
+/** A call's number as its files, and everything printed about it, give it: `07`. */
+export const callNumber = (seq: number): string => String(seq).padStart(2, "0");
+
 /** One planned call. Paths are relative to the plan's directory. */
 export interface PlanCall {
   seq: number; kind: "variables" | "build" | "images" | "label" | "read";
@@ -344,7 +347,7 @@ export function utilitySetsColor(utility: string): NoClassPaint | "fill" | "stro
  * facts (1.19 - 1 is 0.18999999999999995) can't tip a half-way value either
  * way; and never -0, which a deep comparison tells from 0.
  */
-const round2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
+export const round2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
 
 /** A copy through JSON, which is what a tree is: a field that is undefined drops out. */
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -553,7 +556,8 @@ export function textHugs(n: TreeNode): boolean {
   return Boolean(n.tx) && n.box[2] <= n.tx!.ink[2] * 1.06 + 1;
 }
 
-const sides = <T>(value: Sides<T>): [T, T, T, T] =>
+/** Four values, top, right, bottom and left, of one for all sides or one for each. */
+export const sides = <T>(value: Sides<T>): [T, T, T, T] =>
   (Array.isArray(value) ? value : [value, value, value, value]) as [T, T, T, T];
 
 /** A `#rrggbb[aa]` color's alpha byte, 255 where it has none. */

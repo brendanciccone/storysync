@@ -24,14 +24,15 @@
 // alpha variables in its first call, written here (alphaCalls), so a push
 // needs no second run of this command.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { callCode, fnv1a32Bytes } from "./checksum.js";
 import { alphaVariableName, colorOfClass, literalHex, parseAlphaVariable } from "./figma-bind.js";
-import { assertCompiles, assertNoLinks, assertWithinLimit, loadTemplate, pageSlug, readPlan } from "./figma-code.js";
+import { assertCompiles, assertNoLinks, assertWithinLimit, clearPlanFiles, loadTemplate, pageSlug, readPlan } from "./figma-code.js";
 import type { FigmaCodeOptions } from "./figma-code.js";
 import { lengthToPx, tokenColorToHex, withoutRepeatedDefault } from "./tokens.js";
 import type { TokenCategory, TokenExtractionResult, TokenValue } from "./tokens.js";
+import { callNumber } from "./tree-types.js";
 import type { PlanAlpha } from "./tree-types.js";
 import { tailwindPalette } from "./palette.js";
 import type { Palette } from "./palette.js";
@@ -209,7 +210,8 @@ const PLAN_FILES: Record<"calls" | "results", RegExp> = {
   results: /^\d{2,}\.json$/,
 };
 
-const pad = (seq: number) => String(seq).padStart(2, "0");
+/** A variable as a call's DATA gives it: `[name, type, scopes, light, dark?]`. */
+const varRow = (v: PlannedVariable): unknown[] => [v.name, v.type, v.scopes, v.light, ...(v.dark === undefined ? [] : [v.dark])];
 
 /**
  * Writes plan.json and a call per collection, or per part of a large one,
@@ -256,7 +258,7 @@ export function runFigmaTokens(opts: FigmaTokensOptions): { plan: TokensPlan; pl
         collection: collection.name,
         modes: collection.modes,
         part: [p + 1, parts],
-        vars: vars.map((v) => (v.dark === undefined ? [v.name, v.type, v.scopes, v.light] : [v.name, v.type, v.scopes, v.light, v.dark])),
+        vars: vars.map(varRow),
         ...(p === 0 ? { all: collection.variables.map((v) => [v.name, v.type]) } : {}),
         ...(p === 0 && remove ? { remove } : {}),
         ...(alpha.length ? { alpha } : {}),
@@ -268,24 +270,21 @@ export function runFigmaTokens(opts: FigmaTokensOptions): { plan: TokensPlan; pl
       first += vars.length;
       const removing = p === 0 && remove ? `, and remove ${remove.map((r) => `${collection.name}/${r}`).join(", ")}, as the user confirmed` : "";
       const description = `Create or update the ${collection.name} variable collection${span}, ${modes}${removing}`;
-      const file = `calls/${pad(seq)}-variables-${pageSlug(collection.name)}.js`;
-      const code = `// storysync figma tokens, call ${pad(seq)}: the ${collection.name} variables. Send this file unchanged as use_figma's code.\n${callCode([["DATA", data]], template, "figma tokens")}`;
+      const file = `calls/${callNumber(seq)}-variables-${pageSlug(collection.name)}.js`;
+      const code = `// storysync figma tokens, call ${callNumber(seq)}: the ${collection.name} variables. Send this file unchanged as use_figma's code.\n${callCode([["DATA", data]], template, "figma tokens")}`;
       assertCompiles(code, file, "variables", template);
       assertWithinLimit(code, file);
       calls.push({
         seq, kind: "variables", collection: collection.name, part: [p + 1, parts], variables: vars.length, ...(alpha.length ? { alphas: alpha.length } : {}),
-        file, result: `results/${pad(seq)}.json`, description, chars: code.length, code,
+        file, result: `results/${callNumber(seq)}.json`, description, chars: code.length, code,
       });
     }
   }
 
   const out = resolve(opts.out);
   for (const rel of ["plan.json", "calls", "results", ...calls.map((c) => c.file)]) assertNoLinks(out, rel);
-  for (const [dir, pattern] of Object.entries(PLAN_FILES)) {
-    const at = join(out, dir);
-    if (!existsSync(at) || !lstatSync(at).isDirectory()) continue;
-    for (const name of readdirSync(at)) if (pattern.test(name) && lstatSync(join(at, name)).isFile()) rmSync(join(at, name));
-  }
+  // This command's own patterns: a push's plan may share the directory.
+  clearPlanFiles(out, PLAN_FILES);
   mkdirSync(join(out, "calls"), { recursive: true });
   mkdirSync(join(out, "results"), { recursive: true });
   for (const call of calls) writeFileSync(join(out, call.file), call.code);
@@ -345,7 +344,7 @@ function refsOf(alpha: string[], vars: PlannedVariable[], sources: Map<string, A
     for (const color of [source.token, source.darkToken]) {
       if (color === undefined || ref.has(color) || vars.some((v) => v.name === color)) continue;
       const v = collections.flatMap((c) => c.variables).find((x) => x.name === color && x.type === "COLOR");
-      if (v) ref.set(color, v.dark === undefined ? [v.name, v.type, v.scopes, v.light] : [v.name, v.type, v.scopes, v.light, v.dark]);
+      if (v) ref.set(color, varRow(v));
       else if (palette.has(color)) ref.set(color, [color, "COLOR", COLOR_SCOPES, palette.get(color)!]);
     }
   }
@@ -464,7 +463,7 @@ export function alphaCalls(tokens: TokenExtractionResult, alphas: readonly PlanA
         collection: collection.name,
         modes: collection.modes,
         part: [p + 1, parts.length],
-        vars: vars.map((v) => (v.dark === undefined ? [v.name, v.type, v.scopes, v.light] : [v.name, v.type, v.scopes, v.light, v.dark])),
+        vars: vars.map(varRow),
         alpha,
         ...refsOf(alpha, vars, sources, collections, palette),
       },

@@ -41,13 +41,6 @@ const treeOf = (component: SnapComponent): ComponentTree | undefined => (compone
 export const READBACK_SCHEMA_VERSION = 1;
 
 /**
- * What a Figma node can actually report back.
- *
- * A deliberate subset of NormalizedStyles: Figma has no equivalent for
- * `lineHeight: "normal"`, `display`, or measured `width`/`height` on an
- * auto-layout frame, so comparing them would manufacture mismatches.
- */
-/**
  * Where the styling written to Figma came from.
  *
  * Recorded per variant rather than reported once, because "it produced a
@@ -57,6 +50,13 @@ export const READBACK_SCHEMA_VERSION = 1;
  */
 export type StyleSource = "measured" | "inferred" | "unmeasured";
 
+/**
+ * What a Figma node can actually report back.
+ *
+ * A deliberate subset of NormalizedStyles: Figma has no equivalent for
+ * `lineHeight: "normal"`, `display`, or measured `width`/`height` on an
+ * auto-layout frame, so comparing them would manufacture mismatches.
+ */
 export interface ReadbackStyles {
   /** Omitted by older writers; treated as `unrecorded`, never as measured. */
   source?: StyleSource;
@@ -1121,10 +1121,8 @@ export function checkReadback(readback: ReadbackFile, { measuredAt, componentsMe
 
 /** A variant whose readback entry has an issue: reported, not scored. */
 function unverifiedVerdict(component: string, slug: string, figma: unknown): VariantVerdict {
-  const declared = figma != null && typeof figma === "object" ? (figma as ReadbackStyles).source : undefined;
   return {
-    component, slug, status: "unverified_readback",
-    source: declared === "measured" || declared === "inferred" || declared === "unmeasured" ? declared : "unrecorded",
+    component, slug, status: "unverified_readback", source: sourceOf(figma as ReadbackStyles | undefined),
     matched: 0, mismatched: 0, differences: [],
   };
 }
@@ -1268,6 +1266,14 @@ export function verify(
   const unscorable = new Map<string, UnscorableProperty & { component: string; variants: number }>();
   const builtElsewhere = new Map<string, string[]>();
   const notMeasuredSlugs = new Set<string>();
+  const notMeasured = (component: string, snapComponent: SnapComponent, variant: SnapVariant, figma: ReadbackStyles) => {
+    notMeasuredSlugs.add(JSON.stringify([component, variant.slug]));
+    verdicts.push({
+      component, slug: variant.slug, status: "not_measured", source: sourceOf(figma), matched: 0, mismatched: 0, differences: [],
+      ...(typeof figma.name === "string" ? { name: figma.name } : {}),
+      unmeasured: unmeasuredOf(snapComponent, variant),
+    });
+  };
 
   for (const [component, measuredVariants] of measuredByComponent) {
     const figmaComponent = readbackComponents[component];
@@ -1281,14 +1287,7 @@ export function verify(
       if (variant.status !== "ok") {
         // A placeholder the element-tree build made for a variant snap
         // couldn't measure: listed, never scored.
-        if (isTreeEntry(figma)) {
-          notMeasuredSlugs.add(JSON.stringify([component, slug]));
-          verdicts.push({
-            component, slug, status: "not_measured", source: sourceOf(figma), matched: 0, mismatched: 0, differences: [],
-            ...(typeof figma!.name === "string" ? { name: figma!.name } : {}),
-            unmeasured: unmeasuredOf(snapComponent, variant),
-          });
-        }
+        if (isTreeEntry(figma)) notMeasured(component, snapComponent, variant, figma!);
         continue;
       }
       const measured = measuredVariants.get(slug);
@@ -1395,12 +1394,7 @@ export function verify(
     for (const variant of snapComponent.variants ?? []) {
       const figma = readbackComponents[component]?.variants?.[variant.slug];
       if (variant.status === "ok" || !isTreeEntry(figma)) continue;
-      notMeasuredSlugs.add(JSON.stringify([component, variant.slug]));
-      verdicts.push({
-        component, slug: variant.slug, status: "not_measured", source: sourceOf(figma), matched: 0, mismatched: 0, differences: [],
-        ...(typeof figma!.name === "string" ? { name: figma!.name } : {}),
-        unmeasured: unmeasuredOf(snapComponent, variant),
-      });
+      notMeasured(component, snapComponent, variant, figma!);
     }
   }
 
@@ -1896,7 +1890,7 @@ export function loadJsonFile<T>(path: string, label: string): T {
   }
 }
 
-export function formatFidelity(fidelity: number | null): string {
+export function formatFidelity(fidelity: number | null | undefined): string {
   return fidelity == null ? "n/a" : `${(fidelity * 100).toFixed(1)}%`;
 }
 
@@ -2000,7 +1994,6 @@ const REPORT_NODE_LINES = 40;
 /** How many designer layers, and how many variants not measured, it prints. */
 const REPORT_LIST_LINES = 20;
 
-const percent = (n: number | null | undefined) => (n == null ? "n/a" : `${(n * 100).toFixed(1)}%`);
 const count = (n: number) => n.toLocaleString("en-US");
 
 /** A value as a drift line shows it: a color or name as it is, anything else as JSON. */
@@ -2028,8 +2021,8 @@ export function formatElementReport(result: VerifyResult, beside: readonly strin
     + (unread > 0 ? chalk.red(`; ${unread} ${unread === 1 ? "variant" : "variants"} not read, not scored`) : "");
   // The elements' scores summed, so a node right on most of its properties
   // counts for most of one: the count beside it is of the ones right on all.
-  lines.push(`\nFidelity: ${chalk.bold(`${percent(result.elementFidelity)} of elements`)} ${chalk.dim(`(${count(e.verified)} of ${count(e.measured + e.extra)} verified)`)}, `
-    + `${percent(result.fidelity)} of properties ${chalk.dim(`(${count(summary.propertiesMatched)}/${count(summary.propertiesCompared)})`)}${excludedNote}`);
+  lines.push(`\nFidelity: ${chalk.bold(`${formatFidelity(result.elementFidelity)} of elements`)} ${chalk.dim(`(${count(e.verified)} of ${count(e.measured + e.extra)} verified)`)}, `
+    + `${formatFidelity(result.fidelity)} of properties ${chalk.dim(`(${count(summary.propertiesMatched)}/${count(summary.propertiesCompared)})`)}${excludedNote}`);
 
   // The component scoring lowest, where one is below 100%.
   const byComponent = new Map<string, { score: number; elements: number }>();
@@ -2041,7 +2034,7 @@ export function formatElementReport(result: VerifyResult, beside: readonly strin
     byComponent.set(v.component, seen);
   }
   const worst = [...byComponent].map(([name, s]) => [name, s.elements ? s.score / s.elements : 1] as const).sort((a, b) => a[1] - b[1])[0];
-  if (worst && worst[1] < 1) lines.push(`  worst: ${worst[0]} ${percent(worst[1])} of elements`);
+  if (worst && worst[1] < 1) lines.push(`  worst: ${worst[0]} ${formatFidelity(worst[1])} of elements`);
 
   // Extra too: the variants a push built that snap no longer measures, read
   // back or not, as those an earlier push built under other properties.
@@ -2068,9 +2061,9 @@ export function formatElementReport(result: VerifyResult, beside: readonly strin
   if (unscorable.length) {
     const named = unscorable.slice(0, 3).map((u) => `${u.reason} on ${u.component} › ${u.key || "(root)"}`);
     const more = unscorable.length > 3 ? `, and ${unscorable.length - 3} more (--json lists them)` : "";
-    lines.push(chalk.dim(`  coverage ${percent(result.coverage)}: not scored: ${named.join("; ")}${more}`));
+    lines.push(chalk.dim(`  coverage ${formatFidelity(result.coverage)}: not scored: ${named.join("; ")}${more}`));
   } else if (result.coverage != null) {
-    lines.push(chalk.dim(`  coverage ${percent(result.coverage)}: every property was scored`));
+    lines.push(chalk.dim(`  coverage ${formatFidelity(result.coverage)}: every property was scored`));
   }
   // What the caller says beside the score, such as what snap warned, before the drift under it.
   lines.push(...beside);

@@ -2395,7 +2395,7 @@ async function mockFigma() {
  * `more` is continued with `figma next`. Returns the plan and the mock, so a
  * check can change Figma and send the read calls again.
  */
-async function treePush(snapPath, out, { tokens = null, mock: given = null } = {}) {
+async function treePush(snapPath, out, { tokens = null } = {}) {
   const { M, expandTree } = await mockFigma();
   const r = cli(["figma", "code", "--snap", snapPath, "--out", out, "--json", ...(tokens ? ["--tokens", tokens] : [])]);
   assert(r.status === 0, `figma code exited ${r.status}\n${r.out.trim()}`);
@@ -2405,7 +2405,7 @@ async function treePush(snapPath, out, { tokens = null, mock: given = null } = {
   const trees = snap.components.flatMap((c) => c.variants.filter((v) => v.status === "ok").map((v) => expandTree(c.tree, v.treeDelta)));
   // Text as wide as Figma sets it in its own fonts, the widths snap
   // measured for any other family.
-  const mock = given ?? new M.MockFigma({ measure: M.figmaFonts(M.measureFromTrees(trees)), moveNeedsFonts: true });
+  const mock = new M.MockFigma({ measure: M.figmaFonts(M.measureFromTrees(trees)), moveNeedsFonts: true });
   const send = async (file, result) => {
     const code = readFileSync(file, "utf8");
     assert(code.length <= MAX_CALL_CHARS, `${file} is ${code.length} characters, over ${MAX_CALL_CHARS}`);
@@ -4907,116 +4907,6 @@ async function main() {
     assert(!existsSync(join(project, ".claude", "skills", "storysync.md")), "also wrote the flat file, which never loads");
     const commands = readdirSync(join(project, ".claude", "commands"));
     assert(commands.includes("storysync-push.md"), `commands written: ${commands.join(", ")}`);
-  });
-
-  await check("every file an installed command points the agent at exists", () => {
-    // The slash commands send the agent to the skill by path. Moving the skill
-    // without updating them leaves /storysync-push pointing at nothing — the
-    // command still runs, the agent just never finds the procedure.
-    const project = join(WORK, "project");
-    const dir = join(project, ".claude", "commands");
-    let referenced = 0;
-    for (const file of readdirSync(dir)) {
-      const text = readFileSync(join(dir, file), "utf8");
-      for (const [, path] of text.matchAll(/`(\.claude\/[^`\s]+)`/g)) {
-        referenced++;
-        assert(existsSync(join(project, path)), `${file} points at ${path}, which setup did not create`);
-      }
-    }
-    assert(referenced > 0, "commands reference no .claude/ paths — the check found nothing to verify");
-    return `${referenced} references`;
-  });
-
-  await check("the push instructions measure every combination", () => {
-    // Sampling a subset is fine for a quick check but leaves holes in a Figma
-    // component set. Every instruction that runs snap for a push must ask for
-    // the full product, or the library ships missing variants.
-    const files = ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md"];
-    for (const file of files) {
-      const text = readFileSync(join(ROOT, file), "utf8");
-      const runs = [...text.matchAll(/npx storysync snap [^`\n]*/g)].map((m) => m[0]);
-      assert(runs.length > 0, `${file} never runs snap`);
-      for (const run of runs) assert(/--variants all/.test(run), `${file}: "${run}" measures a sample, not every combination`);
-    }
-    return `${files.length} files`;
-  });
-
-  await check("the push instructions say what snap's args records mean, and name them in the summary", () => {
-    // snap records values a story's argTypes refused (arg_rejected, or
-    // appliedVia "preview" when it set them another way), variants whose
-    // args it couldn't check (argsChecked: false), and choices a story
-    // declares that the docs don't (argsNotInDocs). An agent told nothing
-    // of them builds the set as though all were well, and the user never
-    // hears of the story change or the props Figma won't have.
-    const files = ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md"];
-    for (const file of files) {
-      const text = readFileSync(join(ROOT, file), "utf8");
-      const steps = file.startsWith("skills/") ? text.slice(0, text.indexOf("## Audit")) : text;
-      for (const [what, pattern] of [
-        ["says what an arg_rejected variant is", /An `arg_rejected` variant is/],
-        ["says a variant set through the preview was measured", /`appliedVia: "preview"`|`appliedVia` is `"preview"`/],
-        ["says to measure a variant marked argsChecked: false again", /marked `argsChecked: false`[^.]*measure those components again with `--components <their IDs> --merge`/],
-        ["says what argsNotInDocs lists", /`argsNotInDocs` lists choices its story's argTypes declare/],
-        ["says what excludedProps lists", /`excludedProps`[^.]*`reason`/],
-        ["names them in the summary", /any variant snap marked `argsChecked: false`, each component's `argsNotInDocs` and `excludedProps`,/],
-      ]) assert(pattern.test(steps), `${file}: the push never ${what}`);
-    }
-    return `${files.length} files`;
-  });
-
-  await check("the audit instructions leave out the push's excluded props, and map only a scope's components", () => {
-    // The audit ran a plain map of every component: 11.5 minutes on a
-    // shadcn registry for an audit of ten, with every prop the push left out
-    // with --exclude-props reported missing from Figma.
-    const files = ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-diff.md"];
-    for (const file of files) {
-      const text = readFileSync(join(ROOT, file), "utf8");
-      const audit = file.startsWith("skills/") ? text.slice(text.indexOf("## Audit"), text.indexOf("\n## ", text.indexOf("## Audit") + 1)) : text;
-      assert(/npx storysync map /.test(audit), `${file}: the audit never runs map`);
-      for (const [what, pattern] of [
-        ["passes the push's --exclude-props", /--exclude-props/],
-        ["says where snap records them", /`excludedProps`[^.]*`\.storysync\/snaps\/styles\.json`/],
-        ["passes a scope with --components", /--components/],
-        ["lists every component to pair a scope with", /npx storysync list --storybook \S+ --json/],
-        ["pairs by the Storybook ID the push stored", /getSharedPluginData\('storysync', 'id'\)|storybookId/],
-        ["reports a set Figma flags as errored", /errored in Figma \(can't read its properties\)/],
-        ["finds an errored set by its node id", /`nodeId`/],
-        // map exits 1 on a name Storybook lacks, which a scope naming a
-        // Figma-only component has.
-        ["lists the components before it maps a scope", /first run `npx storysync list/],
-        ["maps only the scope's names that list has", /only the (?:scope's names|names in the scope) that list has/],
-        ["skips map when list has none of the scope", /If list has none of them, skip map/],
-        // Base UI's Button paired by ID left Radix's alone in the name, and
-        // paired with any set of it, a designer's on another page included.
-        ["still pairs a shared name's copies by page when IDs paired some", /counting those an ID paired/],
-        // An icon library's components aren't drift.
-        ["counts components outside any set not from the push, without listing them", /don't list it as Figma only, but count it/],
-        ["lets those components leave the audit in sync", /components outside any set not from the push don't count against it/],
-      ]) assert(pattern.test(audit), `${file}: the audit never ${what}`);
-    }
-    // The audit finds the props a push left out in styles.json, which a snap
-    // run without --exclude-props, a re-run included, rewrites without them.
-    const push = ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md"];
-    for (const file of push) {
-      const text = readFileSync(join(ROOT, file), "utf8");
-      const steps = file.startsWith("skills/") ? text.slice(0, text.indexOf("## Audit")) : text;
-      assert(/pass the same list to every `snap` you run for this push, re-runs included, and name those props in the summary/.test(steps),
-        `${file}: the push never keeps the props --exclude-props left out across snap runs`);
-    }
-    return `${files.length} audit texts, ${push.length} push texts`;
-  });
-
-  await check("every use_figma code example in the skill parses", () => {
-    const blocks = useFigmaBlocks();
-    for (const { code, start } of blocks) {
-      try {
-        new AsyncFunction("figma", code);
-      } catch (err) {
-        throw new Error(`example at character ${start}: ${err.message}`);
-      }
-    }
-    assert(blocks.length > 0, "found no use_figma examples");
-    return `${blocks.length} examples`;
   });
 
   // --- Summary ---

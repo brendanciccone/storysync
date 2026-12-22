@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { mapComponent } from "../mapper.js";
 import type { StorybookComponent } from "../mapper.js";
 import {
   argTypeExclusion, argTypeProp, checkPropFlags, describeExclusions, describeUnseenArgTypes, readSnapProps, resolveProps, snapPropSource,
 } from "../props.js";
+import { makeTempDir } from "./temp.js";
 
 // shadcn/ui Button as Storybook's docs list it: no `disabled`, which its story declares.
 const BUTTON: StorybookComponent = {
@@ -82,7 +82,7 @@ test("resolveProps: what snap measured as behavior, and --exclude-props, are lef
     stories: [],
   };
   const measured = [{ name: "loop", reason: "no-op" as const, markup: "same" as const }, { name: "shouldFilter", reason: "no-op" as const }];
-  const source = resolveProps(command, { measured, exclude: ["SIZE"] });
+  const source = resolveProps(command, { measured, exclude: ["SIZE", "nope"] });
   assert.deepEqual(source.excluded, [
     { name: "shouldFilter", reason: "no-op" },
     { name: "loop", reason: "no-op", markup: "same" },
@@ -139,32 +139,28 @@ test("describeExclusions: once per component, by reason, saying how to keep one"
 });
 
 test("readSnapProps and snapPropSource: what a snap recorded, by component ID, for a command without a browser", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-props-"));
-  try {
-    assert.equal(readSnapProps(dir), null);
-    writeFileSync(join(dir, "styles.json"), JSON.stringify({
-      components: [
-        { id: "ui-base-button", argTypes: BUTTON_ARG_TYPES },
-        { id: "ui-base-command", excludedProps: [{ name: "variant", reason: "no-op" }] },
-      ],
-    }));
-    const snap = readSnapProps(dir)!;
-    assert.equal(snap.path, join(dir, "styles.json"));
-    assert.deepEqual(mapComponent(snapPropSource(BUTTON, "ui-base-button", snap, {}).component).variantProperties.map((p) => p.name), ["variant", "disabled"]);
-    const command = snapPropSource(BUTTON, "ui-base-command", snap, {});
-    assert.deepEqual([command.argTypes, command.excluded], [false, [{ name: "variant", reason: "no-op" }]]);
-    assert.equal(snapPropSource(BUTTON, "ui-base-other", snap, {}).argTypes, false);
+  const dir = makeTempDir("storysync-props-");
+  assert.equal(readSnapProps(dir), null);
+  writeFileSync(join(dir, "styles.json"), JSON.stringify({
+    components: [
+      { id: "ui-base-button", argTypes: BUTTON_ARG_TYPES },
+      { id: "ui-base-command", excludedProps: [{ name: "variant", reason: "no-op" }] },
+    ],
+  }));
+  const snap = readSnapProps(dir)!;
+  assert.equal(snap.path, join(dir, "styles.json"));
+  assert.deepEqual(mapComponent(snapPropSource(BUTTON, "ui-base-button", snap, {}).component).variantProperties.map((p) => p.name), ["variant", "disabled"]);
+  const command = snapPropSource(BUTTON, "ui-base-command", snap, {});
+  assert.deepEqual([command.argTypes, command.excluded], [false, [{ name: "variant", reason: "no-op" }]]);
+  assert.equal(snapPropSource(BUTTON, "ui-base-other", snap, {}).argTypes, false);
 
-    // A snap taken with --exclude-props leaves those out of every component.
-    writeFileSync(join(dir, "styles.json"), JSON.stringify({ excludeProps: ["variant"], components: [] }));
-    assert.deepEqual(snapPropSource(BUTTON, "ui-base-button", readSnapProps(dir), {}).excluded, [{ name: "variant", reason: "excluded" }]);
-    assert.deepEqual(snapPropSource(BUTTON, "ui-base-button", readSnapProps(dir), { keep: ["variant"] }).excluded, []);
+  // A snap taken with --exclude-props leaves those out of every component.
+  writeFileSync(join(dir, "styles.json"), JSON.stringify({ excludeProps: ["variant"], components: [] }));
+  assert.deepEqual(snapPropSource(BUTTON, "ui-base-button", readSnapProps(dir), {}).excluded, [{ name: "variant", reason: "excluded" }]);
+  assert.deepEqual(snapPropSource(BUTTON, "ui-base-button", readSnapProps(dir), { keep: ["variant"] }).excluded, []);
 
-    writeFileSync(join(dir, "styles.json"), "{ not json");
-    assert.throws(() => readSnapProps(dir), /styles\.json can't be read as JSON .*, so the argTypes snap recorded in it can't be used: measure again with snap, or pass --no-snap/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeFileSync(join(dir, "styles.json"), "{ not json");
+  assert.throws(() => readSnapProps(dir), /styles\.json can't be read as JSON .*, so the argTypes snap recorded in it can't be used: measure again with snap, or pass --no-snap/);
 });
 
 test("describeUnseenArgTypes: says which argTypes a command without a browser couldn't see, and how to let it", () => {
@@ -217,16 +213,12 @@ test("resolveProps: props only the stories' own args set are variant properties,
 });
 
 test("snapPropSource: map, inspect and diff take the props the stories' args set from the snap's storyArgs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-props-"));
-  try {
-    const storyArgs = Object.fromEntries(CODER_STORIES.map((s) => [s.id, Object.fromEntries(Object.entries(s.args).filter(([, v]) => typeof v !== "object"))]));
-    writeFileSync(join(dir, "styles.json"), JSON.stringify({ components: [{ id: "components-button", storyId: "button--default", storyArgs }] }));
-    const snap = readSnapProps(dir);
-    const source = snapPropSource(CODER_BUTTON, "components-button", snap, {});
-    assert.deepEqual(mapComponent(source.component).variantProperties.map((p) => [p.name, p.defaultValue]), [["disabled", "false"], ["size", "default"], ["variant", "default"]]);
-    // Without the record, the docs' alone: none.
-    assert.deepEqual(mapComponent(snapPropSource(CODER_BUTTON, "other", snap, {}).component).variantProperties, []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-props-");
+  const storyArgs = Object.fromEntries(CODER_STORIES.map((s) => [s.id, Object.fromEntries(Object.entries(s.args).filter(([, v]) => typeof v !== "object"))]));
+  writeFileSync(join(dir, "styles.json"), JSON.stringify({ components: [{ id: "components-button", storyId: "button--default", storyArgs }] }));
+  const snap = readSnapProps(dir);
+  const source = snapPropSource(CODER_BUTTON, "components-button", snap, {});
+  assert.deepEqual(mapComponent(source.component).variantProperties.map((p) => [p.name, p.defaultValue]), [["disabled", "false"], ["size", "default"], ["variant", "default"]]);
+  // Without the record, the docs' alone: none.
+  assert.deepEqual(mapComponent(snapPropSource(CODER_BUTTON, "other", snap, {}).component).variantProperties, []);
 });

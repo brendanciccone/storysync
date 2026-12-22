@@ -29,9 +29,8 @@
 // and one for each other page. A call refused for the limit fails the read,
 // saying so, rather than as a page that can't be read.
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { VERSION } from "./version.js";
-import { connectWithFallback, isRequestTimeout, requestTimeoutError, DEFAULT_REQUEST_TIMEOUT_MS } from "./mcp-connect.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { connectWithFallback, isRequestTimeout, newClient, requestTimeoutError, DEFAULT_REQUEST_TIMEOUT_MS } from "./mcp-connect.js";
 
 export interface FigmaVariable {
   name: string;
@@ -368,7 +367,7 @@ export class FigmaClient {
   }
 
   async connect(): Promise<void> {
-    this.client = new Client({ name: "storysync", version: VERSION }, {});
+    this.client = await newClient();
     await connectWithFallback(this.client, new URL(this.url), "Figma", this.connectTimeoutMs);
   }
 
@@ -459,7 +458,7 @@ export class FigmaClient {
         arguments: { code, description, fileKey, skillNames: "figma-use" },
       }, undefined, { timeout: this.requestTimeoutMs });
     } catch (err) {
-      if (isRequestTimeout(err)) throw requestTimeoutError("Figma", "use_figma", this.requestTimeoutMs);
+      if (await isRequestTimeout(err)) throw requestTimeoutError("Figma", "use_figma", this.requestTimeoutMs);
       // Past the limit, the server may refuse the request itself, with HTTP
       // 429, which the transport's error carries as its code.
       const reason = err instanceof Error ? err.message : String(err);

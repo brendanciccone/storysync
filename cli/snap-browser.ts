@@ -2197,6 +2197,25 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
   const evidenceIn = (classes: string[]): string[] =>
     classes.filter((t) => t && evidence.test(t) && !(/^!?text-/.test(t) && unprefixed(t) && !setsTextColor(t)));
 
+  // A selector list's selectors, split at its commas outside brackets.
+  const splitSelectors = (list: string): string[] => {
+    const out: string[] = [];
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i < list.length; i++) {
+      const ch = list[i];
+      if (ch === "\\") i++;
+      else if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "," && depth === 0) {
+        out.push(list.slice(from, i).trim());
+        from = i + 1;
+      }
+    }
+    out.push(list.slice(from).trim());
+    return out.filter(Boolean);
+  };
+
   // Whether each `dark:` class with a state (`dark:data-active:text-foreground`)
   // applies to an element as measured, but for the dark theme, where the
   // page can tell: Tailwind puts it after the plain `dark:` one, so it is
@@ -2212,23 +2231,6 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
   const partsOfSheets = (): Part[] => {
     if (sheetParts) return sheetParts;
     const parts: Part[] = [];
-    const split = (list: string): string[] => {
-      const out: string[] = [];
-      let depth = 0;
-      let from = 0;
-      for (let i = 0; i < list.length; i++) {
-        const ch = list[i];
-        if (ch === "\\") i++;
-        else if (ch === "(" || ch === "[") depth++;
-        else if (ch === ")" || ch === "]") depth--;
-        else if (ch === "," && depth === 0) {
-          out.push(list.slice(from, i).trim());
-          from = i + 1;
-        }
-      }
-      out.push(list.slice(from).trim());
-      return out;
-    };
     // `at` is each media query or supports condition around the rule; null under one no browser call answers.
     type Rule = CSSRule & { selectorText?: string; cssRules?: CSSRuleList; media?: MediaList; conditionText?: string; containerName?: string; name?: string };
     // A rule nested in it narrows what it styles; an at-rule there only its
@@ -2238,7 +2240,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
       for (const rule of Array.from(rules)) {
         const r = rule as Rule;
         if (r.selectorText !== undefined) {
-          for (const sel of split(r.selectorText)) parts.push({ sel, at: nestsRule(r) ? null : at });
+          for (const sel of splitSelectors(r.selectorText)) parts.push({ sel, at: nestsRule(r) ? null : at });
         } else if (r.cssRules) {
           const inner = !at ? null
             : r.media ? [...at, `@media ${r.media.mediaText}`]
@@ -2380,23 +2382,6 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
   const DARK_MARK = /\.dark(?![\w\\-])|\[[\w-]*(?:theme|mode|scheme)[\w-]*\s*=\s*["']?dark["']?\s*(?:[is]\s*)?\]/gi;
   const LIGHT_MARK = /\.light(?![\w\\-])|\[[\w-]*(?:theme|mode|scheme)[\w-]*\s*=\s*["']?light["']?\s*(?:[is]\s*)?\]|:not\([^)]*\.dark(?![\w\\-])/i;
   const DARK_SCHEME = /prefers-color-scheme\s*:\s*dark/gi;
-  const splitSelectors = (list: string): string[] => {
-    const out: string[] = [];
-    let depth = 0;
-    let from = 0;
-    for (let i = 0; i < list.length; i++) {
-      const ch = list[i];
-      if (ch === "\\") i++;
-      else if (ch === "(" || ch === "[") depth++;
-      else if (ch === ")" || ch === "]") depth--;
-      else if (ch === "," && depth === 0) {
-        out.push(list.slice(from, i).trim());
-        from = i + 1;
-      }
-    }
-    out.push(list.slice(from).trim());
-    return out.filter(Boolean);
-  };
   const identEnd = (s: string, i: number): number => {
     while (i < s.length) {
       if (s[i] === "\\") i += 2;

@@ -4,17 +4,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
 import { readbackChecksum } from "../verify.js";
 import type { ReadbackFile } from "../verify.js";
 import { buildAndRead, buildFixture, newFigma, readBack, assemble } from "./tree-harness.js";
 import { loadTreeFixture } from "./mock-figma.js";
-
-const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
+import { runCliSync } from "./run-cli.js";
+import { makeTempDir } from "./temp.js";
 
 /** What snap measured: an inline-flex element, so its size is compared too. */
 const STYLES = {
@@ -80,19 +77,12 @@ function verify(snapFile: unknown, readbackFile: unknown, ...flags: string[]) {
 }
 
 function verifyMeasuredAt(measuredAt: string | null, snapFile: unknown, readbackFile: unknown, ...flags: string[]) {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-verify-"));
-  try {
-    writeFileSync(join(dir, "styles.json"), JSON.stringify(snapFile));
-    if (measuredAt) writeFileSync(join(dir, "meta.json"), JSON.stringify({ measuredAt, storybookUrl: "http://localhost:6006" }));
-    // A string is written as it is, to test how a file is laid out.
-    writeFileSync(join(dir, "readback.json"), typeof readbackFile === "string" ? readbackFile : JSON.stringify(readbackFile));
-    const r = spawnSync(process.execPath, [
-      CLI, "verify", "--snap", join(dir, "styles.json"), "--readback", join(dir, "readback.json"), ...flags,
-    ], { encoding: "utf8" });
-    return { status: r.status, out: `${r.stdout}${r.stderr}`.replace(/\u001b\[[0-9;]*m/g, "") };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-verify-");
+  writeFileSync(join(dir, "styles.json"), JSON.stringify(snapFile));
+  if (measuredAt) writeFileSync(join(dir, "meta.json"), JSON.stringify({ measuredAt, storybookUrl: "http://localhost:6006" }));
+  // A string is written as it is, to test how a file is laid out.
+  writeFileSync(join(dir, "readback.json"), typeof readbackFile === "string" ? readbackFile : JSON.stringify(readbackFile));
+  return runCliSync(["verify", "--snap", join(dir, "styles.json"), "--readback", join(dir, "readback.json"), ...flags]);
 }
 
 test("verify CLI: a matching readback passes --strict and says what it matched", () => {
@@ -444,26 +434,22 @@ test("verify CLI: variants snap measured without checking their args are named b
 });
 
 test("verify CLI: a component snap measured again holds its readback to that time, the rest to theirs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-verify-"));
-  try {
-    const two = snap();
-    two.components.push({ ...two.components[0], name: "Card", title: "Forms/Card" });
-    writeFileSync(join(dir, "styles.json"), JSON.stringify(two));
-    writeFileSync(join(dir, "meta.json"), JSON.stringify({
-      measuredAt: "2026-10-01T11:00:00.000Z",
-      componentsMeasuredAt: { "Forms/Button": "2026-10-01T11:00:00.000Z", "Forms/Card": "2026-10-01T13:00:00.000Z" },
-    }));
-    const button = readback(MATCHING).components["Forms/Button"];
-    const card = { ...button, nodeId: "3:4", variants: { a: { ...MATCHING, readAt: READ_AT, checksum: readbackChecksum("3:4", "a", { ...MATCHING, readAt: READ_AT }) } } };
-    writeFileSync(join(dir, "readback.json"), JSON.stringify({ version: 1, components: { "Forms/Button": button, "Forms/Card": card } }));
-    const r = spawnSync(process.execPath, [CLI, "verify", "--snap", join(dir, "styles.json"), "--readback", join(dir, "readback.json"), "--strict", "--max-age", "1000d"], { encoding: "utf8" });
-    const out = `${r.stdout}${r.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
-    assert.equal(r.status, 1, out);
-    assert.match(out, /Forms\/Card a readback entry is stale: Figma read it at 2026-10-01T12:00:00\.000Z, before the snap was measured at 2026-10-01T13:00:00\.000Z/);
-    assert.doesNotMatch(out, /Forms\/Button a readback entry/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-verify-");
+  const two = snap();
+  two.components.push({ ...two.components[0], name: "Card", title: "Forms/Card" });
+  writeFileSync(join(dir, "styles.json"), JSON.stringify(two));
+  writeFileSync(join(dir, "meta.json"), JSON.stringify({
+    measuredAt: "2026-10-01T11:00:00.000Z",
+    componentsMeasuredAt: { "Forms/Button": "2026-10-01T11:00:00.000Z", "Forms/Card": "2026-10-01T13:00:00.000Z" },
+  }));
+  const button = readback(MATCHING).components["Forms/Button"];
+  const card = { ...button, nodeId: "3:4", variants: { a: { ...MATCHING, readAt: READ_AT, checksum: readbackChecksum("3:4", "a", { ...MATCHING, readAt: READ_AT }) } } };
+  writeFileSync(join(dir, "readback.json"), JSON.stringify({ version: 1, components: { "Forms/Button": button, "Forms/Card": card } }));
+  const r = runCliSync(["verify", "--snap", join(dir, "styles.json"), "--readback", join(dir, "readback.json"), "--strict", "--max-age", "1000d"]);
+  const { out } = r;
+  assert.equal(r.status, 1, out);
+  assert.match(out, /Forms\/Card a readback entry is stale: Figma read it at 2026-10-01T12:00:00\.000Z, before the snap was measured at 2026-10-01T13:00:00\.000Z/);
+  assert.doesNotMatch(out, /Forms\/Button a readback entry/);
 });
 
 test("verify CLI: a field bound to no variable though one has its value is named beside the score, and fails nothing", () => {

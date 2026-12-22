@@ -1,12 +1,14 @@
 // Connecting to an MCP server, Storybook's or Figma's, and saying why it
 // failed, or why a request to it did.
+//
+// The MCP SDK is imported only on the way to a server, never at the top of a
+// module: every command loads this one, and the SDK took about 80ms of a
+// `--version` or a `tokens` that connects to nothing. Its types cost nothing.
 
 import { STATUS_CODES } from "node:http";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { VERSION } from "./version.js";
 
 export type McpServer = "Storybook" | "Figma";
 
@@ -31,6 +33,21 @@ export function requestLimit(connectMs: number, requestMs?: number): number {
   return requestMs ?? Math.max(DEFAULT_REQUEST_TIMEOUT_MS, connectMs);
 }
 
+/** The parts of the SDK every connection needs. The SSE fallback's are loaded if it comes to that. */
+export async function loadMcpSdk() {
+  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+  ]);
+  return { Client, StreamableHTTPClientTransport };
+}
+
+/** An MCP client that says it is storysync, not yet connected. */
+export async function newClient(): Promise<Client> {
+  const { Client } = await loadMcpSdk();
+  return new Client({ name: "storysync", version: VERSION }, {});
+}
+
 /**
  * Connects `client` over Streamable HTTP, which addon-mcp and Figma serve,
  * falling back to the older SSE transport for a server that only has that.
@@ -44,6 +61,8 @@ export function requestLimit(connectMs: number, requestMs?: number): number {
  */
 export async function connectWithFallback(client: Client, url: URL, server: McpServer, timeoutMs?: number): Promise<void> {
   const options = timeoutMs ? { timeout: timeoutMs } : undefined;
+  // Outside the try, so that failing to load isn't reported as failing to connect.
+  const { StreamableHTTPClientTransport } = await loadMcpSdk();
   const fetch = await untimedFetch();
   let streamable: unknown;
   try {
@@ -53,6 +72,7 @@ export async function connectWithFallback(client: Client, url: URL, server: McpS
     streamable = err;
   }
   try {
+    const { SSEClientTransport } = await import("@modelcontextprotocol/sdk/client/sse.js");
     await client.connect(new SSEClientTransport(url, { fetch }), options);
   } catch (sse) {
     throw connectFailure(server, url, streamable, sse);
@@ -175,7 +195,8 @@ export function connectFailure(server: McpServer, url: URL, streamable: unknown,
 }
 
 /** Whether a request failed because its answer didn't come within the limit. */
-export function isRequestTimeout(err: unknown): boolean {
+export async function isRequestTimeout(err: unknown): Promise<boolean> {
+  const { ErrorCode, McpError } = await import("@modelcontextprotocol/sdk/types.js");
   return err instanceof McpError && err.code === ErrorCode.RequestTimeout;
 }
 

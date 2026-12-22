@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readColorsJs, readThemeCss, tailwindPalette } from "../palette.js";
+import { makeTempDir } from "./temp.js";
 
 test("palette: Tailwind 4's theme.css and Tailwind 3's colors.js, read as text, as #rrggbb by class name", () => {
   const v4 = readThemeCss("@theme default {\n  --color-slate-50: oklch(98.4% 0.003 247.858);\n  --color-slate-900: oklch(20.8% 0.042 265.755);\n  --color-black: #000;\n  --spacing: 0.25rem;\n}");
@@ -13,7 +13,7 @@ test("palette: Tailwind 4's theme.css and Tailwind 3's colors.js, read as text, 
 });
 
 test("palette: the project's nearest node_modules/tailwindcss, walking up; none, none", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-palette-"));
+  const dir = makeTempDir("storysync-palette-");
   assert.equal(tailwindPalette(join(dir, "app")).size, 0);
   mkdirSync(join(dir, "node_modules", "tailwindcss"), { recursive: true });
   writeFileSync(join(dir, "node_modules", "tailwindcss", "package.json"), "{}");

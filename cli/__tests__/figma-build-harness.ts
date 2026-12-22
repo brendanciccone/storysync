@@ -2,8 +2,7 @@
 // directory, its calls run in the mock Figma, and the built layers read
 // back as the browser measures boxes, to set against snap's facts.
 
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { asciiJson, callSum } from "../checksum.js";
 import { runFigmaCode } from "../figma-code.js";
@@ -12,6 +11,7 @@ import { parentKey } from "../tree-types.js";
 import type { Box, FigmaPlan, PlanCall, TreeNode } from "../tree-types.js";
 import { MockFigma, TREE_FIXTURES_DIR, fixtureVariants, measureFromTrees } from "./mock-figma.js";
 import type { MockFigmaOptions, MockRun, NodeView, TreeFixture } from "./mock-figma.js";
+import { makeTempDir } from "./temp.js";
 
 export { SHADCN_TOKENS } from "./shadcn-tokens.js";
 
@@ -53,7 +53,7 @@ export interface Coded {
  * names and `tokens` as tokens.json, and runs figma code over it.
  */
 export async function codeFor(snap: object, options: Partial<FigmaCodeOptions> = {}, tokens?: object): Promise<Coded> {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-figma-code-"));
+  const dir = makeTempDir("storysync-figma-code-");
   const snapPath = join(dir, "snaps", "styles.json");
   mkdirSync(dirname(snapPath), { recursive: true });
   writeFileSync(snapPath, JSON.stringify(snap, null, 2));

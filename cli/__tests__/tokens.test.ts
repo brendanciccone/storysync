@@ -1,26 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { tmpdir } from "node:os";
 import { extractTokens, detectTokenSource, compareTokens, hasDrift, readTokenBaseline, baselineCommand, parseTokenSource, tokenColorToHex, lengthToPx, resolveTailwindCssRefs, TOKEN_SOURCES, baseDefaults, withoutRepeatedDefault } from "../tokens.js";
 import type { TokenBaseline, TokenExtractionResult } from "../tokens.js";
 import { variablesFromTokens } from "../figma-tokens.js";
+import { makeTempDir, makeTempProject } from "./temp.js";
 
-function makeProject(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-test-"));
-  for (const [path, content] of Object.entries(files)) {
-    const full = join(dir, path);
-    const parent = dirname(full);
-    if (parent !== dir) mkdirSync(parent, { recursive: true });
-    writeFileSync(full, content);
-  }
-  return dir;
-}
-
-function cleanup(dir: string) {
-  rmSync(dir, { recursive: true, force: true });
-}
+const makeProject = (files: Record<string, string>) => makeTempProject("storysync-test-", files);
 
 // --- --source ---
 
@@ -54,14 +41,12 @@ test("CSS: captures last declaration without trailing semicolon", () => {
   const dir = makeProject({
     "styles.css": `:root { --color-primary: #3b82f6; --color-secondary: #ef4444 }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.ok(colors, "should have colors collection");
-    const names = colors!.tokens.map((t) => t.name);
-    assert.ok(names.includes("color/primary"), "should capture --color-primary");
-    assert.ok(names.includes("color/secondary"), "should capture --color-secondary even without trailing semicolon");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.ok(colors, "should have colors collection");
+  const names = colors!.tokens.map((t) => t.name);
+  assert.ok(names.includes("color/primary"), "should capture --color-primary");
+  assert.ok(names.includes("color/secondary"), "should capture --color-secondary even without trailing semicolon");
 });
 
 test("CSS: resolves chained var() references", () => {
@@ -72,12 +57,10 @@ test("CSS: resolves chained var() references", () => {
       --color-primary: var(--brand-blue);
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    const primary = colors!.tokens.find((t) => t.name === "color/primary");
-    assert.equal(primary?.value, "#3b82f6", "chained var() should resolve to final value");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  const primary = colors!.tokens.find((t) => t.name === "color/primary");
+  assert.equal(primary?.value, "#3b82f6", "chained var() should resolve to final value");
 });
 
 test("CSS: var() with fallback uses fallback when reference is missing", () => {
@@ -86,12 +69,10 @@ test("CSS: var() with fallback uses fallback when reference is missing", () => {
       --color-primary: var(--undefined-var, #ff0000);
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    const primary = colors!.tokens.find((t) => t.name === "color/primary");
-    assert.equal(primary?.value, "#ff0000", "should fall back when var is undefined");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  const primary = colors!.tokens.find((t) => t.name === "color/primary");
+  assert.equal(primary?.value, "#ff0000", "should fall back when var is undefined");
 });
 
 test("CSS: --text-* with rem value categorized as typography", () => {
@@ -101,16 +82,14 @@ test("CSS: --text-* with rem value categorized as typography", () => {
       --text-lg: 1.125rem;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const typography = result.collections.find((c) => c.category === "typography");
-    assert.ok(typography, "should have typography collection");
-    const names = typography!.tokens.map((t) => t.name);
-    assert.ok(names.includes("text/sm"), "--text-sm should be typography");
-    assert.ok(names.includes("text/lg"), "--text-lg should be typography");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors, undefined, "no color collection should be created");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const typography = result.collections.find((c) => c.category === "typography");
+  assert.ok(typography, "should have typography collection");
+  const names = typography!.tokens.map((t) => t.name);
+  assert.ok(names.includes("text/sm"), "--text-sm should be typography");
+  assert.ok(names.includes("text/lg"), "--text-lg should be typography");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors, undefined, "no color collection should be created");
 });
 
 test("CSS: --text-* with hex value categorized as colors", () => {
@@ -120,13 +99,11 @@ test("CSS: --text-* with hex value categorized as colors", () => {
       --text-secondary: #666666;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.ok(colors, "should have colors collection");
-    const names = colors!.tokens.map((t) => t.name);
-    assert.ok(names.includes("text/primary"), "--text-primary should be color");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.ok(colors, "should have colors collection");
+  const names = colors!.tokens.map((t) => t.name);
+  assert.ok(names.includes("text/primary"), "--text-primary should be color");
 });
 
 test("CSS: values in any CSS color function are colors, not uncategorized", () => {
@@ -143,16 +120,14 @@ test("CSS: values in any CSS color function are colors, not uncategorized", () =
       --brand-hwb: hwb(120 20% 30%);
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.deepEqual(colors?.tokens.map((t) => t.name).sort(), [
-      "brand", "brand/hwb", "brand/lab", "brand/lch", "brand/oklab", "brand/p3",
-    ]);
-    // Kept as written: --check compares against the source, diff converts.
-    assert.equal(colors?.tokens.find((t) => t.name === "brand/p3")?.value, "color(display-p3 1 0 0)");
-    assert.equal(result.warnings.filter((w) => w.startsWith("Uncategorized")).length, 0, result.warnings.join("\n"));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.deepEqual(colors?.tokens.map((t) => t.name).sort(), [
+    "brand", "brand/hwb", "brand/lab", "brand/lch", "brand/oklab", "brand/p3",
+  ]);
+  // Kept as written: --check compares against the source, diff converts.
+  assert.equal(colors?.tokens.find((t) => t.name === "brand/p3")?.value, "color(display-p3 1 0 0)");
+  assert.equal(result.warnings.filter((w) => w.startsWith("Uncategorized")).length, 0, result.warnings.join("\n"));
 });
 
 test("CSS: bare HSL channels with decimals are colors, as shadcn/ui writes them", () => {
@@ -165,16 +140,14 @@ test("CSS: bare HSL channels with decimals are colors, as shadcn/ui writes them"
       --sidebar-ring: 217.2 91.2% 59.8% / 0.5;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value]), [
-      ["sidebar/background", "0 0% 98%"],
-      ["sidebar/primary", "240 5.9% 10%"],
-      ["sidebar/ring", "217.2 91.2% 59.8% / 0.5"],
-    ]);
-    assert.deepEqual(result.warnings, []);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value]), [
+    ["sidebar/background", "0 0% 98%"],
+    ["sidebar/primary", "240 5.9% 10%"],
+    ["sidebar/ring", "217.2 91.2% 59.8% / 0.5"],
+  ]);
+  assert.deepEqual(result.warnings, []);
 });
 
 test("tokenColorToHex: reads bare HSL channels as hsl(), and anything colorToHex reads", () => {
@@ -195,11 +168,9 @@ test("CSS: cycle in var() references doesn't loop forever", () => {
       --color-b: var(--color-a);
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    // Should complete without hanging — values may be the original var() string
-    assert.ok(Array.isArray(result.collections));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  // Should complete without hanging — values may be the original var() string
+  assert.ok(Array.isArray(result.collections));
 });
 
 test("CSS: standard prefixes categorized correctly", () => {
@@ -212,15 +183,13 @@ test("CSS: standard prefixes categorized correctly", () => {
       --font-size-base: 1rem;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    const cats = new Set(result.collections.map((c) => c.category));
-    assert.ok(cats.has("colors"));
-    assert.ok(cats.has("spacing"));
-    assert.ok(cats.has("radius"));
-    assert.ok(cats.has("shadows"));
-    assert.ok(cats.has("typography"));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  const cats = new Set(result.collections.map((c) => c.category));
+  assert.ok(cats.has("colors"));
+  assert.ok(cats.has("spacing"));
+  assert.ok(cats.has("radius"));
+  assert.ok(cats.has("shadows"));
+  assert.ok(cats.has("typography"));
 });
 
 // --- Tailwind extraction ---
@@ -238,15 +207,13 @@ test("Tailwind: extracts colors from theme.extend", () => {
       }
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.ok(colors, "should have colors collection");
-    const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
-    assert.equal(map.get("primary/500"), "#3b82f6");
-    assert.equal(map.get("primary/600"), "#2563eb");
-    assert.equal(map.get("danger"), "#ef4444");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.ok(colors, "should have colors collection");
+  const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
+  assert.equal(map.get("primary/500"), "#3b82f6");
+  assert.equal(map.get("primary/600"), "#2563eb");
+  assert.equal(map.get("danger"), "#ef4444");
 });
 
 test("Tailwind: extracts spacing and borderRadius", () => {
@@ -260,13 +227,11 @@ test("Tailwind: extracts spacing and borderRadius", () => {
       }
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const spacing = result.collections.find((c) => c.category === "spacing");
-    const radius = result.collections.find((c) => c.category === "radius");
-    assert.equal(spacing?.tokens.length, 2);
-    assert.equal(radius?.tokens.length, 2);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const spacing = result.collections.find((c) => c.category === "spacing");
+  const radius = result.collections.find((c) => c.category === "radius");
+  assert.equal(spacing?.tokens.length, 2);
+  assert.equal(radius?.tokens.length, 2);
 });
 
 test("Tailwind: skips theme() and require() dynamic calls but emits warning", () => {
@@ -282,14 +247,12 @@ test("Tailwind: skips theme() and require() dynamic calls but emits warning", ()
       }
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
-    assert.equal(map.has("primary"), false, "dynamic theme() call should be skipped");
-    assert.equal(map.get("secondary"), "#ff0000");
-    assert.ok(result.warnings.some((w) => w.includes("primary")), "should warn about skipped dynamic value");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
+  assert.equal(map.has("primary"), false, "dynamic theme() call should be skipped");
+  assert.equal(map.get("secondary"), "#ff0000");
+  assert.ok(result.warnings.some((w) => w.includes("primary")), "should warn about skipped dynamic value");
 });
 
 test("Tailwind: a commented-out key is not a token, so a baseline of the config checks clean", () => {
@@ -308,11 +271,9 @@ test("Tailwind: a commented-out key is not a token, so a baseline of the config 
       },
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    assert.deepEqual(result.collections.map((c) => c.tokens.map((t) => [t.name, t.value])), [[["primary", "#0000ff"], ["secondary", "#00ff00"]]]);
-    assert.equal(hasDrift(compareTokens(baselineOf(result), extractTokens(dir, "tailwind"))), false);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  assert.deepEqual(result.collections.map((c) => c.tokens.map((t) => [t.name, t.value])), [[["primary", "#0000ff"], ["secondary", "#00ff00"]]]);
+  assert.equal(hasDrift(compareTokens(baselineOf(result), extractTokens(dir, "tailwind"))), false);
 });
 
 test("Tailwind: a commented-out block is not read in place of the real one, and strings keep their slashes", () => {
@@ -332,22 +293,18 @@ test("Tailwind: a commented-out block is not read in place of the real one, and 
       },
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const tokens = (category: string) => result.collections.find((c) => c.category === category)?.tokens.map((t) => [t.name, t.value]);
-    assert.deepEqual(tokens("colors"), [["primary", "#0000ff"], ["secondary", "#00ff00"]]);
-    assert.deepEqual(tokens("shadows"), [["glow", "0 0 4px url('https://x.test/a')"]]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const tokens = (category: string) => result.collections.find((c) => c.category === category)?.tokens.map((t) => [t.name, t.value]);
+  assert.deepEqual(tokens("colors"), [["primary", "#0000ff"], ["secondary", "#00ff00"]]);
+  assert.deepEqual(tokens("shadows"), [["glow", "0 0 4px url('https://x.test/a')"]]);
 });
 
 test("Theme file: a commented-out key is not a token", () => {
   const dir = makeProject({
     "src/theme.ts": `export const colors = {\n  // primary: "#ff0000",\n  primary: "#0000ff", /* accent: "#00ff00", */\n};\n`,
   });
-  try {
-    const result = extractTokens(dir, "theme");
-    assert.deepEqual(result.collections.map((c) => c.tokens.map((t) => [t.name, t.value])), [[["primary", "#0000ff"]]]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "theme");
+  assert.deepEqual(result.collections.map((c) => c.tokens.map((t) => [t.name, t.value])), [[["primary", "#0000ff"]]]);
 });
 
 test("CSS: a commented-out custom property is not a token, and doesn't override the real one", () => {
@@ -358,13 +315,11 @@ test("CSS: a commented-out custom property is not a token, and doesn't override 
       --font-body: "Inter /* not a comment */", sans-serif;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]), [
-      ["colors", [["color/primary", "#0000ff"]]],
-      ["typography", [["font/body", `"Inter /* not a comment */", sans-serif`]]],
-    ]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]), [
+    ["colors", [["color/primary", "#0000ff"]]],
+    ["typography", [["font/body", `"Inter /* not a comment */", sans-serif`]]],
+  ]);
 });
 
 // --- Tailwind + CSS var resolution (shadcn/ui pattern) ---
@@ -388,15 +343,13 @@ test("Tailwind: resolves hsl(var(--name)) refs against :root in globals.css", ()
       --primary: 221.2 83.2% 53.3%;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
-    assert.equal(map.get("background"), "hsl(0 0% 100%)");
-    assert.equal(map.get("foreground"), "hsl(222.2 84% 4.9%)");
-    assert.equal(map.get("primary"), "hsl(221.2 83.2% 53.3%)");
-    assert.ok(result.warnings.some((w) => w.includes("Resolved CSS variable")));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  const map = new Map(colors!.tokens.map((t) => [t.name, t.value]));
+  assert.equal(map.get("background"), "hsl(0 0% 100%)");
+  assert.equal(map.get("foreground"), "hsl(222.2 84% 4.9%)");
+  assert.equal(map.get("primary"), "hsl(221.2 83.2% 53.3%)");
+  assert.ok(result.warnings.some((w) => w.includes("Resolved CSS variable")));
 });
 
 test("Tailwind: strips <alpha-value> placeholder", () => {
@@ -406,11 +359,9 @@ test("Tailwind: strips <alpha-value> placeholder", () => {
     }`,
     "app/globals.css": `:root { --background: 0 0% 100%; }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors!.tokens[0].value, "hsl(0 0% 100%)");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors!.tokens[0].value, "hsl(0 0% 100%)");
 });
 
 test("Tailwind: var() ref with no matching CSS uses fallback", () => {
@@ -420,11 +371,9 @@ test("Tailwind: var() ref with no matching CSS uses fallback", () => {
     }`,
     "app/globals.css": `:root { --other: 0 0% 100%; }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors!.tokens[0].value, "hsl(200 50% 50%)");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors!.tokens[0].value, "hsl(200 50% 50%)");
 });
 
 test("Tailwind: nested CSS var refs resolve transitively", () => {
@@ -437,11 +386,9 @@ test("Tailwind: nested CSS var refs resolve transitively", () => {
       --blue-500: 221 83% 53%;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors!.tokens[0].value, "hsl(221 83% 53%)");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors!.tokens[0].value, "hsl(221 83% 53%)");
 });
 
 test("Tailwind: literal values pass through unchanged when no CSS file present", () => {
@@ -450,12 +397,10 @@ test("Tailwind: literal values pass through unchanged when no CSS file present",
       theme: { extend: { colors: { primary: '#3b82f6' } } }
     }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors!.tokens[0].value, "#3b82f6");
-    assert.ok(!result.warnings.some((w) => w.includes("Resolved CSS variable")));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors!.tokens[0].value, "#3b82f6");
+  assert.ok(!result.warnings.some((w) => w.includes("Resolved CSS variable")));
 });
 
 test("Tailwind: var() with no match and no fallback stays as raw var()", () => {
@@ -465,11 +410,9 @@ test("Tailwind: var() with no match and no fallback stays as raw var()", () => {
     }`,
     "app/globals.css": `:root { --other: 0 0% 100%; }`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.equal(colors!.tokens[0].value, "hsl(var(--missing))");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.equal(colors!.tokens[0].value, "hsl(var(--missing))");
 });
 
 // --- Source detection ---
@@ -478,32 +421,26 @@ test("detectTokenSource: finds tailwind config", () => {
   const dir = makeProject({
     "tailwind.config.ts": `export default { theme: { extend: { colors: { brand: "#ff0000" } } } }`,
   });
-  try {
-    const source = detectTokenSource(dir);
-    assert.equal(source?.type, "tailwind");
-  } finally { cleanup(dir); }
+  const source = detectTokenSource(dir);
+  assert.equal(source?.type, "tailwind");
 });
 
 test("detectTokenSource: finds CSS custom properties", () => {
   const dir = makeProject({
     "src/styles.css": `:root { --color-primary: #3b82f6; }`,
   });
-  try {
-    const source = detectTokenSource(dir);
-    assert.equal(source?.type, "css");
-  } finally { cleanup(dir); }
+  const source = detectTokenSource(dir);
+  assert.equal(source?.type, "css");
 });
 
 test("detectTokenSource: a directory linked to from inside itself is walked once, not once a link at each depth", () => {
   // Ten links of src to itself were over 100,000 walks of it, each reading
   // its CSS again: 7 seconds to detect, 29 to extract.
   const dir = makeProject({ "src/styles.css": `:root { --color-primary: #3b82f6; }` });
-  try {
-    for (let i = 0; i < 10; i++) symlinkSync(".", join(dir, "src", `self${i}`));
-    const started = Date.now();
-    assert.equal(detectTokenSource(dir)?.type, "css");
-    assert.ok(Date.now() - started < 1000, `${Date.now() - started}ms`);
-  } finally { cleanup(dir); }
+  for (let i = 0; i < 10; i++) symlinkSync(".", join(dir, "src", `self${i}`));
+  const started = Date.now();
+  assert.equal(detectTokenSource(dir)?.type, "css");
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started}ms`);
 });
 
 test("detectTokenSource: a directory a deep link reaches first is still walked from its own place", () => {
@@ -511,17 +448,13 @@ test("detectTokenSource: a directory a deep link reaches first is still walked f
   // src/a/b/c/link at depth 4, too deep for its files: skipped as seen
   // when styles was walked, the project's one stylesheet would be missed.
   const dir = makeProject({ "styles/z/one/two/three/four/vars.css": `:root { --color-primary: #3b82f6; }`, "src/a/b/c/.keep": "" });
-  try {
-    symlinkSync(join(dir, "styles", "z"), join(dir, "src", "a", "b", "c", "link"));
-    assert.equal(detectTokenSource(dir)?.path, join(dir, "styles/z/one/two/three/four/vars.css"));
-  } finally { cleanup(dir); }
+  symlinkSync(join(dir, "styles", "z"), join(dir, "src", "a", "b", "c", "link"));
+  assert.equal(detectTokenSource(dir)?.path, join(dir, "styles/z/one/two/three/four/vars.css"));
 });
 
 test("detectTokenSource: returns null when nothing found", () => {
   const dir = makeProject({ "README.md": "# nothing here" });
-  try {
-    assert.equal(detectTokenSource(dir), null);
-  } finally { cleanup(dir); }
+  assert.equal(detectTokenSource(dir), null);
 });
 
 // --- Tailwind v4 @theme ---
@@ -551,30 +484,28 @@ test("Tailwind v4: a CSS-first project's @theme is its token source, read by nam
   --tracking-tightest: -0.075em;
 }`,
   });
-  try {
-    const detected = detectTokenSource(dir);
-    assert.equal(detected?.type, "tailwind");
-    assert.equal(detected?.path, join(dir, "src/app.css"));
-    for (const result of [extractTokens(dir), extractTokens(dir, "tailwind")]) {
-      assert.equal(result.source, "tailwind");
-      assert.equal(result.sourcePath, join(dir, "src/app.css"));
-      assert.deepEqual(tokenTable(result), [
-        ["colors", [["brand/500", "oklch(62.3% 0.214 259.815)"], ["card/foreground", "#0a0a0a"]]],
-        ["spacing", [["DEFAULT", "0.25rem"], ["18", "4.5rem"]]],
-        ["typography", [
-          ["text/hero", "3.5rem"],
-          ["font/display", `"Satoshi", sans-serif`],
-          ["font/weight/heavy", "850"],
-          ["leading/snug", "1.375"],
-          ["tracking/tightest", "-0.075em"],
-        ]],
-        ["radius", [["card", "0.75rem"]]],
-        ["shadows", [["soft", "0 2px 8px rgb(0 0 0 / 0.1)"]]],
-      ]);
-      assert.equal(result.collections[0].tokens[0].hex, "#2b7fff");
-      assert.deepEqual(result.warnings, []);
-    }
-  } finally { cleanup(dir); }
+  const detected = detectTokenSource(dir);
+  assert.equal(detected?.type, "tailwind");
+  assert.equal(detected?.path, join(dir, "src/app.css"));
+  for (const result of [extractTokens(dir), extractTokens(dir, "tailwind")]) {
+    assert.equal(result.source, "tailwind");
+    assert.equal(result.sourcePath, join(dir, "src/app.css"));
+    assert.deepEqual(tokenTable(result), [
+      ["colors", [["brand/500", "oklch(62.3% 0.214 259.815)"], ["card/foreground", "#0a0a0a"]]],
+      ["spacing", [["DEFAULT", "0.25rem"], ["18", "4.5rem"]]],
+      ["typography", [
+        ["text/hero", "3.5rem"],
+        ["font/display", `"Satoshi", sans-serif`],
+        ["font/weight/heavy", "850"],
+        ["leading/snug", "1.375"],
+        ["tracking/tightest", "-0.075em"],
+      ]],
+      ["radius", [["card", "0.75rem"]]],
+      ["shadows", [["soft", "0 2px 8px rgb(0 0 0 / 0.1)"]]],
+    ]);
+    assert.equal(result.collections[0].tokens[0].hex, "#2b7fff");
+    assert.deepEqual(result.warnings, []);
+  }
 });
 
 test("Tailwind v4: var() resolves against the theme, :root and Tailwind's own theme", () => {
@@ -607,32 +538,30 @@ test("Tailwind v4: var() resolves against the theme, :root and Tailwind's own th
   --font-sans: ui-sans-serif, system-ui, sans-serif;
 }`,
   });
-  try {
-    // :root stays the detected source, so a project like this keeps the
-    // tokens it had; --source tailwind reads its @theme.
-    assert.equal(detectTokenSource(dir)?.type, "css");
-    const result = extractTokens(dir, "tailwind");
-    assert.deepEqual(tokenTable(result), [
-      ["colors", [
-        ["background", "oklch(1 0 0)"],
-        ["primary", "oklch(62.3% 0.214 259.815)"],
-        ["accent", "#3b82f6"],
-        ["brand", "#3b82f6"],
-        // Kept as written, as a Tailwind config's unresolved var() is.
-        ["link", "var(--nowhere)"],
-      ]],
-      ["radius", [["sm", "calc(0.625rem - 4px)"], ["lg", "0.625rem"]]],
-    ]);
-    // Tailwind's defaults resolve references but aren't the project's tokens.
-    assert.equal(result.collections.flatMap((c) => c.tokens).some((t) => t.name.includes("blue") || t.name.includes("sans")), false);
-    // --source css reads :root's colors, not @theme's, and its radius with
-    // the scale @theme builds from it.
-    assert.deepEqual(tokenTable(extractTokens(dir, "css")), [
-      ["colors", [["background", "oklch(1 0 0)"]]],
-      // --radius is lg, so it isn't made a variable of its own as DEFAULT.
-      ["radius", [["sm", "calc(0.625rem - 4px)"], ["lg", "0.625rem"]]],
-    ]);
-  } finally { cleanup(dir); }
+  // :root stays the detected source, so a project like this keeps the
+  // tokens it had; --source tailwind reads its @theme.
+  assert.equal(detectTokenSource(dir)?.type, "css");
+  const result = extractTokens(dir, "tailwind");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [
+      ["background", "oklch(1 0 0)"],
+      ["primary", "oklch(62.3% 0.214 259.815)"],
+      ["accent", "#3b82f6"],
+      ["brand", "#3b82f6"],
+      // Kept as written, as a Tailwind config's unresolved var() is.
+      ["link", "var(--nowhere)"],
+    ]],
+    ["radius", [["sm", "calc(0.625rem - 4px)"], ["lg", "0.625rem"]]],
+  ]);
+  // Tailwind's defaults resolve references but aren't the project's tokens.
+  assert.equal(result.collections.flatMap((c) => c.tokens).some((t) => t.name.includes("blue") || t.name.includes("sans")), false);
+  // --source css reads :root's colors, not @theme's, and its radius with
+  // the scale @theme builds from it.
+  assert.deepEqual(tokenTable(extractTokens(dir, "css")), [
+    ["colors", [["background", "oklch(1 0 0)"]]],
+    // --radius is lg, so it isn't made a variable of its own as DEFAULT.
+    ["radius", [["sm", "calc(0.625rem - 4px)"], ["lg", "0.625rem"]]],
+  ]);
 });
 
 test("Tailwind v4: initial removes a variable or a namespace, and nested rules and other namespaces aren't tokens", () => {
@@ -657,18 +586,16 @@ test("Tailwind v4: initial removes a variable or a namespace, and nested rules a
   --color-brand: #3b82f6;
 }`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.deepEqual(tokenTable(result), [
-      ["colors", [["brand", "#3b82f6"]]],
-      ["spacing", [["4", "1rem"]]],
-    ]);
-    assert.deepEqual(result.warnings, [
-      "Uncategorized: --breakpoint-3xl: 120rem",
-      "Uncategorized: --text-shadow-glow: 0 0 4px #ff0000",
-      "Uncategorized: --animate-wiggle: wiggle 1s ease-in-out infinite",
-    ]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["brand", "#3b82f6"]]],
+    ["spacing", [["4", "1rem"]]],
+  ]);
+  assert.deepEqual(result.warnings, [
+    "Uncategorized: --breakpoint-3xl: 120rem",
+    "Uncategorized: --text-shadow-glow: 0 0 4px #ff0000",
+    "Uncategorized: --animate-wiggle: wiggle 1s ease-in-out infinite",
+  ]);
 });
 
 test("Tailwind v4: a tailwind.config still comes first, and an @theme only in a comment isn't one", () => {
@@ -676,16 +603,12 @@ test("Tailwind v4: a tailwind.config still comes first, and an @theme only in a 
     "tailwind.config.js": `module.exports = { theme: { extend: { colors: { brand: "#ff0000" } } } }`,
     "src/app.css": `@theme { --color-brand: #0000ff; }`,
   });
-  try {
-    assert.equal(detectTokenSource(dir)?.path, join(dir, "tailwind.config.js"));
-    assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", [["brand", "#ff0000"]]]]);
-  } finally { cleanup(dir); }
+  assert.equal(detectTokenSource(dir)?.path, join(dir, "tailwind.config.js"));
+  assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", [["brand", "#ff0000"]]]]);
 
   const commented = makeProject({ "src/app.css": `@import "tailwindcss";\n/* @theme { --color-brand: #0000ff; } */\n` });
-  try {
-    assert.equal(detectTokenSource(commented), null);
-    assert.deepEqual(extractTokens(commented, "tailwind").warnings, ["No tailwind.config or CSS @theme block found"]);
-  } finally { cleanup(commented); }
+  assert.equal(detectTokenSource(commented), null);
+  assert.deepEqual(extractTokens(commented, "tailwind").warnings, ["No tailwind.config or CSS @theme block found"]);
 });
 
 // --- Color hex ---
@@ -703,20 +626,18 @@ test("hex: each color token carries its sRGB hex next to the value as written", 
       --spacing-4: 1rem;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens]), [
-      ["colors", [
-        { name: "brand", value: "oklch(63.7% 0.237 25.331)", hex: "#fb2c36" },
-        { name: "background", value: "0 0% 100%", hex: "#ffffff" },
-        { name: "ring", value: "oklch(63.7% 0.237 25.331 / 50%)", hex: "#fb2c3680" },
-        // Nothing to convert: no hex, rather than a guess.
-        { name: "color/text", value: "currentColor" },
-        { name: "color/link", value: "var(--nowhere)" },
-      ]],
-      ["spacing", [{ name: "spacing/4", value: "1rem", px: 16 }]],
-    ]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens]), [
+    ["colors", [
+      { name: "brand", value: "oklch(63.7% 0.237 25.331)", hex: "#fb2c36" },
+      { name: "background", value: "0 0% 100%", hex: "#ffffff" },
+      { name: "ring", value: "oklch(63.7% 0.237 25.331 / 50%)", hex: "#fb2c3680" },
+      // Nothing to convert: no hex, rather than a guess.
+      { name: "color/text", value: "currentColor" },
+      { name: "color/link", value: "var(--nowhere)" },
+    ]],
+    ["spacing", [{ name: "spacing/4", value: "1rem", px: 16 }]],
+  ]);
 });
 
 test("hex: a Tailwind color resolved from :root carries the hex of what it resolved to", () => {
@@ -724,39 +645,33 @@ test("hex: a Tailwind color resolved from :root carries the hex of what it resol
     "tailwind.config.ts": `export default { theme: { extend: { colors: { background: "hsl(var(--background))", brand: { 500: "#3B82F6" } } } } }`,
     "app/globals.css": `:root { --background: 222.2 84% 4.9%; }`,
   });
-  try {
-    const colors = extractTokens(dir).collections.find((c) => c.category === "colors");
-    assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value, t.hex]), [
-      ["background", "hsl(222.2 84% 4.9%)", "#020817"],
-      ["brand/500", "#3B82F6", "#3b82f6"],
-    ]);
-  } finally { cleanup(dir); }
+  const colors = extractTokens(dir).collections.find((c) => c.category === "colors");
+  assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value, t.hex]), [
+    ["background", "hsl(222.2 84% 4.9%)", "#020817"],
+    ["brand/500", "#3B82F6", "#3b82f6"],
+  ]);
 });
 
 test("hex: --check compares the value, so a baseline written before hex checks clean", () => {
   const dir = makeProject({ "styles.css": `:root { --brand: oklch(63.7% 0.237 25.331); }` });
-  try {
-    const current = extractTokens(dir);
-    assert.equal(current.collections[0].tokens[0].hex, "#fb2c36");
-    const old = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map(({ name, value }) => ({ name, value })) })) });
-    assert.equal(hasDrift(compareTokens(old, current)), false);
-    // And a hex that differs, as a later color conversion fix might make it, is not drift.
-    const shifted = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map((t) => ({ ...t, hex: "#fb2c37" })) })) });
-    assert.equal(hasDrift(compareTokens(shifted, current)), false);
-  } finally { cleanup(dir); }
+  const current = extractTokens(dir);
+  assert.equal(current.collections[0].tokens[0].hex, "#fb2c36");
+  const old = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map(({ name, value }) => ({ name, value })) })) });
+  assert.equal(hasDrift(compareTokens(old, current)), false);
+  // And a hex that differs, as a later color conversion fix might make it, is not drift.
+  const shifted = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map((t) => ({ ...t, hex: "#fb2c37" })) })) });
+  assert.equal(hasDrift(compareTokens(shifted, current)), false);
 });
 
 test("hex: a color whose :root value holds a var() gets the hex of what it resolves to, its value kept as written", () => {
   // :root resolves a var() only when it is the whole value, so this one had
   // no hex, and diff compared `hsl(var(--brand))` with Figma's as text.
   const dir = makeProject({ "styles.css": `:root { --brand: 210 40% 50%; --ring: hsl(var(--brand) / 50%); }` });
-  try {
-    const colors = extractTokens(dir).collections.find((c) => c.category === "colors");
-    assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value, t.hex]), [
-      ["brand", "210 40% 50%", tokenColorToHex("hsl(210 40% 50%)")],
-      ["ring", "hsl(var(--brand) / 50%)", tokenColorToHex("hsl(210 40% 50% / 50%)")],
-    ]);
-  } finally { cleanup(dir); }
+  const colors = extractTokens(dir).collections.find((c) => c.category === "colors");
+  assert.deepEqual(colors?.tokens.map((t) => [t.name, t.value, t.hex]), [
+    ["brand", "210 40% 50%", tokenColorToHex("hsl(210 40% 50%)")],
+    ["ring", "hsl(var(--brand) / 50%)", tokenColorToHex("hsl(210 40% 50% / 50%)")],
+  ]);
 });
 
 // --- Bare scale names and shadcn/ui v4 ---
@@ -773,15 +688,13 @@ test("CSS: a bare --radius, --spacing or --shadow is its category's DEFAULT, not
       --radius-card: 0.75rem;
     }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    assert.deepEqual(tokenTable(result), [
-      ["spacing", [["DEFAULT", "0.25rem"]]],
-      ["radius", [["DEFAULT", "0.5rem"], ["radius/card", "0.75rem"]]],
-      ["shadows", [["DEFAULT", "0 1px 2px rgb(0 0 0 / 0.05)"]]],
-    ]);
-    assert.deepEqual(result.warnings, []);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  assert.deepEqual(tokenTable(result), [
+    ["spacing", [["DEFAULT", "0.25rem"]]],
+    ["radius", [["DEFAULT", "0.5rem"], ["radius/card", "0.75rem"]]],
+    ["shadows", [["DEFAULT", "0 1px 2px rgb(0 0 0 / 0.05)"]]],
+  ]);
+  assert.deepEqual(result.warnings, []);
 });
 
 /** shadcn/ui's v4 globals.css, cut down: @theme inline points at :root. */
@@ -817,57 +730,55 @@ test("CSS: shadcn/ui v4 gives :root's colors and radius, and the radius scale @t
   // xl to. @theme's colors point at :root's and aren't read twice; its
   // fonts don't resolve from any stylesheet, so a warning names them.
   const dir = makeProject({ "app/globals.css": SHADCN_V4_GLOBALS });
-  try {
-    assert.equal(detectTokenSource(dir)?.type, "css");
-    const auto = extractTokens(dir);
-    assert.deepEqual(extractTokens(dir, "css"), auto);
-    assert.equal(auto.source, "css");
-    assert.deepEqual(auto.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.hex ?? t.px])]), [
-      ["colors", [["primary", "oklch(0.205 0 0)", "#171717"], ["background", "oklch(1 0 0)", "#ffffff"]]],
-      ["radius", [
-        ["sm", "calc(0.625rem - 4px)", 6],
-        ["md", "calc(0.625rem - 2px)", 8],
-        ["lg", "0.625rem", 10],
-        ["xl", "calc(0.625rem + 4px)", 14],
-      ]],
-    ]);
-    // --source tailwind would find them unresolved too, so it isn't offered.
-    assert.deepEqual(auto.warnings, [
-      "Unresolved: not read from @theme, since a var() in them doesn't resolve: typography font/sans (--font-sans is set only in terms of itself), font/mono (--font-geist-mono isn't set in :root or @theme)",
-    ]);
-    // The .dark block's background is the token's dark value; primary,
-    // which .dark leaves alone, has none.
-    assert.deepEqual(auto.modes, ["Light", "Dark"]);
-    assert.deepEqual(auto.collections[0].tokens.map((t) => [t.name, t.dark]), [
-      ["primary", undefined],
-      ["background", { value: "oklch(0.145 0 0)", hex: "#0a0a0a" }],
-    ]);
+  assert.equal(detectTokenSource(dir)?.type, "css");
+  const auto = extractTokens(dir);
+  assert.deepEqual(extractTokens(dir, "css"), auto);
+  assert.equal(auto.source, "css");
+  assert.deepEqual(auto.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.hex ?? t.px])]), [
+    ["colors", [["primary", "oklch(0.205 0 0)", "#171717"], ["background", "oklch(1 0 0)", "#ffffff"]]],
+    ["radius", [
+      ["sm", "calc(0.625rem - 4px)", 6],
+      ["md", "calc(0.625rem - 2px)", 8],
+      ["lg", "0.625rem", 10],
+      ["xl", "calc(0.625rem + 4px)", 14],
+    ]],
+  ]);
+  // --source tailwind would find them unresolved too, so it isn't offered.
+  assert.deepEqual(auto.warnings, [
+    "Unresolved: not read from @theme, since a var() in them doesn't resolve: typography font/sans (--font-sans is set only in terms of itself), font/mono (--font-geist-mono isn't set in :root or @theme)",
+  ]);
+  // The .dark block's background is the token's dark value; primary,
+  // which .dark leaves alone, has none.
+  assert.deepEqual(auto.modes, ["Light", "Dark"]);
+  assert.deepEqual(auto.collections[0].tokens.map((t) => [t.name, t.dark]), [
+    ["primary", undefined],
+    ["background", { value: "oklch(0.145 0 0)", hex: "#0a0a0a" }],
+  ]);
 
-    // A baseline from before lists the colors alone, so it sees the radius
-    // as added once, and nothing changed or removed.
-    const colorsOnly = baselineOf({ ...auto, collections: auto.collections.filter((c) => c.category === "colors") });
-    const upgraded = compareTokens(colorsOnly, auto);
-    assert.deepEqual(upgraded.added.map((a) => [a.category, a.tokens.map((t) => t.name)]), [["radius", ["sm", "md", "lg", "xl"]]]);
-    assert.deepEqual([upgraded.removed, upgraded.changed], [[], []]);
+  // A baseline from before lists the colors alone, so it sees the radius
+  // as added once, and nothing changed or removed.
+  const colorsOnly = baselineOf({ ...auto, collections: auto.collections.filter((c) => c.category === "colors") });
+  const upgraded = compareTokens(colorsOnly, auto);
+  assert.deepEqual(upgraded.added.map((a) => [a.category, a.tokens.map((t) => t.name)]), [["radius", ["sm", "md", "lg", "xl"]]]);
+  assert.deepEqual([upgraded.removed, upgraded.changed], [[], []]);
 
-    // A baseline from before holds the DEFAULT that repeats lg: it checks clean.
-    const withDefault = (from: TokenExtractionResult, value: string, px: number) => ({
-      ...from, collections: from.collections.map((c) => (c.category === "radius" ? { ...c, tokens: [{ name: "DEFAULT", value, px }, ...c.tokens] } : c)),
-    });
-    const before = baselineOf(withDefault(auto, "0.625rem", 10));
-    assert.equal(hasDrift(compareTokens(before, auto)), false);
+  // A baseline from before holds the DEFAULT that repeats lg: it checks clean.
+  const withDefault = (from: TokenExtractionResult, value: string, px: number) => ({
+    ...from, collections: from.collections.map((c) => (c.category === "radius" ? { ...c, tokens: [{ name: "DEFAULT", value, px }, ...c.tokens] } : c)),
+  });
+  const before = baselineOf(withDefault(auto, "0.625rem", 10));
+  assert.equal(hasDrift(compareTokens(before, auto)), false);
 
-    // And a changed --radius is drift on every radius, that baseline's included.
-    const baseline = baselineOf(auto);
-    writeFileSync(join(dir, "app/globals.css"), SHADCN_V4_GLOBALS.replace("--radius: 0.625rem", "--radius: 0.5rem"));
-    assert.deepEqual(compareTokens(before, extractTokens(dir)).changed.map((c) => c.token), ["sm", "md", "lg", "xl"]);
-    assert.deepEqual(compareTokens(baseline, extractTokens(dir)).changed.map((c) => [c.token, c.to]), [
-      ["sm", "calc(0.5rem - 4px)"],
-      ["md", "calc(0.5rem - 2px)"],
-      ["lg", "0.5rem"],
-      ["xl", "calc(0.5rem + 4px)"],
-    ]);
-  } finally { cleanup(dir); }
+  // And a changed --radius is drift on every radius, that baseline's included.
+  const baseline = baselineOf(auto);
+  writeFileSync(join(dir, "app/globals.css"), SHADCN_V4_GLOBALS.replace("--radius: 0.625rem", "--radius: 0.5rem"));
+  assert.deepEqual(compareTokens(before, extractTokens(dir)).changed.map((c) => c.token), ["sm", "md", "lg", "xl"]);
+  assert.deepEqual(compareTokens(baseline, extractTokens(dir)).changed.map((c) => [c.token, c.to]), [
+    ["sm", "calc(0.5rem - 4px)"],
+    ["md", "calc(0.5rem - 2px)"],
+    ["lg", "0.5rem"],
+    ["xl", "calc(0.5rem + 4px)"],
+  ]);
 });
 
 test("CSS: only @theme variables built from :root are read through it, and :root's own declaration wins", () => {
@@ -889,19 +800,17 @@ test("CSS: only @theme variables built from :root are read through it, and :root
   --shadow-color: rgb(0 0 0 / 0.1);
 }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    assert.deepEqual(tokenTable(result), [
-      ["colors", [["shadow/color", "rgb(0 0 0 / 0.1)"]]],
-      // Through another @theme variable counts.
-      ["spacing", [["space/unit", "4px"], ["DEFAULT", "4px"]]],
-      ["radius", [["DEFAULT", "8px"], ["radius/md", "6px"], ["xs", "calc(calc(8px - 4px) / 2)"], ["sm", "calc(8px - 4px)"]]],
-      ["shadows", [["soft", "0 2px 4px rgb(0 0 0 / 0.1)"]]],
-    ]);
-    assert.deepEqual(result.warnings, [
-      "Not read from @theme, since they aren't built from :root's variables: radius card, pill; colors brand. Pass --source tailwind to read @theme instead",
-    ]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["shadow/color", "rgb(0 0 0 / 0.1)"]]],
+    // Through another @theme variable counts.
+    ["spacing", [["space/unit", "4px"], ["DEFAULT", "4px"]]],
+    ["radius", [["DEFAULT", "8px"], ["radius/md", "6px"], ["xs", "calc(calc(8px - 4px) / 2)"], ["sm", "calc(8px - 4px)"]]],
+    ["shadows", [["soft", "0 2px 4px rgb(0 0 0 / 0.1)"]]],
+  ]);
+  assert.deepEqual(result.warnings, [
+    "Not read from @theme, since they aren't built from :root's variables: radius card, pill; colors brand. Pass --source tailwind to read @theme instead",
+  ]);
 });
 
 test("CSS: an @theme variable built from one both declare is worked out from :root's value", () => {
@@ -915,13 +824,11 @@ test("CSS: an @theme variable built from one both declare is worked out from :ro
 }
 :root { --radius: 0.5rem; }`,
   });
-  try {
-    const result = extractTokens(dir, "css");
-    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens]), [
-      ["radius", [{ name: "DEFAULT", value: "0.5rem", px: 8 }, { name: "sm", value: "calc(0.5rem - 4px)", px: 4 }]],
-    ]);
-    assert.deepEqual(result.warnings, []);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "css");
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens]), [
+    ["radius", [{ name: "DEFAULT", value: "0.5rem", px: 8 }, { name: "sm", value: "calc(0.5rem - 4px)", px: 4 }]],
+  ]);
+  assert.deepEqual(result.warnings, []);
 });
 
 test("CSS: a :root for the dark color scheme doesn't override the light one", () => {
@@ -953,20 +860,18 @@ test("CSS: a :root for the dark color scheme doesn't override the light one", ()
 }
 `;
   const dir = makeProject({ "app/globals.css": globals });
-  try {
-    const light = [["colors", [["background", "#ffffff"], ["foreground", "#111111"]]]];
-    assert.deepEqual(tokenTable(extractTokens(dir)), light);
-    assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")).slice(0, 1), light);
-    assert.deepEqual(extractTokens(dir).warnings, [
-      "Unresolved: not read from @theme, since a var() in them doesn't resolve: typography font/sans (--font-geist-sans isn't set in :root or @theme), font/mono (--font-geist-mono isn't set in :root or @theme)",
-    ]);
-    // The dark scheme's :root is the dark theme, through @theme's var()s
-    // too; the `not` one is light, so it never reaches dark.
-    const dark = [["background", "#0a0a0a"], ["foreground", "#ededed"]];
-    for (const source of [undefined, "tailwind"] as const) {
-      assert.deepEqual(extractTokens(dir, source).collections[0].tokens.map((t) => [t.name, t.dark?.hex]), dark, String(source));
-    }
-  } finally { cleanup(dir); }
+  const light = [["colors", [["background", "#ffffff"], ["foreground", "#111111"]]]];
+  assert.deepEqual(tokenTable(extractTokens(dir)), light);
+  assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")).slice(0, 1), light);
+  assert.deepEqual(extractTokens(dir).warnings, [
+    "Unresolved: not read from @theme, since a var() in them doesn't resolve: typography font/sans (--font-geist-sans isn't set in :root or @theme), font/mono (--font-geist-mono isn't set in :root or @theme)",
+  ]);
+  // The dark scheme's :root is the dark theme, through @theme's var()s
+  // too; the `not` one is light, so it never reaches dark.
+  const dark = [["background", "#0a0a0a"], ["foreground", "#ededed"]];
+  for (const source of [undefined, "tailwind"] as const) {
+    assert.deepEqual(extractTokens(dir, source).collections[0].tokens.map((t) => [t.name, t.dark?.hex]), dark, String(source));
+  }
 
   // A Tailwind config resolves against the light :root too.
   const v3 = makeProject({
@@ -976,10 +881,8 @@ test("CSS: a :root for the dark color scheme doesn't override the light one", ()
   @media screen and (prefers-color-scheme: dark) { :root { --background: 0 0% 4%; } }
 }`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(v3)), [["colors", [["background", "hsl(0 0% 100%)"]]]]);
-    assert.deepEqual(extractTokens(v3).collections[0].tokens[0].dark, { value: "hsl(0 0% 4%)", hex: "#0a0a0a" });
-  } finally { cleanup(v3); }
+  assert.deepEqual(tokenTable(extractTokens(v3)), [["colors", [["background", "hsl(0 0% 100%)"]]]]);
+  assert.deepEqual(extractTokens(v3).collections[0].tokens[0].dark, { value: "hsl(0 0% 4%)", hex: "#0a0a0a" });
 });
 
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {
@@ -987,11 +890,9 @@ test("CSS: the warning naming what @theme declares beyond :root names a few of a
   const dir = makeProject({
     "app/globals.css": `@theme {\n${steps.map((n) => `  --color-brand-${n}: #3b82f6;`).join("\n")}\n}\n:root { --background: #ffffff; }`,
   });
-  try {
-    assert.deepEqual(extractTokens(dir).warnings, [
-      "Not read from @theme, since they aren't built from :root's variables: colors brand/100, brand/200, brand/300, brand/400, brand/500, brand/600 and 4 more. Pass --source tailwind to read @theme instead",
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(extractTokens(dir).warnings, [
+    "Not read from @theme, since they aren't built from :root's variables: colors brand/100, brand/200, brand/300, brand/400, brand/500, brand/600 and 4 more. Pass --source tailwind to read @theme instead",
+  ]);
 });
 
 test("order: tokens are listed as their source declares them, @theme's in its order and :root's in its", () => {
@@ -1007,10 +908,8 @@ test("order: tokens are listed as their source declares them, @theme's in its or
   --card: #000000;
 }`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")), [["colors", [["card", "#000000"], ["background", "#ffffff"]]]]);
-    assert.deepEqual(tokenTable(extractTokens(dir, "css")), [["colors", [["background", "#ffffff"], ["card", "#000000"]]]]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")), [["colors", [["card", "#000000"], ["background", "#ffffff"]]]]);
+  assert.deepEqual(tokenTable(extractTokens(dir, "css")), [["colors", [["background", "#ffffff"], ["card", "#000000"]]]]);
 });
 
 // --- px ---
@@ -1056,21 +955,19 @@ test("px: radius, spacing and font-size tokens carry their px; weights, ratios, 
   --color-brand: #3b82f6;
 }`,
   });
-  try {
-    assert.deepEqual(extractTokens(dir).collections.map((c) => [c.category, c.tokens]), [
-      ["colors", [{ name: "brand", value: "#3b82f6", hex: "#3b82f6" }]],
-      ["spacing", [{ name: "DEFAULT", value: "0.25rem", px: 4 }]],
-      ["typography", [
-        { name: "text/sm", value: "0.875rem", px: 14 },
-        { name: "font/weight/bold", value: "700" },
-        { name: "leading/snug", value: "1.375" },
-        { name: "tracking/tight", value: "-0.025em" },
-        { name: "font/display", value: `"Satoshi", sans-serif` },
-      ]],
-      ["radius", [{ name: "sm", value: "calc(0.625rem - 4px)", px: 6 }, { name: "base", value: "0.625rem", px: 10 }]],
-      ["shadows", [{ name: "soft", value: "0 2px 8px rgb(0 0 0 / 0.1)" }]],
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(extractTokens(dir).collections.map((c) => [c.category, c.tokens]), [
+    ["colors", [{ name: "brand", value: "#3b82f6", hex: "#3b82f6" }]],
+    ["spacing", [{ name: "DEFAULT", value: "0.25rem", px: 4 }]],
+    ["typography", [
+      { name: "text/sm", value: "0.875rem", px: 14 },
+      { name: "font/weight/bold", value: "700" },
+      { name: "leading/snug", value: "1.375" },
+      { name: "tracking/tight", value: "-0.025em" },
+      { name: "font/display", value: `"Satoshi", sans-serif` },
+    ]],
+    ["radius", [{ name: "sm", value: "calc(0.625rem - 4px)", px: 6 }, { name: "base", value: "0.625rem", px: 10 }]],
+    ["shadows", [{ name: "soft", value: "0 2px 8px rgb(0 0 0 / 0.1)" }]],
+  ]);
 });
 
 test("px: a Tailwind config's radius built on :root's --radius, as shadcn/ui v3 writes it, carries px", () => {
@@ -1078,39 +975,33 @@ test("px: a Tailwind config's radius built on :root's --radius, as shadcn/ui v3 
     "tailwind.config.ts": `export default { theme: { extend: { borderRadius: { lg: "var(--radius)", md: "calc(var(--radius) - 2px)", sm: "calc(var(--radius) - 4px)" } } } }`,
     "app/globals.css": `@layer base { :root { --background: 0 0% 100%; --radius: 0.5rem; } }`,
   });
-  try {
-    const radius = extractTokens(dir).collections.find((c) => c.category === "radius");
-    assert.deepEqual(radius?.tokens.map((t) => [t.name, t.value, t.px]), [
-      ["lg", "0.5rem", 8],
-      ["md", "calc(0.5rem - 2px)", 6],
-      ["sm", "calc(0.5rem - 4px)", 4],
-    ]);
-  } finally { cleanup(dir); }
+  const radius = extractTokens(dir).collections.find((c) => c.category === "radius");
+  assert.deepEqual(radius?.tokens.map((t) => [t.name, t.value, t.px]), [
+    ["lg", "0.5rem", 8],
+    ["md", "calc(0.5rem - 2px)", 6],
+    ["sm", "calc(0.5rem - 4px)", 4],
+  ]);
 });
 
 test("px: a :root value that holds a var() gets the px of what it resolves to, its value kept as written", () => {
   // --check compares the value, so resolving it would be drift on every
   // baseline that has it.
   const dir = makeProject({ "styles.css": `:root { --radius: 0.5rem; --radius-sm: calc(var(--radius) - 2px); }` });
-  try {
-    const radius = extractTokens(dir).collections.find((c) => c.category === "radius");
-    assert.deepEqual(radius?.tokens, [
-      { name: "DEFAULT", value: "0.5rem", px: 8 },
-      { name: "radius/sm", value: "calc(var(--radius) - 2px)", px: 6 },
-    ]);
-  } finally { cleanup(dir); }
+  const radius = extractTokens(dir).collections.find((c) => c.category === "radius");
+  assert.deepEqual(radius?.tokens, [
+    { name: "DEFAULT", value: "0.5rem", px: 8 },
+    { name: "radius/sm", value: "calc(var(--radius) - 2px)", px: 6 },
+  ]);
 });
 
 test("px: --check compares the value, so a baseline written before px checks clean", () => {
   const dir = makeProject({ "src/app.css": `@theme { --radius-sm: calc(0.625rem - 4px); --spacing: 0.25rem; }` });
-  try {
-    const current = extractTokens(dir);
-    assert.ok(current.collections.every((c) => c.tokens.every((t) => t.px !== undefined)));
-    const old = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map(({ name, value }) => ({ name, value })) })) });
-    assert.equal(hasDrift(compareTokens(old, current)), false);
-    const shifted = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map((t) => ({ ...t, px: 99 })) })) });
-    assert.equal(hasDrift(compareTokens(shifted, current)), false);
-  } finally { cleanup(dir); }
+  const current = extractTokens(dir);
+  assert.ok(current.collections.every((c) => c.tokens.every((t) => t.px !== undefined)));
+  const old = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map(({ name, value }) => ({ name, value })) })) });
+  assert.equal(hasDrift(compareTokens(old, current)), false);
+  const shifted = baselineOf({ ...current, collections: current.collections.map((c) => ({ ...c, tokens: c.tokens.map((t) => ({ ...t, px: 99 })) })) });
+  assert.equal(hasDrift(compareTokens(shifted, current)), false);
 });
 
 // --- Unresolved var() ---
@@ -1127,23 +1018,19 @@ test("unresolved: a token whose var() didn't resolve is named in a warning, sayi
   --color-brand: #3b82f6;
 }`,
   });
-  try {
-    const result = extractTokens(theme);
-    assert.deepEqual(result.warnings, [
-      "Unresolved: typography font/sans = var(--font-sans) (--font-sans is set only in terms of itself)",
-      "Unresolved: typography font/mono = var(--font-geist-mono) (--font-geist-mono isn't set in :root or @theme)",
-      "Unresolved: radius card = calc(var(--radius) + 2px) (--radius isn't set in :root or @theme)",
-    ]);
-    // Kept as written, with no px to guess at.
-    assert.deepEqual(result.collections.find((c) => c.category === "radius")?.tokens, [{ name: "card", value: "calc(var(--radius) + 2px)" }]);
-  } finally { cleanup(theme); }
+  const result = extractTokens(theme);
+  assert.deepEqual(result.warnings, [
+    "Unresolved: typography font/sans = var(--font-sans) (--font-sans is set only in terms of itself)",
+    "Unresolved: typography font/mono = var(--font-geist-mono) (--font-geist-mono isn't set in :root or @theme)",
+    "Unresolved: radius card = calc(var(--radius) + 2px) (--radius isn't set in :root or @theme)",
+  ]);
+  // Kept as written, with no px to guess at.
+  assert.deepEqual(result.collections.find((c) => c.category === "radius")?.tokens, [{ name: "card", value: "calc(var(--radius) + 2px)" }]);
 
   const config = makeProject({ "tailwind.config.ts": `export default { theme: { extend: { colors: { brand: "hsl(var(--brand))", plain: "#ffffff" } } } }` });
-  try {
-    assert.deepEqual(extractTokens(config).warnings, [
-      "Unresolved: colors brand = hsl(var(--brand)) (--brand isn't set in :root)",
-    ]);
-  } finally { cleanup(config); }
+  assert.deepEqual(extractTokens(config).warnings, [
+    "Unresolved: colors brand = hsl(var(--brand)) (--brand isn't set in :root)",
+  ]);
 });
 
 test("unresolved: the warning tells a loop from a variable set only in terms of itself, and says where it looked", () => {
@@ -1159,25 +1046,21 @@ test("unresolved: the warning tells a loop from a variable set only in terms of 
   --font-g: var(--font-unset, Inter);
 }`,
   });
-  try {
-    assert.deepEqual(extractTokens(css, "css").warnings, [
-      "Unresolved: typography font/a = var(--font-a) (--font-a is in a loop of var() references)",
-      "Unresolved: typography font/b = var(--font-a) (--font-a is in a loop of var() references)",
-      "Unresolved: typography font/c = var(--font-c) (--font-c is set only in terms of itself)",
-      "Unresolved: typography font/d = calc(var(--font-d) + 1px) (--font-d is set in terms of itself)",
-      "Unresolved: typography font/e = var(--font-runtime) (--font-runtime isn't set in :root)",
-      // A fallback that doesn't resolve either: both are named.
-      "Unresolved: typography font/f = var(--font-unset, var(--font-runtime)) (--font-unset isn't set in :root; --font-runtime isn't set in :root)",
-    ]);
-  } finally { cleanup(css); }
+  assert.deepEqual(extractTokens(css, "css").warnings, [
+    "Unresolved: typography font/a = var(--font-a) (--font-a is in a loop of var() references)",
+    "Unresolved: typography font/b = var(--font-a) (--font-a is in a loop of var() references)",
+    "Unresolved: typography font/c = var(--font-c) (--font-c is set only in terms of itself)",
+    "Unresolved: typography font/d = calc(var(--font-d) + 1px) (--font-d is set in terms of itself)",
+    "Unresolved: typography font/e = var(--font-runtime) (--font-runtime isn't set in :root)",
+    // A fallback that doesn't resolve either: both are named.
+    "Unresolved: typography font/f = var(--font-unset, var(--font-runtime)) (--font-unset isn't set in :root; --font-runtime isn't set in :root)",
+  ]);
 
   // A theme file's tokens aren't resolved against any stylesheet.
   const theme = makeProject({ "src/theme.ts": `export const colors = { brand: "var(--brand)" };` });
-  try {
-    assert.deepEqual(extractTokens(theme, "theme").warnings, [
-      "Unresolved: colors brand = var(--brand) (--brand isn't set in the theme file)",
-    ]);
-  } finally { cleanup(theme); }
+  assert.deepEqual(extractTokens(theme, "theme").warnings, [
+    "Unresolved: colors brand = var(--brand) (--brand isn't set in the theme file)",
+  ]);
 });
 
 // --- :root in a selector list ---
@@ -1237,34 +1120,32 @@ test("Tailwind: :root's variables are read from a selector list such as `:root, 
 }
 `,
   });
-  try {
-    const result = extractTokens(dir);
-    const hex = (v: string) => tokenColorToHex(v);
-    assert.deepEqual(asJson(result.collections.map((c) => [c.category, c.tokens])), [
-      ["colors", [
-        { name: "ink/strong", value: "hsl(220 20% 12%)", group: "ink", hex: hex("hsl(220 20% 12%)") },
-        { name: "ink/soft", value: "hsl(220 10% 40%)", group: "ink", hex: hex("hsl(220 10% 40%)") },
-        { name: "paper/base", value: "hsl(0 0% 100%)", group: "paper", hex: "#ffffff" },
-        { name: "paper/raised/top", value: "hsl(40 30% 97%)", group: "paper/raised", hex: hex("hsl(40 30% 97%)") },
-        // A var() chain resolves to the default theme's value.
-        { name: "accent", value: "hsl(210 90% 45%)", hex: hex("hsl(210 90% 45%)") },
-        { name: "scrim", value: "hsla(220 20% 12% / 60%)", hex: hex("hsla(220 20% 12% / 60%)") },
-      ]],
-      ["radius", [{ name: "lg", value: "0.625rem", px: 10 }, { name: "md", value: "calc(0.625rem - 3px)", px: 7 }]],
-      // Each size's tuple gives its line height and weight, as `--text-*--line-height` and the like would.
-      ["typography", [
-        { name: "tiny", value: "0.6875rem", px: 11 }, { name: "body", value: "0.9375rem", px: 15 },
-        { name: "font/weight/body", value: "450" }, { name: "leading/tiny", value: "1rem", px: 16 }, { name: "leading/body", value: "1.4rem", px: 22.4 },
-      ]],
-    ]);
-    assert.ok(!result.warnings.some((w) => w.startsWith("Unresolved:")), result.warnings.join("\n"));
+  const result = extractTokens(dir);
+  const hex = (v: string) => tokenColorToHex(v);
+  assert.deepEqual(asJson(result.collections.map((c) => [c.category, c.tokens])), [
+    ["colors", [
+      { name: "ink/strong", value: "hsl(220 20% 12%)", group: "ink", hex: hex("hsl(220 20% 12%)") },
+      { name: "ink/soft", value: "hsl(220 10% 40%)", group: "ink", hex: hex("hsl(220 10% 40%)") },
+      { name: "paper/base", value: "hsl(0 0% 100%)", group: "paper", hex: "#ffffff" },
+      { name: "paper/raised/top", value: "hsl(40 30% 97%)", group: "paper/raised", hex: hex("hsl(40 30% 97%)") },
+      // A var() chain resolves to the default theme's value.
+      { name: "accent", value: "hsl(210 90% 45%)", hex: hex("hsl(210 90% 45%)") },
+      { name: "scrim", value: "hsla(220 20% 12% / 60%)", hex: hex("hsla(220 20% 12% / 60%)") },
+    ]],
+    ["radius", [{ name: "lg", value: "0.625rem", px: 10 }, { name: "md", value: "calc(0.625rem - 3px)", px: 7 }]],
+    // Each size's tuple gives its line height and weight, as `--text-*--line-height` and the like would.
+    ["typography", [
+      { name: "tiny", value: "0.6875rem", px: 11 }, { name: "body", value: "0.9375rem", px: 15 },
+      { name: "font/weight/body", value: "450" }, { name: "leading/tiny", value: "1rem", px: 16 }, { name: "leading/body", value: "1.4rem", px: 22.4 },
+    ]],
+  ]);
+  assert.ok(!result.warnings.some((w) => w.startsWith("Unresolved:")), result.warnings.join("\n"));
 
-    // CSS mode reads the same list, and not the theme classes.
-    const css = new Map(extractTokens(dir, "css").collections.flatMap((c) => c.tokens.map((t) => [t.name, t.value])));
-    assert.equal(css.get("ink/strong"), "220 20% 12%");
-    assert.equal(css.get("paper/base"), "0 0% 100%");
-    assert.equal(css.get("accent"), "210 90% 45%");
-  } finally { cleanup(dir); }
+  // CSS mode reads the same list, and not the theme classes.
+  const css = new Map(extractTokens(dir, "css").collections.flatMap((c) => c.tokens.map((t) => [t.name, t.value])));
+  assert.equal(css.get("ink/strong"), "220 20% 12%");
+  assert.equal(css.get("paper/base"), "0 0% 100%");
+  assert.equal(css.get("accent"), "210 90% 45%");
 });
 
 test("CSS: a rule counts when its selector list holds a bare :root, not when it scopes :root to a theme, nests in one, or is the dark scheme's", () => {
@@ -1287,19 +1168,15 @@ test("CSS: a rule counts when its selector list holds a bare :root, not when it 
 :root { --color-border: #dddddd; }
 `,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(dir, "css")), [
-      ["colors", [["color/surface", "#fafafa"], ["color/text", "#222222"], ["color/accent", "#3355ff"], ["color/border", "#dddddd"]]],
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(tokenTable(extractTokens(dir, "css")), [
+    ["colors", [["color/surface", "#fafafa"], ["color/text", "#222222"], ["color/accent", "#3355ff"], ["color/border", "#dddddd"]]],
+  ]);
 });
 
 test("CSS: html:root, *:root and :root:root are :root, as earlier versions read them, and html alone isn't", () => {
   const alone = makeProject({ "src/app.css": `html:root { --color-ink: #111111; --radius: 4px; }` });
-  try {
-    assert.deepEqual(detectTokenSource(alone), { type: "css", path: join(alone, "src", "app.css") });
-    assert.deepEqual(tokenTable(extractTokens(alone)), [["colors", [["color/ink", "#111111"]]], ["radius", [["DEFAULT", "4px"]]]]);
-  } finally { cleanup(alone); }
+  assert.deepEqual(detectTokenSource(alone), { type: "css", path: join(alone, "src", "app.css") });
+  assert.deepEqual(tokenTable(extractTokens(alone)), [["colors", [["color/ink", "#111111"]]], ["radius", [["DEFAULT", "4px"]]]]);
 
   const mixed = makeProject({
     "src/app.css": `:root { --color-paper: #ffffff; }
@@ -1308,11 +1185,9 @@ html { --color-rule: #222222; }
 *:root, .light { --color-link: #0000ee; }
 :root:root { --color-mark: #ffff00; }`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(mixed, "css")), [
-      ["colors", [["color/paper", "#ffffff"], ["color/ink", "#111111"], ["color/link", "#0000ee"], ["color/mark", "#ffff00"]]],
-    ]);
-  } finally { cleanup(mixed); }
+  assert.deepEqual(tokenTable(extractTokens(mixed, "css")), [
+    ["colors", [["color/paper", "#ffffff"], ["color/ink", "#111111"], ["color/link", "#0000ee"], ["color/mark", "#ffff00"]]],
+  ]);
 });
 
 test("CSS: Tailwind v4's compiled :root, :host theme in a build is not the project's :root", () => {
@@ -1344,26 +1219,20 @@ test("CSS: Tailwind v4's compiled :root, :host theme in a build is not the proje
 }`;
   const minified = compiled.replace(/\s*\n\s*/g, "").replace(/, /g, ",").replace(/ \{/g, "{");
   const plain = makeProject({ "app/globals.css": globals });
-  try {
-    const expected = extractTokens(plain);
-    assert.deepEqual(tokenTable(expected), [
-      ["colors", [["background", "oklch(1 0 0)"]]],
-      ["radius", [["DEFAULT", "0.625rem"], ["sm", "calc(0.625rem - 4px)"]]],
-    ]);
-    for (const [path, css] of [["storybook-static/assets/iframe-abc.css", compiled], ["src/output.css", minified]]) {
-      const built = makeProject({ "app/globals.css": globals, [path]: css });
-      try {
-        assert.deepEqual(tokenTable(extractTokens(built)), tokenTable(expected), path);
-        assert.deepEqual(tokenTable(extractTokens(built, "css")), tokenTable(expected), path);
-      } finally { cleanup(built); }
-    }
-  } finally { cleanup(plain); }
+  const expected = extractTokens(plain);
+  assert.deepEqual(tokenTable(expected), [
+    ["colors", [["background", "oklch(1 0 0)"]]],
+    ["radius", [["DEFAULT", "0.625rem"], ["sm", "calc(0.625rem - 4px)"]]],
+  ]);
+  for (const [path, css] of [["storybook-static/assets/iframe-abc.css", compiled], ["src/output.css", minified]]) {
+    const built = makeProject({ "app/globals.css": globals, [path]: css });
+    assert.deepEqual(tokenTable(extractTokens(built)), tokenTable(expected), path);
+    assert.deepEqual(tokenTable(extractTokens(built, "css")), tokenTable(expected), path);
+  }
 
   // A :root, :host list a project writes itself, outside those layers, is read.
   const own = makeProject({ "src/app.css": `:root, :host { --color-ink: #111111; }\n@layer theme { :root { --color-paper: #ffffff; } }` });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(own)), [["colors", [["color/ink", "#111111"], ["color/paper", "#ffffff"]]]]);
-  } finally { cleanup(own); }
+  assert.deepEqual(tokenTable(extractTokens(own)), [["colors", [["color/ink", "#111111"], ["color/paper", "#ffffff"]]]]);
 });
 
 test("CSS: a .min.css is read as earlier versions read it, without its selector lists, and a Storybook build not at all", () => {
@@ -1379,13 +1248,11 @@ test("CSS: a .min.css is read as earlier versions read it, without its selector 
     "public/vendor/kit.min.css": `:root,[data-kit-theme=light]{--kit-blue:#0d6efd}:root{--color-line:#dddddd}`,
     "src/themes.css": `:root, .light { --color-ink: #111111; }`,
   });
-  try {
-    for (const source of [undefined, "css"] as const) {
-      assert.deepEqual(tokenTable(extractTokens(dir, source)), [
-        ["colors", [["color/brand", "#ff0000"], ["color/ink", "#111111"], ["color/line", "#dddddd"]]],
-      ]);
-    }
-  } finally { cleanup(dir); }
+  for (const source of [undefined, "css"] as const) {
+    assert.deepEqual(tokenTable(extractTokens(dir, source)), [
+      ["colors", [["color/brand", "#ff0000"], ["color/ink", "#111111"], ["color/line", "#dddddd"]]],
+    ]);
+  }
 });
 
 test("CSS: an escaped quote in a class name, or a bare backtick, hides no :root rule after it", () => {
@@ -1401,34 +1268,26 @@ test("CSS: an escaped quote in a class name, or a bare backtick, hides no :root 
 :root { --color-link: #0000ee; }
 .odd\\{name, :root { --color-mark: #ffff00; }`,
   });
-  try {
-    assert.deepEqual(detectTokenSource(dir)?.type, "css");
-    assert.deepEqual(tokenTable(extractTokens(dir)), [
-      ["colors", [["color/ink", "#111111"], ["color/paper", "#ffffff"], ["color/link", "#0000ee"], ["color/mark", "#ffff00"]]],
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(detectTokenSource(dir)?.type, "css");
+  assert.deepEqual(tokenTable(extractTokens(dir)), [
+    ["colors", [["color/ink", "#111111"], ["color/paper", "#ffffff"], ["color/link", "#0000ee"], ["color/mark", "#ffff00"]]],
+  ]);
 });
 
 test("detectTokenSource: a stylesheet whose :root is only in a selector list is CSS, after @theme and a theme file", () => {
   // `.light, :root {` was read already, as it ends in `:root {`.
   const listed = `:root, .light { --color-brand: #ff0000; }`;
   const alone = makeProject({ "src/vars.css": listed });
-  try {
-    assert.deepEqual(detectTokenSource(alone), { type: "css", path: join(alone, "src", "vars.css") });
-    assert.deepEqual(tokenTable(extractTokens(alone)), [["colors", [["color/brand", "#ff0000"]]]]);
-  } finally { cleanup(alone); }
+  assert.deepEqual(detectTokenSource(alone), { type: "css", path: join(alone, "src", "vars.css") });
+  assert.deepEqual(tokenTable(extractTokens(alone)), [["colors", [["color/brand", "#ff0000"]]]]);
 
   // storysync read no such list before, so a project with @theme or a theme
   // file keeps the source, and the baseline, it had.
   const v4 = makeProject({ "src/app.css": `@theme { --color-brand: #0000ff; }`, "src/vars.css": listed });
-  try {
-    assert.equal(detectTokenSource(v4)?.type, "tailwind");
-    assert.deepEqual(tokenTable(extractTokens(v4)), [["colors", [["brand", "#0000ff"]]]]);
-  } finally { cleanup(v4); }
+  assert.equal(detectTokenSource(v4)?.type, "tailwind");
+  assert.deepEqual(tokenTable(extractTokens(v4)), [["colors", [["brand", "#0000ff"]]]]);
   const themed = makeProject({ "src/tokens.ts": `export const colors = { brand: "#00ff00" };`, "src/vars.css": listed });
-  try {
-    assert.equal(detectTokenSource(themed)?.type, "theme");
-  } finally { cleanup(themed); }
+  assert.equal(detectTokenSource(themed)?.type, "theme");
 });
 
 // --- var() fallbacks ---
@@ -1468,11 +1327,9 @@ test("Tailwind: a var() with an empty fallback and nothing set stays as written,
     "tailwind.config.js": `module.exports = { theme: { extend: { colors: { haze: "var(--haze,)", ink: "var(--ink)" } } } }`,
     "src/app.css": `:root { --ink: #111111; }`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.deepEqual(tokenTable(result), [["colors", [["haze", "var(--haze,)"], ["ink", "#111111"]]]]);
-    assert.ok(result.warnings.includes("Unresolved: colors haze = var(--haze,) (--haze isn't set in :root)"), result.warnings.join("\n"));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [["colors", [["haze", "var(--haze,)"], ["ink", "#111111"]]]]);
+  assert.ok(result.warnings.includes("Unresolved: colors haze = var(--haze,) (--haze isn't set in :root)"), result.warnings.join("\n"));
 });
 
 test("Tailwind and CSS: a var() whose fallback holds parentheses resolves, so the color gets its hex", () => {
@@ -1484,12 +1341,10 @@ test("Tailwind and CSS: a var() whose fallback holds parentheses resolves, so th
   --color-rule: var(--vendor-edge, rgb(0 0 0));
 }`,
   });
-  try {
-    assert.deepEqual(asJson(extractTokens(dir).collections[0].tokens), [{ name: "edge", value: "#c0c0c0", hex: "#c0c0c0" }]);
-    // CSS mode keeps a value with a var() as written, and gives its hex.
-    const rule = extractTokens(dir, "css").collections[0].tokens.find((t) => t.name === "color/rule");
-    assert.deepEqual(rule, { name: "color/rule", value: "var(--vendor-edge, rgb(0 0 0))", hex: "#c0c0c0" });
-  } finally { cleanup(dir); }
+  assert.deepEqual(asJson(extractTokens(dir).collections[0].tokens), [{ name: "edge", value: "#c0c0c0", hex: "#c0c0c0" }]);
+  // CSS mode keeps a value with a var() as written, and gives its hex.
+  const rule = extractTokens(dir, "css").collections[0].tokens.find((t) => t.name === "color/rule");
+  assert.deepEqual(rule, { name: "color/rule", value: "var(--vendor-edge, rgb(0 0 0))", hex: "#c0c0c0" });
 });
 
 // --- Template literals ---
@@ -1510,19 +1365,17 @@ export default {
 };`,
     "src/app.css": `:root { --corner: 0.75rem; }`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.deepEqual(asJson(result.collections.map((c) => [c.category, c.tokens])), [
-      ["colors", [{ name: "brand", value: "#0f62fe", hex: "#0f62fe" }]],
-      ["radius", [{ name: "lg", value: "0.75rem", px: 12 }, { name: "md", value: "calc(0.75rem - 2px)", px: 10 }]],
-      ["typography", [{ name: "lead", value: "1.125rem", px: 18 }, { name: "leading/lead", value: "1.6" }]],
-    ]);
-    for (const warning of [
-      "Skipped dynamic value: colors tint = `${\"#0f62fe\"}33`",
-      "Skipped dynamic value: borderRadius xl = `${base * 3}px`",
-      "Skipped dynamic value: fontSize huge = `${base}rem`",
-    ]) assert.ok(result.warnings.includes(warning), `${warning}\n${result.warnings.join("\n")}`);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.deepEqual(asJson(result.collections.map((c) => [c.category, c.tokens])), [
+    ["colors", [{ name: "brand", value: "#0f62fe", hex: "#0f62fe" }]],
+    ["radius", [{ name: "lg", value: "0.75rem", px: 12 }, { name: "md", value: "calc(0.75rem - 2px)", px: 10 }]],
+    ["typography", [{ name: "lead", value: "1.125rem", px: 18 }, { name: "leading/lead", value: "1.6" }]],
+  ]);
+  for (const warning of [
+    "Skipped dynamic value: colors tint = `${\"#0f62fe\"}33`",
+    "Skipped dynamic value: borderRadius xl = `${base * 3}px`",
+    "Skipped dynamic value: fontSize huge = `${base}rem`",
+  ]) assert.ok(result.warnings.includes(warning), `${warning}\n${result.warnings.join("\n")}`);
 });
 
 // --- Tailwind config file names ---
@@ -1532,12 +1385,10 @@ test("detectTokenSource: finds tailwind.config.mts and .cts after every source e
   const config = `export default { theme: { extend: { colors: { brand: "#ff0000" } } } }`;
   for (const name of ["tailwind.config.mts", "tailwind.config.cts"]) {
     const alone = makeProject({ [name]: config });
-    try {
-      assert.deepEqual(detectTokenSource(alone), { type: "tailwind", path: join(alone, name) });
-      const result = extractTokens(alone);
-      assert.deepEqual(tokenTable(result), [["colors", [["brand", "#ff0000"]]]]);
-      assert.deepEqual(result.warnings, []);
-    } finally { cleanup(alone); }
+    assert.deepEqual(detectTokenSource(alone), { type: "tailwind", path: join(alone, name) });
+    const result = extractTokens(alone);
+    assert.deepEqual(tokenTable(result), [["colors", [["brand", "#ff0000"]]]]);
+    assert.deepEqual(result.warnings, []);
 
     // A project that has a source an earlier version read keeps it, and
     // its baseline, and is told of the config. --source tailwind reads it.
@@ -1548,30 +1399,24 @@ test("detectTokenSource: finds tailwind.config.mts and .cts after every source e
     ];
     for (const [files, type, path] of earlier) {
       const dir = makeProject({ [name]: config, ...files });
-      try {
-        assert.deepEqual(detectTokenSource(dir), { type, path: join(dir, path) });
-        assert.ok(extractTokens(dir).warnings.includes(
-          `Read ${join(dir, path)}, as earlier versions of storysync did, rather than ${join(dir, name)}, which they didn't find. Pass --source tailwind to read the config`,
-        ));
-        assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")), [["colors", [["brand", "#ff0000"]]]]);
-      } finally { cleanup(dir); }
+      assert.deepEqual(detectTokenSource(dir), { type, path: join(dir, path) });
+      assert.ok(extractTokens(dir).warnings.includes(
+        `Read ${join(dir, path)}, as earlier versions of storysync did, rather than ${join(dir, name)}, which they didn't find. Pass --source tailwind to read the config`,
+      ));
+      assert.deepEqual(tokenTable(extractTokens(dir, "tailwind")), [["colors", [["brand", "#ff0000"]]]]);
     }
 
     // One ahead of a stylesheet no earlier version read.
     const listed = makeProject({ [name]: config, "src/app.css": `:root, .light { --color-brand: #000000; }` });
-    try {
-      assert.deepEqual(detectTokenSource(listed), { type: "tailwind", path: join(listed, name) });
-    } finally { cleanup(listed); }
+    assert.deepEqual(detectTokenSource(listed), { type: "tailwind", path: join(listed, name) });
   }
 
   const both = makeProject({
     "tailwind.config.mts": `export default { theme: { extend: { colors: { brand: "#ff0000" } } } }`,
     "tailwind.config.ts": `export default { theme: { extend: { colors: { brand: "#00ff00" } } } }`,
   });
-  try {
-    assert.equal(detectTokenSource(both)?.path, join(both, "tailwind.config.ts"));
-    assert.equal(extractTokens(both, "tailwind").sourcePath, join(both, "tailwind.config.ts"));
-  } finally { cleanup(both); }
+  assert.equal(detectTokenSource(both)?.path, join(both, "tailwind.config.ts"));
+  assert.equal(extractTokens(both, "tailwind").sourcePath, join(both, "tailwind.config.ts"));
 });
 
 // --- Presets, re-exports and wrappers ---
@@ -1595,14 +1440,12 @@ test("Tailwind: a preset in a relative file is read as the config is, and the co
 };`,
     "src/app.css": `:root { --surface: 0 0% 98%; --card-radius: 12px; }`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.deepEqual(tokenTable(result), [
-      ["colors", [["surface", "hsl(0 0% 98%)"], ["accent", "#ff5500"]]],
-      ["radius", [["card", "12px"]]],
-    ]);
-    assert.ok(!result.warnings.some((w) => w.includes("statically") || w.includes("Unresolved")), result.warnings.join("\n"));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["surface", "hsl(0 0% 98%)"], ["accent", "#ff5500"]]],
+    ["radius", [["card", "12px"]]],
+  ]);
+  assert.ok(!result.warnings.some((w) => w.includes("statically") || w.includes("Unresolved")), result.warnings.join("\n"));
 });
 
 test("Tailwind: a config's theme key replaces a preset's, and every extend adds to it, as Tailwind merges them", () => {
@@ -1625,9 +1468,7 @@ test("Tailwind: a config's theme key replaces a preset's, and every extend adds 
       "tailwind.config.js": `module.exports = { presets: [require("./preset.js")], ${theme} };`,
       "preset.js": preset,
     });
-    try {
-      assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", colors], ["spacing", [["gutter", "1rem"]]]], theme);
-    } finally { cleanup(dir); }
+    assert.deepEqual(tokenTable(extractTokens(dir)), [["colors", colors], ["spacing", [["gutter", "1rem"]]]], theme);
   }
 
   // A later preset's theme key replaces an earlier one's.
@@ -1636,9 +1477,7 @@ test("Tailwind: a config's theme key replaces a preset's, and every extend adds 
     "preset.js": preset,
     "later.js": `module.exports = { theme: { colors: { paper: "#ffffff" } } };`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(two)), [["colors", [["paper", "#ffffff"], ["glow", "#ff00ff"]]], ["spacing", [["gutter", "1rem"]]]]);
-  } finally { cleanup(two); }
+  assert.deepEqual(tokenTable(extractTokens(two)), [["colors", [["paper", "#ffffff"], ["glow", "#ff00ff"]]], ["spacing", [["gutter", "1rem"]]]]);
 });
 
 test("Tailwind: a preset declared above the config in its own file leaves the config's theme its own", () => {
@@ -1655,11 +1494,9 @@ module.exports = {
   theme: { extend: { colors: { ink: "#bbbbbb", line: "#111111" } } },
 };`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.deepEqual(tokenTable(result), [["colors", [["canvas", "#aaaaaa"], ["ink", "#bbbbbb"], ["line", "#111111"]]]]);
-    assert.ok(!result.warnings.some((w) => w.includes("statically")), result.warnings.join("\n"));
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.deepEqual(tokenTable(result), [["colors", [["canvas", "#aaaaaa"], ["ink", "#bbbbbb"], ["line", "#111111"]]]]);
+  assert.ok(!result.warnings.some((w) => w.includes("statically")), result.warnings.join("\n"));
 
   // Through a const, as a typed config is exported.
   const typed = makeProject({
@@ -1667,9 +1504,7 @@ module.exports = {
 const config: Config = { presets: [base], theme: { extend: { spacing: { gutter: "1rem" } } } };
 export default config;`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(typed)), [["colors", [["canvas", "#aaaaaa"]]], ["spacing", [["gutter", "1rem"]]]]);
-  } finally { cleanup(typed); }
+  assert.deepEqual(tokenTable(extractTokens(typed)), [["colors", [["canvas", "#aaaaaa"]]], ["spacing", [["gutter", "1rem"]]]]);
 
   // With no theme of the config's own, the local preset's is the first in
   // the file, but it is still a preset: a later one's theme.colors wins.
@@ -1678,9 +1513,7 @@ export default config;`,
 module.exports = { presets: [base, require("./brand.js")], content: [] };`,
     "brand.js": `module.exports = { theme: { colors: { ink: "#111111" } } };`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(ranked)), [["colors", [["ink", "#111111"]]], ["spacing", [["gutter", "1rem"]]]]);
-  } finally { cleanup(ranked); }
+  assert.deepEqual(tokenTable(extractTokens(ranked)), [["colors", [["ink", "#111111"]]], ["spacing", [["gutter", "1rem"]]]]);
 });
 
 test("Tailwind: a preset imported by name from a TypeScript file is that export, not another in the file", () => {
@@ -1697,12 +1530,10 @@ export const studioPreset = {
   theme: { extend: { spacing: { gutter: "1.5rem" }, colors: { brand: { 500: "#7c3aed" } } } },
 } satisfies Partial<Config>;`,
   });
-  try {
-    assert.deepEqual(asJson(extractTokens(dir).collections.map((c) => [c.category, c.tokens])), [
-      ["colors", [{ name: "brand/500", value: "#7c3aed", group: "brand", hex: "#7c3aed" }]],
-      ["spacing", [{ name: "gutter", value: "1.5rem", px: 24 }]],
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(asJson(extractTokens(dir).collections.map((c) => [c.category, c.tokens])), [
+    ["colors", [{ name: "brand/500", value: "#7c3aed", group: "brand", hex: "#7c3aed" }]],
+    ["spacing", [{ name: "gutter", value: "1.5rem", px: 24 }]],
+  ]);
 });
 
 test("Tailwind: a preset storysync can't read is named in a warning, never read as silently empty", () => {
@@ -1720,7 +1551,7 @@ module.exports = {
     "preset-factory.js": `export default function makePreset() { return { theme: {} }; }`,
   });
   const config = join(dir, "tailwind.config.js");
-  try {
+  {
     const result = extractTokens(dir);
     assert.deepEqual(result.collections, []);
     assert.deepEqual(result.warnings.filter((w) => w.startsWith(config)), [
@@ -1729,18 +1560,18 @@ module.exports = {
       `${config} takes the preset legacy, from the package @acme/legacy-preset, which storysync can't read statically, so the tokens it declares are missing`,
       `${config} takes the preset require("./missing-preset"), but storysync can't find ./missing-preset, so the tokens it declares are missing`,
     ]);
-  } finally { cleanup(dir); }
+  }
 
   // A preset's own presets are named, not followed.
   const nested = makeProject({
     "tailwind.config.cjs": `module.exports = { presets: [require("./base.cjs")] };`,
     "base.cjs": `module.exports = { presets: [require("./deeper.cjs")], theme: { extend: { colors: { brand: "#123456" } } } };`,
   });
-  try {
+  {
     const result = extractTokens(nested);
     assert.deepEqual(tokenTable(result), [["colors", [["brand", "#123456"]]]]);
     assert.ok(result.warnings.includes(`${join(nested, "base.cjs")} takes presets of its own, require("./deeper.cjs"), which storysync doesn't follow, so the tokens they declare are missing`), result.warnings.join("\n"));
-  } finally { cleanup(nested); }
+  }
 });
 
 test("Tailwind: a config that re-exports another is read through it when it is relative, and a wrapper is named", () => {
@@ -1748,9 +1579,7 @@ test("Tailwind: a config that re-exports another is read through it when it is r
     "tailwind.config.js": `module.exports = require("./tailwind.base.cjs");`,
     "tailwind.base.cjs": `module.exports = { theme: { extend: { colors: { brand: "#123456" } } } };`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(relative)), [["colors", [["brand", "#123456"]]]]);
-  } finally { cleanup(relative); }
+  assert.deepEqual(tokenTable(extractTokens(relative)), [["colors", [["brand", "#123456"]]]]);
 
   const cases: [Record<string, string>, (config: string) => string][] = [
     // snowball-tech's config is this one line.
@@ -1769,11 +1598,9 @@ test("Tailwind: a config that re-exports another is read through it when it is r
   ];
   for (const [files, warning] of cases) {
     const dir = makeProject(files);
-    try {
-      const result = extractTokens(dir);
-      const expected = warning(join(dir, Object.keys(files)[0]));
-      assert.ok(result.warnings.includes(expected), `${expected}\n${result.warnings.join("\n")}`);
-    } finally { cleanup(dir); }
+    const result = extractTokens(dir);
+    const expected = warning(join(dir, Object.keys(files)[0]));
+    assert.ok(result.warnings.includes(expected), `${expected}\n${result.warnings.join("\n")}`);
   }
 });
 
@@ -1786,20 +1613,18 @@ test("Tailwind: a config spread in at the top of the exported one is read when r
     "apps/web/tailwind.config.js": `module.exports = { ...require("../../packages/ui/tailwind.base.js"), content: ["./src/**/*.tsx"] };`,
     "packages/ui/tailwind.base.js": base,
   });
-  try {
+  {
     const result = extractTokens(join(required, "apps", "web"));
     assert.deepEqual(tokenTable(result), [["colors", [["brand", "#123456"]]]]);
     assert.ok(!result.warnings.some((w) => w.startsWith("Read no colors")), result.warnings.join("\n"));
-  } finally { cleanup(required); }
+  }
 
   const imported = makeProject({
     "tailwind.config.ts": `import base from "./tailwind.base";
 export default { ...base, content: [] };`,
     "tailwind.base.ts": `export default { theme: { extend: { colors: { brand: "#123456" } } } };`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(imported)), [["colors", [["brand", "#123456"]]]]);
-  } finally { cleanup(imported); }
+  assert.deepEqual(tokenTable(extractTokens(imported)), [["colors", [["brand", "#123456"]]]]);
 
   // A theme after the spread replaces the spread's, as in JavaScript.
   const replaced = makeProject({
@@ -1807,22 +1632,20 @@ export default { ...base, content: [] };`,
 module.exports = { ...base, theme: { extend: { colors: { ink: "#111111" } } } };`,
     "tailwind.base.js": base,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(replaced)), [["colors", [["ink", "#111111"]]]]);
-  } finally { cleanup(replaced); }
+  assert.deepEqual(tokenTable(extractTokens(replaced)), [["colors", [["ink", "#111111"]]]]);
 
   const packaged = makeProject({
     "tailwind.config.js": `const shared = require("@acme/tailwind-config");
 module.exports = { ...shared, content: [] };`,
   });
   const config = join(packaged, "tailwind.config.js");
-  try {
+  {
     const result = extractTokens(packaged);
     assert.ok(result.warnings.includes(
       `${config} spreads in shared, from the package @acme/tailwind-config, which storysync can't read statically, so the tokens it declares are missing`,
     ), result.warnings.join("\n"));
     assert.ok(!result.warnings.some((w) => w.startsWith("Read no colors")), result.warnings.join("\n"));
-  } finally { cleanup(packaged); }
+  }
 });
 
 test("Tailwind: a preset built by a call, or required from a path worked out at run time, is named as such", () => {
@@ -1835,47 +1658,37 @@ module.exports = {
 };`,
   });
   const config = join(dir, "tailwind.config.js");
-  try {
-    assert.deepEqual(extractTokens(dir).warnings.filter((w) => w.startsWith(config)), [
-      `${config} takes the preset makePreset(), built by a function call, which storysync can't read statically, so the tokens it declares are missing`,
-      `${config} takes the preset require(path.join(__dirname, "preset")), whose path is worked out when the config runs, which storysync can't read statically, so the tokens it declares are missing`,
-      `${config} takes the preset require(\`./\${"preset"}\`), whose path is worked out when the config runs, which storysync can't read statically, so the tokens it declares are missing`,
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(extractTokens(dir).warnings.filter((w) => w.startsWith(config)), [
+    `${config} takes the preset makePreset(), built by a function call, which storysync can't read statically, so the tokens it declares are missing`,
+    `${config} takes the preset require(path.join(__dirname, "preset")), whose path is worked out when the config runs, which storysync can't read statically, so the tokens it declares are missing`,
+    `${config} takes the preset require(\`./\${"preset"}\`), whose path is worked out when the config runs, which storysync can't read statically, so the tokens it declares are missing`,
+  ]);
 
   // The theme passed to a wrapper such as defineConfig() is read.
   const wrapped = makeProject({
     "tailwind.config.ts": `export default defineConfig({ theme: { extend: { colors: { brand: "#123456" } } } });`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(wrapped)), [["colors", [["brand", "#123456"]]]]);
-  } finally { cleanup(wrapped); }
+  assert.deepEqual(tokenTable(extractTokens(wrapped)), [["colors", [["brand", "#123456"]]]]);
 });
 
 test("Tailwind: a config with no theme storysync reads says so, and a theme exported on its own is read", () => {
   const empty = makeProject({ "tailwind.config.js": `module.exports = { content: [], plugins: [require("some-palette-plugin")] };` });
-  try {
-    assert.ok(extractTokens(empty).warnings.includes(
-      `Read no colors, spacing, borderRadius, fontFamily, fontSize, fontWeight, lineHeight, letterSpacing or boxShadow from the theme of ${join(empty, "tailwind.config.js")}. Tailwind's default theme isn't read, nor what a plugin adds`,
-    ));
-  } finally { cleanup(empty); }
+  assert.ok(extractTokens(empty).warnings.includes(
+    `Read no colors, spacing, borderRadius, fontFamily, fontSize, fontWeight, lineHeight, letterSpacing or boxShadow from the theme of ${join(empty, "tailwind.config.js")}. Tailwind's default theme isn't read, nor what a plugin adds`,
+  ));
 
   // An ES module config can export its keys one by one.
   const named = makeProject({
     "tailwind.config.js": `export const content = ["./src/**/*.tsx"];
 export const theme = { extend: { colors: { brand: "#0f62fe" } } };`,
   });
-  try {
-    assert.deepEqual(tokenTable(extractTokens(named)), [["colors", [["brand", "#0f62fe"]]]]);
-  } finally { cleanup(named); }
+  assert.deepEqual(tokenTable(extractTokens(named)), [["colors", [["brand", "#0f62fe"]]]]);
 
   // edu-design-system's theme is `{ ...applyTailwindConfig(edsTokens) }`.
   const spread = makeProject({ "tailwind.config.ts": `export default { theme: { ...buildTheme(tokens) } };` });
-  try {
-    assert.ok(extractTokens(spread).warnings.includes(
-      `The theme in ${join(spread, "tailwind.config.ts")} spreads in buildTheme(tokens), which storysync can't read statically, so the tokens it adds are missing`,
-    ));
-  } finally { cleanup(spread); }
+  assert.ok(extractTokens(spread).warnings.includes(
+    `The theme in ${join(spread, "tailwind.config.ts")} spreads in buildTheme(tokens), which storysync can't read statically, so the tokens it adds are missing`,
+  ));
 });
 
 // --- Config warnings ---
@@ -1889,17 +1702,13 @@ test("Tailwind: a plugin's require() doesn't warn that values may be missing, an
   plugins: [require("tailwindcss-animate"), require("@tailwindcss/typography")],
 };`,
   });
-  try {
-    assert.deepEqual(extractTokens(plugins).warnings, []);
-  } finally { cleanup(plugins); }
+  assert.deepEqual(extractTokens(plugins).warnings, []);
 
   const palette = makeProject({
     "tailwind.config.js": `const palette = require("./palette");
 module.exports = { theme: { extend: { colors: { brand: "#123456" } } } };`,
   });
-  try {
-    assert.deepEqual(extractTokens(palette).warnings, ["Config uses require() - some values may not be extracted"]);
-  } finally { cleanup(palette); }
+  assert.deepEqual(extractTokens(palette).warnings, ["Config uses require() - some values may not be extracted"]);
 });
 
 // --- Drift detection ---
@@ -1976,23 +1785,21 @@ test("drift: a category a theme file splits across exports is compared whole", (
     `export const fontSizes = { sm: "${sm}", md: "16px" };\n` +
     (weights ? `export const fontWeights = { regular: "400", bold: "700" };\n` : "");
   const dir = makeProject({ "src/theme.ts": theme("14px", true) });
-  try {
-    const baseline = baselineOf(extractTokens(dir));
-    assert.equal(baseline.collections.filter((c) => c.category === "typography").length, 2);
+  const baseline = baselineOf(extractTokens(dir));
+  assert.equal(baseline.collections.filter((c) => c.category === "typography").length, 2);
 
-    writeFileSync(join(dir, "src/theme.ts"), theme("99px", true));
-    assert.deepEqual(compareTokens(baseline, extractTokens(dir)), {
-      added: [],
-      removed: [],
-      changed: [{ category: "typography", token: "sm", from: "14px", to: "99px" }],
-    });
+  writeFileSync(join(dir, "src/theme.ts"), theme("99px", true));
+  assert.deepEqual(compareTokens(baseline, extractTokens(dir)), {
+    added: [],
+    removed: [],
+    changed: [{ category: "typography", token: "sm", from: "14px", to: "99px" }],
+  });
 
-    writeFileSync(join(dir, "src/theme.ts"), theme("14px", false));
-    const drift = compareTokens(baseline, extractTokens(dir));
-    assert.deepEqual(drift.added, []);
-    assert.deepEqual(drift.changed, []);
-    assert.deepEqual(drift.removed.map((r) => r.tokens.map((t) => t.name)), [["regular", "bold"]]);
-  } finally { cleanup(dir); }
+  writeFileSync(join(dir, "src/theme.ts"), theme("14px", false));
+  const drift = compareTokens(baseline, extractTokens(dir));
+  assert.deepEqual(drift.added, []);
+  assert.deepEqual(drift.changed, []);
+  assert.deepEqual(drift.removed.map((r) => r.tokens.map((t) => t.name)), [["regular", "bold"]]);
 });
 
 test("drift: a name listed twice compares once, the last of it winning on both sides", () => {
@@ -2009,26 +1816,20 @@ test("drift: a name listed twice compares once, the last of it winning on both s
 
 test("readTokenBaseline: returns null for a missing file, for the caller to report", () => {
   const dir = makeProject({});
-  try {
-    assert.equal(readTokenBaseline(join(dir, "nope.json")), null);
-  } finally { cleanup(dir); }
+  assert.equal(readTokenBaseline(join(dir, "nope.json")), null);
 });
 
 test("readTokenBaseline: reads the output of tokens --json", () => {
   const dir = makeProject({
     "baseline.json": JSON.stringify({ source: "css", sourcePath: "tokens.css", collections: [{ category: "colors", tokens: [] }], warnings: [], summary: {} }),
   });
-  try {
-    assert.equal(readTokenBaseline(join(dir, "baseline.json"))?.collections[0].category, "colors");
-  } finally { cleanup(dir); }
+  assert.equal(readTokenBaseline(join(dir, "baseline.json"))?.collections[0].category, "colors");
 });
 
 test("readTokenBaseline: rejects JSON that is not a baseline, such as a saved passing --check", () => {
   const dir = makeProject({ "check.json": `{"drift":false}`, "broken.json": "{" });
-  try {
-    assert.throws(() => readTokenBaseline(join(dir, "check.json")), /has no "collections", so it is not a baseline/);
-    assert.throws(() => readTokenBaseline(join(dir, "broken.json")), /is not valid JSON/);
-  } finally { cleanup(dir); }
+  assert.throws(() => readTokenBaseline(join(dir, "check.json")), /has no "collections", so it is not a baseline/);
+  assert.throws(() => readTokenBaseline(join(dir, "broken.json")), /is not valid JSON/);
 });
 
 test("readTokenBaseline: rejects collections and tokens that are not what tokens --json writes", () => {
@@ -2042,23 +1843,19 @@ test("readTokenBaseline: rejects collections and tokens that are not what tokens
     "null-token.json": `{"collections":[{"category":"colors","tokens":[null]}]}`,
     "valueless-dark.json": `{"collections":[{"category":"colors","tokens":[{"name":"bg","value":"#fff","dark":{"hex":"#000"}}]}]}`,
   });
-  try {
-    for (const name of ["empty-collection", "no-tokens", "no-category", "null-collection"]) {
-      assert.throws(() => readTokenBaseline(join(dir, `${name}.json`)), /has a collection without a "category" and a "tokens" list, so it is not a baseline$/, name);
-    }
-    assert.throws(() => readTokenBaseline(join(dir, "unnamed-token.json")), /has a colors token without a "name" and a "value", so it is not a baseline$/);
-    assert.throws(() => readTokenBaseline(join(dir, "numeric-value.json")), /has a spacing token without a "name" and a "value"/);
-    assert.throws(() => readTokenBaseline(join(dir, "null-token.json")), /has a colors token without/);
-    // Compared as a string, a dark value without one crashed the check.
-    assert.throws(() => readTokenBaseline(join(dir, "valueless-dark.json")), /has a colors token whose "dark" has no "value", so it is not a baseline$/);
-  } finally { cleanup(dir); }
+  for (const name of ["empty-collection", "no-tokens", "no-category", "null-collection"]) {
+    assert.throws(() => readTokenBaseline(join(dir, `${name}.json`)), /has a collection without a "category" and a "tokens" list, so it is not a baseline$/, name);
+  }
+  assert.throws(() => readTokenBaseline(join(dir, "unnamed-token.json")), /has a colors token without a "name" and a "value", so it is not a baseline$/);
+  assert.throws(() => readTokenBaseline(join(dir, "numeric-value.json")), /has a spacing token without a "name" and a "value"/);
+  assert.throws(() => readTokenBaseline(join(dir, "null-token.json")), /has a colors token without/);
+  // Compared as a string, a dark value without one crashed the check.
+  assert.throws(() => readTokenBaseline(join(dir, "valueless-dark.json")), /has a colors token whose "dark" has no "value", so it is not a baseline$/);
 });
 
 test("readTokenBaseline: an empty collections list is a baseline", () => {
   const dir = makeProject({ "empty.json": `{"collections":[]}` });
-  try {
-    assert.deepEqual(readTokenBaseline(join(dir, "empty.json"))?.collections, []);
-  } finally { cleanup(dir); }
+  assert.deepEqual(readTokenBaseline(join(dir, "empty.json"))?.collections, []);
 });
 
 test("baselineCommand: creates the directory the redirect writes into", () => {
@@ -2109,7 +1906,7 @@ test("CSS: each token gets the dark theme's value, from every dark selector, a l
 @media (prefers-color-scheme: dark) { :root { --background: #0b0b0b; } }
 `,
   });
-  try {
+  {
     const result = extractTokens(dir);
     assert.deepEqual(result.modes, ["Light", "Dark"]);
     assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.dark])]), [
@@ -2122,24 +1919,24 @@ test("CSS: each token gets the dark theme's value, from every dark selector, a l
       ["radius", [["DEFAULT", { value: "0.5rem", px: 8 }]]],
     ]);
     assert.equal(result.warnings.some((w) => /light theme/i.test(w)), false, result.warnings.join("\n"));
-  } finally { cleanup(dir); }
+  }
 
   const light = makeProject({ "app/globals.css": `:root { --background: #ffffff; }\n.card { --inset: 4px; }\n` });
-  try {
+  {
     const result = extractTokens(light);
     // The one mode Tokens step 3 makes, named as the skill names it.
     assert.deepEqual(result.modes, ["Default"]);
     assert.equal(result.collections[0].tokens[0].dark, undefined);
     // A baseline an earlier build wrote names its one mode Light: it checks clean, its dark theme read.
     assert.equal(hasDrift(compareTokens(baselineOf({ ...result, modes: ["Light"] }), extractTokens(light))), false);
-  } finally { cleanup(light); }
+  }
 
   // A theme file holds no stylesheet's dark theme.
   const theme = makeProject({ "src/theme.ts": `export const colors = { primary: "#0000ff" };`, "src/app.css": `.dark { --primary: #ffffff; }` });
-  try {
+  {
     const result = extractTokens(theme, "theme");
     assert.deepEqual([result.modes, result.collections[0].tokens[0].dark], [["Default"], undefined]);
-  } finally { cleanup(theme); }
+  }
 });
 
 test("CSS: a built Storybook's stylesheet, and Tailwind's own --tw- variables, are no dark theme", () => {
@@ -2153,12 +1950,10 @@ test("CSS: a built Storybook's stylesheet, and Tailwind's own --tw- variables, a
     "out/_next/static/css/app.css": `.dark { --ring: #555555; }\n`,
     "coverage/lcov-report/base.css": `.dark { --ring: #666666; }\n`,
   });
-  try {
-    const result = extractTokens(dir);
-    const colors = result.collections.find((c) => c.category === "colors");
-    assert.deepEqual(colors?.tokens.map((t) => [t.name, t.dark?.hex]), [["background", "#0a0a0a"], ["ring", undefined]]);
-    assert.equal(JSON.stringify(result).includes("storybook-static"), false, "the built bundle is read as a source");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  const colors = result.collections.find((c) => c.category === "colors");
+  assert.deepEqual(colors?.tokens.map((t) => [t.name, t.dark?.hex]), [["background", "#0a0a0a"], ["ring", undefined]]);
+  assert.equal(JSON.stringify(result).includes("storybook-static"), false, "the built bundle is read as a source");
 });
 
 test("Tailwind config: shadcn/ui v3's hsl(var()) colors get .dark's channels, and radius its --radius", () => {
@@ -2173,22 +1968,20 @@ test("Tailwind config: shadcn/ui v3's hsl(var()) colors get .dark's channels, an
   .dark { --background: 240 10% 3.9%; --primary: 0 0% 98%; --primary-foreground: 240 5.9% 10%; --radius: 0.75rem; }
 }`,
   });
-  try {
-    const result = extractTokens(dir);
-    assert.equal(result.source, "tailwind");
-    assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.hex ?? t.px, t.dark?.hex ?? t.dark?.px])]), [
-      ["colors", [["background", "#ffffff", "#09090b"], ["primary/DEFAULT", "#18181b", "#fafafa"], ["primary/foreground", "#fafafa", "#18181b"]]],
-      ["radius", [["lg", 8, 12], ["md", 6, 10]]],
-    ]);
-    assert.equal(result.collections[0].tokens[0].dark?.value, "hsl(240 10% 3.9%)");
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir);
+  assert.equal(result.source, "tailwind");
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.hex ?? t.px, t.dark?.hex ?? t.dark?.px])]), [
+    ["colors", [["background", "#ffffff", "#09090b"], ["primary/DEFAULT", "#18181b", "#fafafa"], ["primary/foreground", "#fafafa", "#18181b"]]],
+    ["radius", [["lg", 8, 12], ["md", 6, 10]]],
+  ]);
+  assert.equal(result.collections[0].tokens[0].dark?.value, "hsl(240 10% 3.9%)");
 });
 
 test("drift: a dark value is compared against a baseline that read the dark theme, and an earlier one's is left alone", () => {
   const globals = (bg: string, darkBg: string, darkFg = "#ededed") =>
     `:root { --background: ${bg}; --foreground: #171717; }\n.dark { --background: ${darkBg}; --foreground: ${darkFg}; }\n`;
   const dir = makeProject({ "app/globals.css": globals("#ffffff", "#0a0a0a") });
-  try {
+  {
     const before = extractTokens(dir);
     const baseline = baselineOf(before);
     assert.equal(hasDrift(compareTokens(baseline, before)), false);
@@ -2208,15 +2001,15 @@ test("drift: a dark value is compared against a baseline that read the dark them
     const oldBaseline = { ...old, collections: before.collections.map((c) => ({ ...c, tokens: c.tokens.map(({ dark: _dark, ...t }) => t) })) };
     const fromOld = compareTokens(oldBaseline, extractTokens(dir));
     assert.deepEqual([hasDrift(fromOld), fromOld.darkNotChecked], [false, true]);
-  } finally { cleanup(dir); }
+  }
 
   // A light value that changes, with no dark value on either side, changed once.
   const plain = makeProject({ "app/globals.css": `:root { --background: #ffffff; --muted: #eeeeee; }\n.dark { --background: #0a0a0a; }\n` });
-  try {
+  {
     const baseline = baselineOf(extractTokens(plain));
     writeFileSync(join(plain, "app/globals.css"), `:root { --background: #ffffff; --muted: #dddddd; }\n.dark { --background: #0a0a0a; }\n`);
     assert.deepEqual(compareTokens(baseline, extractTokens(plain)).changed, [{ category: "colors", token: "muted", from: "#eeeeee", to: "#dddddd" }]);
-  } finally { cleanup(plain); }
+  }
 });
 
 // --- Base styles (figma code's evidence where no class names a token) ---
@@ -2234,13 +2027,11 @@ test("base styles: shadcn/ui's @layer base gives body's text-foreground and *'s 
   }
 }`,
   });
-  try {
-    assert.deepEqual(extractTokens(dir).defaults, [
-      { property: "border-color", token: "border", from: "app/globals.css, @layer base: * { @apply border-border outline-ring/50 }" },
-      { property: "outline-color", token: "ring", from: "app/globals.css, @layer base: * { @apply border-border outline-ring/50 }" },
-      { property: "color", token: "foreground", from: "app/globals.css, @layer base: body { @apply bg-background text-foreground }" },
-    ]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(extractTokens(dir).defaults, [
+    { property: "border-color", token: "border", from: "app/globals.css, @layer base: * { @apply border-border outline-ring/50 }" },
+    { property: "outline-color", token: "ring", from: "app/globals.css, @layer base: * { @apply border-border outline-ring/50 }" },
+    { property: "color", token: "foreground", from: "app/globals.css, @layer base: body { @apply bg-background text-foreground }" },
+  ]);
 });
 
 test("base styles: the nearest selector's color wins, a value no token names ends one, and other rules don't count", () => {
@@ -2256,17 +2047,15 @@ html { color: var(--muted-foreground); }
 body { @apply hover:text-primary; }
 :root { --x: 1px; }`,
   });
-  try {
-    // body hands its color down nearer than html, whatever their order;
-    // body's border-color is body's own; the outline shorthand resets it.
-    assert.deepEqual(baseDefaults(dir, names), [
-      { property: "color", token: "foreground", from: "src/base.css: body { color: hsl(var(--foreground)) }" },
-      { property: "border-color", token: "border", from: "src/base.css: *, ::before, ::after { border-color: var(--color-border) }" },
-    ]);
-    // A later `color: red` on body ends what it set.
-    writeFileSync(join(dir, "src/base.css"), "body { color: var(--foreground); }\nbody { color: red; }\n");
-    assert.deepEqual(baseDefaults(dir, names), []);
-  } finally { cleanup(dir); }
+  // body hands its color down nearer than html, whatever their order;
+  // body's border-color is body's own; the outline shorthand resets it.
+  assert.deepEqual(baseDefaults(dir, names), [
+    { property: "color", token: "foreground", from: "src/base.css: body { color: hsl(var(--foreground)) }" },
+    { property: "border-color", token: "border", from: "src/base.css: *, ::before, ::after { border-color: var(--color-border) }" },
+  ]);
+  // A later `color: red` on body ends what it set.
+  writeFileSync(join(dir, "src/base.css"), "body { color: var(--foreground); }\nbody { color: red; }\n");
+  assert.deepEqual(baseDefaults(dir, names), []);
 });
 
 test("base styles: stylesheets that set a default to different tokens leave it out; agreeing ones keep it", () => {
@@ -2275,9 +2064,7 @@ test("base styles: stylesheets that set a default to different tokens leave it o
     "app/globals.css": "@layer base { body { @apply text-foreground; } * { @apply border-border; } }",
     "src/other.css": "body { color: var(--card-foreground); } * { border-color: var(--border); }",
   });
-  try {
-    assert.deepEqual(baseDefaults(dir, names).map((d) => [d.property, d.token]), [["border-color", "border"]]);
-  } finally { cleanup(dir); }
+  assert.deepEqual(baseDefaults(dir, names).map((d) => [d.property, d.token]), [["border-color", "border"]]);
 });
 
 test("radius: a DEFAULT that repeats a step in every mode is left out; one that differs is kept", () => {
@@ -2294,6 +2081,58 @@ test("radius: a DEFAULT that repeats a step in every mode is left out; one that 
   ]))), ["DEFAULT", "lg"]);
   // Spacing's DEFAULT is a step of its own.
   assert.deepEqual(names(withoutRepeatedDefault([{ category: "spacing", tokens: [{ name: "DEFAULT", value: "4px", px: 4 }, { name: "1", value: "4px", px: 4 }] }])), ["DEFAULT", "1"]);
+});
+
+test("Tailwind and theme files: a bracket inside a quoted string doesn't end the block it is in", () => {
+  // Counted as the block's own, the brace lost every token after it.
+  const spacing = `spacing: { "}": "1px", gap: "a}b]c", 4: "1rem" }`;
+  const colors = `colors: { note: "}", brand: "#ff0000" }`;
+  const named = `export const colors = { note: "}", brand: "#ff0000" };\nexport const spacing = { gap: "a}b]c", 4: "1rem" };`;
+  for (const [file, content, source] of [
+    ["tailwind.config.ts", `export default { theme: { extend: { ${colors}, ${spacing} } } }`, "tailwind"],
+    ["src/theme.ts", named, "theme"],
+    ["src/theme.ts", `export default { ${colors}, ${spacing} };`, "theme"],
+  ] as const) {
+    const dir = makeProject({ [file]: content });
+    const read = extractTokens(dir, source).collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]);
+    assert.deepEqual(read, [
+      ["colors", [["note", "}"], ["brand", "#ff0000"]]],
+      ["spacing", [["gap", "a}b]c"], ["4", "1rem"]]],
+    ], content);
+  }
+});
+
+test("Tailwind: an apostrophe in a comment left after a quote-holding regex doesn't hide a block's end", () => {
+  // stripComments takes the regex's quote for a string's start and leaves the
+  // comment in. Its apostrophe then hid the closing brace, so spacing and
+  // radius were read as colors, under wrong names and with no warning.
+  const dir = makeProject({
+    "tailwind.config.js": `const strip = (s) => s.replace(/"/g, "");
+module.exports = { theme: { extend: {
+  colors: {
+    // the brand's red
+    brand: '#ff0000',
+  },
+  spacing: { gap: '4px' },
+} } };`,
+  });
+  assert.deepEqual(
+    extractTokens(dir, "tailwind").collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value])]),
+    [["colors", [["brand", "#ff0000"]]], ["spacing", [["gap", "4px"]]]],
+  );
+});
+
+test("Theme files: a string continued on the next line ends where it closes, with Windows line endings too", () => {
+  // The backslash skipped only the \r of a \r\n, and the \n ended the string.
+  // Its closing quote then opened another, and spacing was read as a color.
+  for (const nl of ["\n", "\r\n"]) {
+    const dir = makeProject({ "src/theme.ts": `export const colors = { red: "#f\\${nl}00" };${nl}export const spacing = { gap: "4px" };${nl}` });
+    assert.deepEqual(
+      extractTokens(dir, "theme").collections.map((c) => [c.category, c.tokens.map((t) => t.name)]),
+      [["colors", ["red"]], ["spacing", ["gap"]]],
+      JSON.stringify(nl),
+    );
+  }
 });
 
 test("Tailwind: a config's font families, weights, line heights and letter spacing are read as a CSS theme's, and push as Figma's family", () => {
@@ -2321,34 +2160,32 @@ test("Tailwind: a config's font families, weights, line heights and letter spaci
   },
 };`,
   });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    assert.deepEqual(asJson(result.collections.find((c) => c.category === "typography")!.tokens), [
-      { name: "2xs", value: "0.625rem", px: 10 },
-      { name: "xs", value: "0.75rem", px: 12 },
-      { name: "base", value: "1rem", px: 16 },
-      { name: "font/sans", value: '"Geist Variable", system-ui, sans-serif' },
-      { name: "font/mono", value: "Geist Mono Variable, monospace" },
-      { name: "font/display", value: '"Cal Sans", sans-serif' },
-      { name: "font/weight/semi", value: "550" },
-      { name: "font/weight/xs", value: "500" },
-      { name: "leading/snug", value: "1.375" },
-      { name: "leading/2xs", value: "0.875rem", px: 14 },
-      { name: "leading/xs", value: "1rem", px: 16 },
-      { name: "tracking/tight", value: "-0.025em" },
-      { name: "tracking/xs", value: "0.01em" },
-    ]);
-    assert.ok(!result.warnings.some((w) => /Skipped|Read no/.test(w)), result.warnings.join("\n"));
-    // Pushed, a family is the one Figma has, not the stack, and each size's line height and weight a number.
-    const typography = variablesFromTokens(result).collections.find((c) => c.category === "typography")!;
-    const pushed = Object.fromEntries(typography.variables.map((v) => [v.name, [v.type, v.scopes.join(), v.light]]));
-    assert.deepEqual(pushed["font/sans"], ["STRING", "FONT_FAMILY", "Geist"]);
-    assert.deepEqual(pushed["font/mono"], ["STRING", "FONT_FAMILY", "Geist Mono"]);
-    assert.deepEqual(pushed["font/display"], ["STRING", "FONT_FAMILY", "Cal Sans"]);
-    assert.deepEqual(pushed["font/weight/xs"], ["FLOAT", "FONT_WEIGHT", 500]);
-    assert.deepEqual(pushed["leading/xs"], ["FLOAT", "LINE_HEIGHT", 16]);
-    assert.deepEqual(pushed.xs, ["FLOAT", "FONT_SIZE", 12]);
-  } finally { cleanup(dir); }
+  const result = extractTokens(dir, "tailwind");
+  assert.deepEqual(asJson(result.collections.find((c) => c.category === "typography")!.tokens), [
+    { name: "2xs", value: "0.625rem", px: 10 },
+    { name: "xs", value: "0.75rem", px: 12 },
+    { name: "base", value: "1rem", px: 16 },
+    { name: "font/sans", value: '"Geist Variable", system-ui, sans-serif' },
+    { name: "font/mono", value: "Geist Mono Variable, monospace" },
+    { name: "font/display", value: '"Cal Sans", sans-serif' },
+    { name: "font/weight/semi", value: "550" },
+    { name: "font/weight/xs", value: "500" },
+    { name: "leading/snug", value: "1.375" },
+    { name: "leading/2xs", value: "0.875rem", px: 14 },
+    { name: "leading/xs", value: "1rem", px: 16 },
+    { name: "tracking/tight", value: "-0.025em" },
+    { name: "tracking/xs", value: "0.01em" },
+  ]);
+  assert.ok(!result.warnings.some((w) => /Skipped|Read no/.test(w)), result.warnings.join("\n"));
+  // Pushed, a family is the one Figma has, not the stack, and each size's line height and weight a number.
+  const typography = variablesFromTokens(result).collections.find((c) => c.category === "typography")!;
+  const pushed = Object.fromEntries(typography.variables.map((v) => [v.name, [v.type, v.scopes.join(), v.light]]));
+  assert.deepEqual(pushed["font/sans"], ["STRING", "FONT_FAMILY", "Geist"]);
+  assert.deepEqual(pushed["font/mono"], ["STRING", "FONT_FAMILY", "Geist Mono"]);
+  assert.deepEqual(pushed["font/display"], ["STRING", "FONT_FAMILY", "Cal Sans"]);
+  assert.deepEqual(pushed["font/weight/xs"], ["FLOAT", "FONT_WEIGHT", 500]);
+  assert.deepEqual(pushed["leading/xs"], ["FLOAT", "LINE_HEIGHT", 16]);
+  assert.deepEqual(pushed.xs, ["FLOAT", "FONT_SIZE", 12]);
 });
 
 /**
@@ -2357,7 +2194,7 @@ test("Tailwind: a config's font families, weights, line heights and letter spaci
  * default theme of one color and one radius.
  */
 function projectWithTailwind(config: string, files: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-tw-load-"));
+  const dir = makeTempDir("storysync-tw-load-");
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
@@ -2394,15 +2231,11 @@ module.exports = withBrand({ content: [], theme: { extend: { colors: { accent: "
 `,
     { "node_modules/@acme/preset/index.js": `module.exports = { theme: { extend: { colors: { brand: { DEFAULT: "#123456", fg: "#fefefe" } } } } };\n` },
   );
-  try {
-    const result = extractTokens(dir, "tailwind");
-    const names = result.collections.flatMap((c) => c.tokens.map((t) => `${c.category}:${t.name}=${t.value}`)).sort();
-    assert.deepEqual(names, ["colors:accent=#abcdef", "colors:brand/DEFAULT=#123456", "colors:brand/fg=#fefefe", "radius:pill=999px"]);
-    assert.match(result.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does, by running it, since reading it as text left some of it unread/);
-    assert.ok(!result.warnings.some((w) => /can't read statically/.test(w)), result.warnings.join("\n"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const result = extractTokens(dir, "tailwind");
+  const names = result.collections.flatMap((c) => c.tokens.map((t) => `${c.category}:${t.name}=${t.value}`)).sort();
+  assert.deepEqual(names, ["colors:accent=#abcdef", "colors:brand/DEFAULT=#123456", "colors:brand/fg=#fefefe", "radius:pill=999px"]);
+  assert.match(result.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does, by running it, since reading it as text left some of it unread/);
+  assert.ok(!result.warnings.some((w) => /can't read statically/.test(w)), result.warnings.join("\n"));
 });
 
 test("Tailwind: a config loaded as Tailwind does gives its font families, weights, line heights and letter spacing, less the defaults", () => {
@@ -2415,56 +2248,44 @@ module.exports = { content: [], theme: { extend: {
   letterSpacing: { wide: "0.025em", snug: "-0.01em" },
 } } };
 `, { "fonts.js": `module.exports = { fallback: ["system-ui", "sans-serif"] };\n` });
-  try {
-    const result = extractTokens(dir, "tailwind");
-    assert.match(result.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does/);
-    const names = result.collections.flatMap((c) => c.tokens.map((t) => `${c.category}:${t.name}=${t.value}`)).sort();
-    assert.deepEqual(names, [
-      "typography:font/mono=\"Geist Mono Variable\", monospace",
-      "typography:font/sans=Geist Variable, system-ui, sans-serif",
-      "typography:font/weight/semi=550",
-      "typography:font/weight/xs=500",
-      "typography:leading/roomy=1.75",
-      "typography:leading/xs=1rem",
-      "typography:tracking/snug=-0.01em",
-      "typography:xs=0.75rem",
-    ]);
-    const families = variablesFromTokens(result).collections.flatMap((c) => c.variables).filter((v) => v.type === "STRING");
-    assert.deepEqual(families.map((v) => [v.name, v.light]), [["font/sans", "Geist"], ["font/mono", "Geist Mono"]]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const result = extractTokens(dir, "tailwind");
+  assert.match(result.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does/);
+  const names = result.collections.flatMap((c) => c.tokens.map((t) => `${c.category}:${t.name}=${t.value}`)).sort();
+  assert.deepEqual(names, [
+    "typography:font/mono=\"Geist Mono Variable\", monospace",
+    "typography:font/sans=Geist Variable, system-ui, sans-serif",
+    "typography:font/weight/semi=550",
+    "typography:font/weight/xs=500",
+    "typography:leading/roomy=1.75",
+    "typography:leading/xs=1rem",
+    "typography:tracking/snug=-0.01em",
+    "typography:xs=0.75rem",
+  ]);
+  const families = variablesFromTokens(result).collections.flatMap((c) => c.variables).filter((v) => v.type === "STRING");
+  assert.deepEqual(families.map((v) => [v.name, v.light]), [["font/sans", "Geist"], ["font/mono", "Geist Mono"]]);
 });
 
 test("Tailwind: a config text reads whole is never run", () => {
   const dir = projectWithTailwind(`module.exports = { content: [], theme: { extend: { colors: { accent: "#abcdef" } } } };\n`);
-  try {
-    // A loadConfig that would throw if called.
-    writeFileSync(join(dir, "node_modules/tailwindcss/loadConfig.js"), "module.exports = () => { throw new Error('ran'); };\n");
-    const result = extractTokens(dir, "tailwind");
-    assert.deepEqual(result.collections.flatMap((c) => c.tokens.map((t) => t.name)), ["accent"]);
-    assert.ok(!result.warnings.some((w) => /Loaded|as Tailwind does/.test(w)), result.warnings.join("\n"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // A loadConfig that would throw if called.
+  writeFileSync(join(dir, "node_modules/tailwindcss/loadConfig.js"), "module.exports = () => { throw new Error('ran'); };\n");
+  const result = extractTokens(dir, "tailwind");
+  assert.deepEqual(result.collections.flatMap((c) => c.tokens.map((t) => t.name)), ["accent"]);
+  assert.ok(!result.warnings.some((w) => /Loaded|as Tailwind does/.test(w)), result.warnings.join("\n"));
 });
 
 test("Tailwind: without the project's tailwindcss, or where its config throws, the text's warning stays, with why it couldn't be loaded", () => {
   const config = `const withBrand = (c) => c;\nmodule.exports = withBrand({ content: [], theme: { extend: { colors: { accent: "#abcdef" } } } });\n`;
-  const dir = mkdtempSync(join(tmpdir(), "storysync-tw-noload-"));
-  try {
+  const dir = makeTempDir("storysync-tw-noload-");
+  {
     writeFileSync(join(dir, "tailwind.config.js"), config);
     const result = extractTokens(dir, "tailwind");
     assert.ok(result.warnings.some((w) => /passes its config through withBrand\(\)/.test(w)));
     assert.ok(result.warnings.some((w) => /^Could not load .*tailwind\.config\.js as Tailwind does either: the project has no tailwindcss/.test(w)), result.warnings.join("\n"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
   const broken = projectWithTailwind(config.replace("module.exports", "throw new Error(\"no env\");\nmodule.exports"));
-  try {
+  {
     const result = extractTokens(broken, "tailwind");
     assert.ok(result.warnings.some((w) => /^Could not load .* as Tailwind does either: Error: no env/.test(w)), result.warnings.join("\n"));
-  } finally {
-    rmSync(broken, { recursive: true, force: true });
   }
 });

@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fnv1a32Bytes } from "../checksum.js";
@@ -14,6 +13,7 @@ import {
   estimateAdvance, figmaFonts, fixtureVariants, imageSize, loadTreeFixture, measureFromTrees, parseSvg, svgShapeBoxes, treeFixtureAsset,
 } from "./mock-figma.js";
 import type { MockFont, MockRun, NodeView } from "./mock-figma.js";
+import { makeTempDir } from "./temp.js";
 
 // The mock is what B's build, C's readback and D's end-to-end tests run
 // plugin code against, so what it gets wrong they would pass on. These pin
@@ -856,17 +856,26 @@ test("variables: bound again in a frame set to Dark, a paint keeps what it is gi
 const SKILL = readFileSync(`${ROOT}skills/claude-code.md`, "utf8");
 
 /** Every use_figma code block in the shipped skill, as scripts/acceptance.mjs extracts them. */
-function skillBlocks(): { code: string; description: string }[] {
-  const blocks: { code: string; description: string }[] = [];
+function skillBlocks(): { code: string; description: string; start: number }[] {
+  const blocks: { code: string; description: string; start: number }[] = [];
   let at = 0;
   while ((at = SKILL.indexOf("code: `", at)) >= 0) {
     const start = at + "code: `".length;
     const end = SKILL.indexOf("`,", start);
-    blocks.push({ code: SKILL.slice(start, end), description: /description: "([^"]*)"/.exec(SKILL.slice(end, end + 400))?.[1] ?? "" });
+    blocks.push({ code: SKILL.slice(start, end), description: /description: "([^"]*)"/.exec(SKILL.slice(end, end + 400))?.[1] ?? "", start });
     at = end;
   }
   return blocks;
 }
+
+test("every use_figma code example in the skill parses", () => {
+  const AsyncFunction = (async () => {}).constructor as FunctionConstructor;
+  const blocks = skillBlocks();
+  for (const { code, start } of blocks) {
+    assert.doesNotThrow(() => new AsyncFunction("figma", code), `example at character ${start}`);
+  }
+  assert.ok(blocks.length > 0, "found no use_figma examples");
+});
 
 const constant = (name: string) => new RegExp(`const ${name} = [^;\\n]*;`);
 function withConstants(code: string, values: Record<string, unknown>): string {
@@ -984,7 +993,7 @@ test("templates: the calls Tokens step 3 sends make a collection in Light and Da
   // Light; a token without one keeps its light value there.
   const read = skillBlocks().filter((b) => /^Read all variable collections/.test(b.description));
   assert.equal(read.length, 1);
-  const dir = mkdtempSync(join(tmpdir(), "storysync-skill-tokens-"));
+  const dir = makeTempDir("storysync-skill-tokens-");
   const colors = [
     { name: "background", value: "#ffffff", hex: "#ffffff", dark: { value: "#0a0a0a", hex: "#0a0a0a" } },
     { name: "primary", value: "#171717", hex: "#171717", dark: { value: "#e5e5e5", hex: "#e5e5e5" } },

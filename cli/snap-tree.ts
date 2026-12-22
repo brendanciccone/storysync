@@ -26,7 +26,7 @@ import type { FontProbe } from "./snap-normalize.js";
 import { isStandInFamily, stackFamilies, standInDrawn } from "./fonts.js";
 import { serializeSvg, svgAssetId } from "./snap-assets.js";
 import type { RawSvgNode } from "./snap-assets.js";
-import { ROOT_FIELDS, TREE_LIMITS, utilitySetsColor } from "./tree-types.js";
+import { ROOT_FIELDS, TREE_LIMITS, round2 as r2, utilitySetsColor } from "./tree-types.js";
 import { canonicalJson } from "./checksum.js";
 import { colorToHex } from "./color.js";
 import type { Box, NoClassPaint, Shadow, Sides, TextFacts, TreeLayout, TreeNode, TreeSelf } from "./tree-types.js";
@@ -241,7 +241,6 @@ export interface TreeBuildOptions {
 
 // --- Reading values ------------------------------------------------------------
 
-const r2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
 const roundBox = (b: RawBox): Box => [r2(b[0]), r2(b[1]), r2(b[2]), r2(b[3])];
 /** To 0.01, up, float noise under a millionth of a pixel first taken off. */
 const c2 = (n: number): number => Math.ceil(Math.round(n * 1e6) / 1e4) / 100 || 0;
@@ -355,24 +354,15 @@ function evidenceNames(utilities: readonly Utility[]): string[] {
 function utilitiesOf(tokens: readonly string[], states?: Readonly<Record<string, boolean>>): Utility[] {
   const found: Utility[] = [];
   for (const token of tokens) {
-    // The utility is what follows the last `:` outside brackets.
-    let depth = 0;
-    let cut = -1;
-    for (let i = 0; i < token.length; i++) {
-      const ch = token[i];
-      if (ch === "[" || ch === "(") depth++;
-      else if (ch === "]" || ch === ")") depth--;
-      else if (ch === ":" && depth === 0) cut = i;
-    }
     // One for another box than the element's: a child's, a descendant's or
     // a pseudo-element's, never its own paint.
-    const variants = variantsOf(token.slice(0, cut + 1));
+    const { variants, utility: written } = variantsOf(token);
     if (variants.some(targetsOther)) continue;
-    const whole = token.slice(cut + 1).replace(/^!|!$/g, "");
+    const whole = written.replace(/^!|!$/g, "");
     const utility = whole.replace(/\/(?:\[[^\]]*\]|[^/[\]]*)$/, "");
     const alpha = whole.slice(utility.length);
     const others = variants.filter((v) => v !== "dark");
-    found.push({ name: utility, prefixed: cut >= 0, dark: variants.length === 1 && !others.length, alpha });
+    found.push({ name: utility, prefixed: variants.length > 0, dark: variants.length === 1 && !others.length, alpha });
     if (!others.length || others.length === variants.length) continue;
     // A `dark:` class with a state: the dark theme's where it applies.
     const on = states?.[token];
@@ -382,21 +372,25 @@ function utilitiesOf(tokens: readonly string[], states?: Readonly<Record<string,
   return found;
 }
 
-/** A class token's variant prefix, `dark:hover:`, as its variants, `dark` and `hover`: split at each `:` outside brackets. */
-function variantsOf(prefix: string): string[] {
-  const out: string[] = [];
+/**
+ * A class token, `dark:hover:bg-x/20`, split at each `:` outside brackets:
+ * its variants, `dark` and `hover`, and its utility as written, `bg-x/20`,
+ * which is what follows the last.
+ */
+function variantsOf(token: string): { variants: string[]; utility: string } {
+  const variants: string[] = [];
   let depth = 0;
   let from = 0;
-  for (let i = 0; i < prefix.length; i++) {
-    const ch = prefix[i];
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
     if (ch === "[" || ch === "(") depth++;
     else if (ch === "]" || ch === ")") depth--;
     else if (ch === ":" && depth === 0) {
-      out.push(prefix.slice(from, i).replace(/^!/, ""));
+      variants.push(token.slice(from, i).replace(/^!/, ""));
       from = i + 1;
     }
   }
-  return out;
+  return { variants, utility: token.slice(from) };
 }
 
 /**
@@ -430,19 +424,11 @@ function targetsOther(variant: string): boolean {
 export function pseudoClasses(host: readonly string[], which: "before" | "after"): string[] {
   const out: string[] = [];
   for (const token of host) {
-    let depth = 0;
-    let cut = -1;
-    for (let i = 0; i < token.length; i++) {
-      const ch = token[i];
-      if (ch === "[" || ch === "(") depth++;
-      else if (ch === "]" || ch === ")") depth--;
-      else if (ch === ":" && depth === 0) cut = i;
-    }
-    const variants = variantsOf(token.slice(0, cut + 1));
+    const { variants, utility } = variantsOf(token);
     if (!variants.includes(which)) continue;
     const rest = variants.filter((v) => v !== which);
     if (rest.some(targetsOther)) continue;
-    out.push([...rest, token.slice(cut + 1)].join(":"));
+    out.push([...rest, utility].join(":"));
   }
   return out;
 }

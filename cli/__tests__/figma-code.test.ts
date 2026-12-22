@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,7 @@ import { formatElementReport, verify } from "../verify.js";
 import { SHADCN_TOKENS, STUB_READBACK, codeFor, mockFor, runPlan } from "./figma-build-harness.js";
 import { FONTS, loadTreeFixture, svgShapeBoxes, treeFixtureNames, withNoClass } from "./mock-figma.js";
 import type { TreeFixture } from "./mock-figma.js";
+import { makeTempDir } from "./temp.js";
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -913,26 +913,22 @@ test("formatTokens: thousands as k, millions as M with one decimal", () => {
 });
 
 test("figma code: prints the push's estimate, in text and in --json, from the calls it wrote", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-estimate-"));
-  try {
-    const snapPath = join(dir, "snaps", "styles.json");
-    mkdirSync(join(dir, "snaps"), { recursive: true });
-    writeFileSync(snapPath, JSON.stringify(loadTreeFixture("switch"), null, 2));
-    const cli = join(fileURLToPath(new URL(".", import.meta.url)), "..", "index.js");
-    const run = (...args: string[]) => execFileSync(process.execPath, [cli, "figma", "code", "--snap", snapPath, "--tokens", join(dir, "none.json"), "--out", join(dir, "figma"), ...args], { encoding: "utf8" });
-    const out = JSON.parse(run("--json")) as { calls: PlanCall[]; estimate: ReturnType<typeof estimatePush> };
-    const plan = JSON.parse(readFileSync(join(dir, "figma", "plan.json"), "utf8")) as FigmaPlan;
-    assert.deepEqual(out.estimate, estimatePush(plan));
-    assert.equal(out.estimate.calls, out.calls.length);
-    assert.equal(out.estimate.charsSent, out.calls.reduce((t, c) => t + c.chars, 0));
-    assert.equal(out.estimate.charsReturned, out.calls.reduce((t, c) => t + (c.predicted ?? 0), 0));
-    assert.equal(out.estimate.components, 1);
-    assert.ok(out.estimate.tokens.low > ESTIMATE.perPush && out.estimate.tokens.low < out.estimate.tokens.high);
-    const text = run();
-    assert.ok(text.includes(describeEstimate(out.estimate)), text);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-estimate-");
+  const snapPath = join(dir, "snaps", "styles.json");
+  mkdirSync(join(dir, "snaps"), { recursive: true });
+  writeFileSync(snapPath, JSON.stringify(loadTreeFixture("switch"), null, 2));
+  const cli = join(fileURLToPath(new URL(".", import.meta.url)), "..", "index.js");
+  const run = (...args: string[]) => execFileSync(process.execPath, [cli, "figma", "code", "--snap", snapPath, "--tokens", join(dir, "none.json"), "--out", join(dir, "figma"), ...args], { encoding: "utf8" });
+  const out = JSON.parse(run("--json")) as { calls: PlanCall[]; estimate: ReturnType<typeof estimatePush> };
+  const plan = JSON.parse(readFileSync(join(dir, "figma", "plan.json"), "utf8")) as FigmaPlan;
+  assert.deepEqual(out.estimate, estimatePush(plan));
+  assert.equal(out.estimate.calls, out.calls.length);
+  assert.equal(out.estimate.charsSent, out.calls.reduce((t, c) => t + c.chars, 0));
+  assert.equal(out.estimate.charsReturned, out.calls.reduce((t, c) => t + (c.predicted ?? 0), 0));
+  assert.equal(out.estimate.components, 1);
+  assert.ok(out.estimate.tokens.low > ESTIMATE.perPush && out.estimate.tokens.low < out.estimate.tokens.high);
+  const text = run();
+  assert.ok(text.includes(describeEstimate(out.estimate)), text);
 });
 
 test("figma code: a variant the run failed is never built, and one Figma has measured gets a placeholder only with --replace-measured", { skip: READBACK ? false : "templates/readback.js (package C) is not in this checkout" }, async () => {
@@ -990,7 +986,7 @@ test("figma code: --snap takes the directory snap wrote, and says to run snap wh
   const coded = await codeFor(snap, { templates: {} });
   const fromDir = await runFigmaCode({ snap: dirname(coded.snapPath), out: join(coded.dir, "dir-out"), templates: { readback: STUB_READBACK } });
   assert.equal(fromDir.plan.snap.digest, coded.plan.snap.digest);
-  const empty = mkdtempSync(join(tmpdir(), "storysync-no-snap-"));
+  const empty = makeTempDir("storysync-no-snap-");
   await assert.rejects(
     runFigmaCode({ snap: join(empty, ".storysync", "snaps", "styles.json"), out: join(empty, "out") }),
     (err: Error) => /^No snap at .*styles\.json: run `storysync snap` first, or pass --snap/.test(err.message) && !/ENOENT/.test(err.message),
@@ -1000,7 +996,7 @@ test("figma code: --snap takes the directory snap wrote, and says to run snap wh
 
 test("verify --plan: an alpha variable made for a component no build call builds says so, naming no call", () => {
   // Every variant of a component too big for one call: it has no build call.
-  const dir = mkdtempSync(join(tmpdir(), "storysync-unused-alpha-"));
+  const dir = makeTempDir("storysync-unused-alpha-");
   const plan: FigmaPlan = {
     version: 1, storysyncVersion: "0.4.0", snap: { path: "styles.json", measuredAt: "", digest: "" },
     calls: [{ seq: 1, kind: "variables", page: "", components: [], file: "calls/01-variables.js", result: "results/01.json", chars: 0, description: "" } as PlanCall],

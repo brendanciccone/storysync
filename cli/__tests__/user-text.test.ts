@@ -35,7 +35,7 @@ test("the CLI prints no em dashes", () => {
 });
 
 test("prose names Storysync with a capital, as the skills' and the example's headings do", () => {
-  for (const path of ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "examples/storybook-vite/README.md"]) {
+  for (const path of ["skills/claude-code.md", "skills/codex-head.md", "skills/cursor.mdc", "examples/storybook-vite/README.md"]) {
     const heading = read(path).split("\n").find((line) => line.startsWith("# ")) ?? "";
     assert.match(heading, /^# Storysync\b/, path);
   }

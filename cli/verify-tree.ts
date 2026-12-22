@@ -18,7 +18,7 @@
 import { sameFamily } from "./fonts.js";
 import { isFontKeyword, splitTopLevel } from "./snap-normalize.js";
 import type { NormalizedStyles } from "./snap-normalize.js";
-import { RECORD, RECORD_BY_TPL, borderBuiltInside, borderPaintsNothing, builtTurn, flowOf, insideStrokeDrawsBorder, outlineDraws, parentKey, rootWithStyles, transformedAround, turnOf, unturnedBecause } from "./tree-types.js";
+import { RECORD, RECORD_BY_TPL, borderBuiltInside, borderPaintsNothing, builtTurn, flowOf, insideStrokeDrawsBorder, outlineDraws, parentKey, rootWithStyles, sides, transformedAround, turnOf, unturnedBecause } from "./tree-types.js";
 import type { Box, ComponentTree, Flow, Sides, TreeNode, TurnContext } from "./tree-types.js";
 import { fnv1a32 } from "./checksum.js";
 
@@ -199,7 +199,6 @@ export interface TreeInput {
 
 // --- Expected values from facts -----------------------------------------------
 
-const sides = <T>(value: Sides<T>): [T, T, T, T] => (Array.isArray(value) ? value : [value, value, value, value]) as [T, T, T, T];
 const lower = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : v ?? null);
 const near = (a: unknown, b: unknown, tolerance: number) =>
   typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= tolerance + EPSILON;

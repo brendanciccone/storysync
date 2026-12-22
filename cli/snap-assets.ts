@@ -10,9 +10,8 @@
 import { createHash } from "node:crypto";
 import { fnv1a32 } from "./checksum.js";
 import { normalizeColor } from "./snap-normalize.js";
+import { round2 as r2 } from "./tree-types.js";
 import type { Box } from "./tree-types.js";
-
-const r2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
 
 // --- SVG ----------------------------------------------------------------------
 
@@ -52,7 +51,10 @@ const SVG_ROOT_ATTRS = ["viewBox", "preserveAspectRatio"] as const;
  */
 export const SVG_GROUP_PROPERTIES: readonly string[] = ["opacity", "clip-path", "mask", "filter"];
 
-/** Paint the page reads off each shape, as computed style property names. */
+/**
+ * Paint the page reads off each shape, as computed style property names, in
+ * the order the markup writes them (PAINT_ORDER): reordering these changes it.
+ */
 export const SVG_PAINT_PROPERTIES: readonly string[] = [
   "fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
   "opacity", "fill-rule", "clip-rule", "vector-effect", "clip-path", "mask", "filter",
@@ -67,10 +69,7 @@ export const SVG_PAINT_PROPERTIES: readonly string[] = [
  * layer rather than each shape, so it, like the others that don't
  * inherit, stays on its shapes.
  */
-const PAINT_ORDER = [
-  "fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
-  "opacity", "fill-rule", "clip-rule", "vector-effect", "clip-path", "mask", "filter",
-] as const;
+const PAINT_ORDER = SVG_PAINT_PROPERTIES;
 const PAINT_DEFAULTS: Record<string, string> = {
   fill: "#000000", "fill-opacity": "1", stroke: "none", "stroke-opacity": "1", "stroke-width": "1",
   "stroke-linecap": "butt", "stroke-linejoin": "miter", "stroke-dasharray": "none", "stroke-dashoffset": "0", opacity: "1",

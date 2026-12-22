@@ -1,3 +1,7 @@
+---
+name: storysync
+description: Sync Storybook components and design tokens from code to Figma, measuring each variant's rendered styles rather than inferring them. Use when pushing a component library to Figma, scoring what landed against what rendered, or auditing drift between code and a Figma file.
+---
 # Storysync: Storybook to Figma
 
 Read components from Storybook MCP and recreate them in Figma MCP as a visually accurate component library, with design token foundations.

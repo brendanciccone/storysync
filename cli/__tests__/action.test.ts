@@ -6,11 +6,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../version.js";
+import { makeTempDir } from "./temp.js";
 
 const ACTION = fileURLToPath(new URL("../../../action/action.yml", import.meta.url));
 
@@ -41,28 +41,24 @@ interface Run {
 }
 
 function run(step: string, report: string, files: Record<string, string>, env: Record<string, string>): Run {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
+  const dir = makeTempDir("storysync-action-");
+  mkdirSync(join(dir, ".storysync"));
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+  const outputFile = join(dir, "github-output");
+  writeFileSync(outputFile, "");
+  const r = spawnSync(process.execPath, [], {
+    cwd: dir,
+    input: script(step),
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_OUTPUT: outputFile, GITHUB_ACTION_PATH: dirname(ACTION), WORKING_DIRECTORY: ".", STORYSYNC_VERSION: VERSION, ...env },
+  });
+  const outputs: Record<string, string> = {};
+  for (const m of readFileSync(outputFile, "utf8").matchAll(/^(\w+)<<STORYSYNC_EOF\n([\s\S]*?)\nSTORYSYNC_EOF$/gm)) outputs[m[1]] = m[2];
+  let body: string | null = null;
   try {
-    mkdirSync(join(dir, ".storysync"));
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
-    const outputFile = join(dir, "github-output");
-    writeFileSync(outputFile, "");
-    const r = spawnSync(process.execPath, [], {
-      cwd: dir,
-      input: script(step),
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: outputFile, WORKING_DIRECTORY: ".", STORYSYNC_VERSION: VERSION, ...env },
-    });
-    const outputs: Record<string, string> = {};
-    for (const m of readFileSync(outputFile, "utf8").matchAll(/^(\w+)<<STORYSYNC_EOF\n([\s\S]*?)\nSTORYSYNC_EOF$/gm)) outputs[m[1]] = m[2];
-    let body: string | null = null;
-    try {
-      body = readFileSync(join(dir, report), "utf8");
-    } catch {}
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, outputs, report: body };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    body = readFileSync(join(dir, report), "utf8");
+  } catch {}
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, outputs, report: body };
 }
 
 // --- Detect drift ---
@@ -403,26 +399,22 @@ test("action Create or update issue: files only the reports this run's drift ste
   // With the issue step run after a failed step, Detect drift can have been
   // skipped, after Map components failed, and a report an earlier run of the
   // action in this job left would be filed as this run's.
-  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
-  try {
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    writeFileSync(join(dir, "storysync-token-drift.md"), "## Token drift\n");
-    writeFileSync(join(dir, "storysync-drift.md"), "## Stale component drift\n");
-    const file = (componentDrift: string) => {
-      const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", shellStep("Create or update issue")], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TOKEN_DRIFT: "true", COMPONENT_DRIFT: componentDrift },
-      });
-      assert.equal(r.status, 0, r.stdout + r.stderr);
-      return readFileSync(join(dir, "storysync-combined-drift.md"), "utf8");
-    };
-    assert.equal(file(""), "## Token drift\n\n");
-    assert.equal(file("true"), "## Token drift\n## Stale component drift\n");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-action-");
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin", "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(dir, "storysync-token-drift.md"), "## Token drift\n");
+  writeFileSync(join(dir, "storysync-drift.md"), "## Stale component drift\n");
+  const file = (componentDrift: string) => {
+    const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", shellStep("Create or update issue")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TOKEN_DRIFT: "true", COMPONENT_DRIFT: componentDrift },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return readFileSync(join(dir, "storysync-combined-drift.md"), "utf8");
+  };
+  assert.equal(file(""), "## Token drift\n\n");
+  assert.equal(file("true"), "## Token drift\n## Stale component drift\n");
 });
 
 test("action: an issue is still filed for drift found before a step that failed", () => {
@@ -481,6 +473,35 @@ test("action Detect token drift: every collection of a category is compared, not
   // Moved from one collection of the category to another is no change.
   const merged = detectTokenDrift(baseline, [colors, { category: "typography", tokens: [...fontSizes.tokens, ...fontWeights.tokens] }]);
   assert.equal(merged.outputs.result, "false", merged.stdout);
+});
+
+test("action Detect token drift: a radius DEFAULT that repeats a step is no drift, as in tokens --check", () => {
+  // A baseline from before extraction left it out holds one. The action
+  // compared tokens with its own code, and failed CI on "1 token(s) removed".
+  const lg = { name: "lg", value: "10px" };
+  const old = (value: string) => tokensJson([{ category: "radius", tokens: [{ name: "DEFAULT", value }, lg] }]);
+  const current = [{ category: "radius", tokens: [lg] }];
+  const repeated = detectTokenDrift(old("10px"), current);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(repeated.outputs.result, "false", repeated.stdout);
+
+  // One with a value of its own is a token that's gone.
+  const own = detectTokenDrift(old("12px"), current);
+  assert.match(own.report ?? "", /### Removed tokens\n- \*\*radius\*\*: 1 token\(s\) removed\n/);
+});
+
+test("action Detect token drift: the report tells new collections from changed ones, in the extraction's order", () => {
+  const dark = (value: string, bg: string) => ({ category: "colors", tokens: [{ name: "background", value, dark: { value: bg } }] });
+  const json = (collections: unknown[]) => JSON.stringify({ source: "css", sourcePath: "app/globals.css", modes: ["Light", "Dark"], collections, warnings: [] });
+  const radius = { category: "radius", tokens: [{ name: "lg", value: "10px" }] };
+  // Typography only gains a token and colors only changes one, in both
+  // themes: listed as the extraction has them, not additions first.
+  const r = run("Detect token drift", "storysync-token-drift.md", {
+    ".storysync/tokens-baseline.json": json([{ category: "typography", tokens: [fontSizes.tokens[0]] }, dark("#ffffff", "#0a0a0a")]),
+    "storysync-tokens-current.json": json([dark("#fafafa", "#000000"), radius, fontSizes]),
+  }, { TOKEN_BASELINE_PATH: ".storysync/tokens-baseline.json", TOKEN_SOURCE: "auto" });
+  assert.equal(r.outputs.result, "true", r.stdout + r.stderr);
+  assert.equal(r.report, "## Token drift\n\n### New collections\n- **radius** (1 tokens)\n\n### Changed collections\n- **colors**: 0 added, 1 changed, 1 changed in the dark theme\n- **typography**: 1 added, 0 changed\n\n");
 });
 
 test("action Detect token drift: a category with a line of :: in it is logged in the report, not run as a workflow command", () => {
@@ -601,14 +622,10 @@ test("action: the command a missing baseline prints makes a directory whose name
     assert.match(command ?? "", new RegExp(`^mkdir -p -- -x && npx ${AT_VERSION} `), r.stdout);
 
     // Run as printed, with an npx that echoes what it was asked to run.
-    const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
-    try {
-      const created = spawnSync("sh", ["-c", `npx() { echo "$*"; }; ${command}`], { cwd: dir, encoding: "utf8" });
-      assert.equal(created.status, 0, created.stderr);
-      assert.match(readFileSync(join(dir, path), "utf8"), new RegExp(`^${AT_VERSION} (map|tokens) .*--json\n$`));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = makeTempDir("storysync-action-");
+    const created = spawnSync("sh", ["-c", `npx() { echo "$*"; }; ${command}`], { cwd: dir, encoding: "utf8" });
+    assert.equal(created.status, 0, created.stderr);
+    assert.match(readFileSync(join(dir, path), "utf8"), new RegExp(`^${AT_VERSION} (map|tokens) .*--json\n$`));
   }
 });
 
@@ -677,26 +694,22 @@ function binWith(dir: string, bun?: string): string {
 
 test("action Find the package manager: a bun project on a runner without bun gets Setup Bun, at the version packageManager names", () => {
   // It failed the job, telling the user to add setup-bun themselves.
-  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
-  try {
-    writeFileSync(join(dir, "bun.lock"), "{}");
-    const find = (packageManager: string | null, bun?: string) => {
-      writeFileSync(join(dir, "package.json"), JSON.stringify(packageManager ? { packageManager } : {}));
-      rmSync(join(dir, "bin"), { recursive: true, force: true });
-      return runShell("Find the package manager", dir, { PATH: binWith(dir, bun), INSTALL_COMMAND: "" });
-    };
-    const pinned = find("bun@1.2.21+sha512.abc");
-    assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
-    assert.deepEqual(pinned.outputs, { manager: "bun", dir: realpathSync(dir), setup_bun: "true", bun_version: "1.2.21" });
-    assert.equal(find(null).outputs.bun_version, "latest");
-    // A bun that runs is used as it is.
-    const installed = find(null, "echo 1.2.0");
-    assert.deepEqual([installed.outputs.manager, installed.outputs.setup_bun], ["bun", undefined]);
-    // A shim that answers but fails is no bun.
-    assert.equal(find(null, "exit 1").outputs.setup_bun, "true");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-action-");
+  writeFileSync(join(dir, "bun.lock"), "{}");
+  const find = (packageManager: string | null, bun?: string) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(packageManager ? { packageManager } : {}));
+    rmSync(join(dir, "bin"), { recursive: true, force: true });
+    return runShell("Find the package manager", dir, { PATH: binWith(dir, bun), INSTALL_COMMAND: "" });
+  };
+  const pinned = find("bun@1.2.21+sha512.abc");
+  assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
+  assert.deepEqual(pinned.outputs, { manager: "bun", dir: realpathSync(dir), setup_bun: "true", bun_version: "1.2.21" });
+  assert.equal(find(null).outputs.bun_version, "latest");
+  // A bun that runs is used as it is.
+  const installed = find(null, "echo 1.2.0");
+  assert.deepEqual([installed.outputs.manager, installed.outputs.setup_bun], ["bun", undefined]);
+  // A shim that answers but fails is no bun.
+  assert.equal(find(null, "exit 1").outputs.setup_bun, "true");
 
   const yml = readFileSync(ACTION, "utf8");
   const setup = yml.slice(yml.indexOf("    - name: Setup Bun\n"), yml.indexOf("    - name: Install project dependencies\n"));
@@ -707,41 +720,33 @@ test("action Find the package manager: a bun project on a runner without bun get
 });
 
 test("action Install project dependencies: installs with the package manager found, where its lockfile is", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
-  try {
-    const project = join(dir, "packages", "ui");
-    mkdirSync(project, { recursive: true });
-    const r = runShell("Install project dependencies", project, {
-      PATH: binWith(dir, `echo "bun $* in $(pwd)" > ${JSON.stringify(join(dir, "ran"))}`),
-      INSTALL_COMMAND: "",
-      MANAGER: "bun",
-      MANAGER_DIR: dir,
-    });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(readFileSync(join(dir, "ran"), "utf8"), `bun install --frozen-lockfile in ${dir}\n`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-action-");
+  const project = join(dir, "packages", "ui");
+  mkdirSync(project, { recursive: true });
+  const r = runShell("Install project dependencies", project, {
+    PATH: binWith(dir, `echo "bun $* in $(pwd)" > ${JSON.stringify(join(dir, "ran"))}`),
+    INSTALL_COMMAND: "",
+    MANAGER: "bun",
+    MANAGER_DIR: dir,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(dir, "ran"), "utf8"), `bun install --frozen-lockfile in ${dir}\n`);
 });
 
 test("action Map components: passes exclude_props and request_timeout to map, with a progress line per component, and the baseline command leaves the same props out", () => {
-  const dir = mkdtempSync(join(tmpdir(), "storysync-action-"));
-  try {
-    const cli = join(dir, "dist", "cli");
-    mkdirSync(cli, { recursive: true });
-    mkdirSync(join(dir, "action"));
-    writeFileSync(join(cli, "index.js"), `require("fs").writeFileSync(${JSON.stringify(join(dir, "args.json"))}, JSON.stringify({ args: process.argv.slice(2), progress: process.env.STORYSYNC_PROGRESS })); console.log("{}");\n`);
-    const map = (env: Record<string, string>) => {
-      const r = runShell("Map components", dir, { GITHUB_ACTION_PATH: join(dir, "action"), STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "", REQUEST_TIMEOUT: "", SNAP_DIR: "", ...env });
-      assert.equal(r.status, 0, r.stdout + r.stderr);
-      return JSON.parse(readFileSync(join(dir, "args.json"), "utf8")) as { args: string[] };
-    };
-    assert.deepEqual(map({}).args, ["map", "--storybook", "http://localhost:6006", "--json", "--no-snap"]);
-    assert.deepEqual(map({ EXCLUDE_PROPS: "asChild,className", REQUEST_TIMEOUT: "900000", SNAP_DIR: ".storysync/snaps" }).args,
-      ["map", "--storybook", "http://localhost:6006", "--json", "--exclude-props", "asChild,className", "--request-timeout", "900000", "--snap", ".storysync/snaps"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = makeTempDir("storysync-action-");
+  const cli = join(dir, "dist", "cli");
+  mkdirSync(cli, { recursive: true });
+  mkdirSync(join(dir, "action"));
+  writeFileSync(join(cli, "index.js"), `require("fs").writeFileSync(${JSON.stringify(join(dir, "args.json"))}, JSON.stringify({ args: process.argv.slice(2), progress: process.env.STORYSYNC_PROGRESS })); console.log("{}");\n`);
+  const map = (env: Record<string, string>) => {
+    const r = runShell("Map components", dir, { GITHUB_ACTION_PATH: join(dir, "action"), STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "", REQUEST_TIMEOUT: "", SNAP_DIR: "", ...env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(readFileSync(join(dir, "args.json"), "utf8")) as { args: string[] };
+  };
+  assert.deepEqual(map({}).args, ["map", "--storybook", "http://localhost:6006", "--json", "--no-snap"]);
+  assert.deepEqual(map({ EXCLUDE_PROPS: "asChild,className", REQUEST_TIMEOUT: "900000", SNAP_DIR: ".storysync/snaps" }).args,
+    ["map", "--storybook", "http://localhost:6006", "--json", "--exclude-props", "asChild,className", "--request-timeout", "900000", "--snap", ".storysync/snaps"]);
 
   const yml = readFileSync(ACTION, "utf8");
   const step = yml.slice(yml.indexOf("    - name: Map components\n"), yml.indexOf("    - name: Stop Storybook\n"));
@@ -754,4 +759,25 @@ test("action Map components: passes exclude_props and request_timeout to map, wi
     BASELINE_PATH: ".storysync/baseline.json", STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "asChild,className",
   });
   assert.match(r.stdout, new RegExp(`then commit it: mkdir -p -- \\.storysync && npx ${AT_VERSION} map --storybook http://localhost:6006 --exclude-props asChild,className --json > \\.storysync/baseline\\.json`));
+});
+
+test("action Extract tokens and Map components: a CLI that fails fails the step, with its --json error as one ::error:: line", () => {
+  const dir = makeTempDir("storysync-action-");
+  const cli = join(dir, "dist", "cli");
+  mkdirSync(cli, { recursive: true });
+  mkdirSync(join(dir, "action"));
+  copyFileSync(join(dirname(ACTION), "report.cjs"), join(dir, "action", "report.cjs"));
+  const env = { GITHUB_ACTION_PATH: join(dir, "action"), TOKEN_SOURCE: "auto", STORYBOOK_URL: "http://localhost:6006", COMPONENTS: "", EXCLUDE_PROPS: "", REQUEST_TIMEOUT: "", SNAP_DIR: "" };
+  for (const [step, command] of [["Extract tokens", "tokens"], ["Map components", "map"]]) {
+    const fail = (stdout: string) => {
+      writeFileSync(join(cli, "index.js"), `process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = 3;\n`);
+      const r = runShell(step, dir, env);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(readFileSync(join(dir, "github-output"), "utf8"), "");
+      return r.stdout;
+    };
+    assert.equal(fail(JSON.stringify({ error: "Error: 100% broken\r\n::warning::forged" })), `::error::storysync ${command} failed: 100%25 broken%0D%0A::warning::forged\n`);
+    assert.equal(fail("not JSON\n"), `::error::storysync ${command} failed: not JSON\n`);
+    assert.equal(fail(""), `::error::storysync ${command} failed. Its output is above.\n`);
+  }
 });

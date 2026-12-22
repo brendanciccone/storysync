@@ -14,6 +14,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { callCode, callConstants } from "./checksum.js";
 import type { CallWriter, TemplateCarry } from "./checksum.js";
 import { findToolValue } from "./figma.js";
+import { callNumber } from "./tree-types.js";
 import type { FigmaPlan } from "./tree-types.js";
 import { READBACK_SCHEMA_VERSION } from "./verify.js";
 import type { ReadbackFile, ReadbackStyles } from "./verify.js";
@@ -315,7 +316,7 @@ export function loadPlanResults(planPath: string, { out }: { out?: string } = {}
   const unusedAlphas: string[] = [];
   for (const alpha of plan.alphas ?? []) {
     if (!alpha.components?.length || alpha.components.some((c) => builtBy.has(c))) continue;
-    const seqs = [...new Set(alpha.components.flatMap((c) => failed.get(c) ?? []))].sort((a, b) => a - b).map((n) => String(n).padStart(2, "0"));
+    const seqs = [...new Set(alpha.components.flatMap((c) => failed.get(c) ?? []))].sort((a, b) => a - b).map(callNumber);
     const name = `${alpha.variable}${alpha.collection ? ` (${alpha.collection})` : ""}: made for ${alpha.components.join(", ")}`;
     // A component no call builds, as one whose every variant was too big
     // for a call, has no call to name.
@@ -327,7 +328,7 @@ export function loadPlanResults(planPath: string, { out }: { out?: string } = {}
     if (call.kind === "build" && existsSync(join(base, call.result))) {
       builds.push({ seq: call.seq, components: call.components ?? [], at: statSync(join(base, call.result)).mtimeMs });
       for (const [component, key, what, variants] of alphaFallbacks(readFileSync(join(base, call.result), "utf8"))) {
-        fellBack.push(`call ${String(call.seq).padStart(2, "0")}: ${component}${key ? ` › ${key}` : ""}: ${what} (${variants} ${variants === 1 ? "variant" : "variants"})`);
+        fellBack.push(`call ${callNumber(call.seq)}: ${component}${key ? ` › ${key}` : ""}: ${what} (${variants} ${variants === 1 ? "variant" : "variants"})`);
       }
     }
     if (call.kind !== "read") continue;
