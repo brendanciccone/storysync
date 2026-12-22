@@ -3175,7 +3175,17 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
         advance = ctx.measureText(input.type === "password" ? "•".repeat(shown.length) : shown).width;
       }
       node.input = { type: tag === "input" ? (input.type || "text") : tag, value, placeholder, advance };
-      if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null))) node.input.drawn = true;
+      if (tag === "input" && (/^(?:date|time|datetime-local|month|week)$/.test(input.type) || (/^(?:submit|reset)$/.test(input.type) && input.getAttribute("value") === null))) {
+        // How many times its own size it is drawn, by a zoom or a transform,
+        // its own or around it: as much down as across, or it is turned, and
+        // a part of its picture would be no upright text. It keeps its value
+        // then. offsetWidth and offsetHeight are whole pixels, off by up to 1.
+        const scale = Math.abs(rect.width - input.offsetWidth) < 1 ? 1 : rect.width / input.offsetWidth;
+        if (Math.abs(rect.height / scale - input.offsetHeight) <= 2) {
+          node.input.drawn = true;
+          if (scale !== 1) node.input.scale = scale;
+        }
+      }
       if (!value && placeholder) node.input.placeholderColor = getComputedStyle(el, "::placeholder").color;
       return node;
     }

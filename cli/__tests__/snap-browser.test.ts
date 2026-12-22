@@ -1245,6 +1245,19 @@ test("captureTreeInPage: says which inputs draw a text of the browser's own", ()
   assert.deepEqual((raw.root.kids as RawTreeElement[]).map((k) => k.input!.drawn), [true, true, undefined, undefined]);
 });
 
+test("captureTreeInPage: an input with a text of the browser's own says the scale it is drawn at, and one that is turned keeps its value instead", () => {
+  const read = (rect: [number, number], offset: [number, number] = [200, 36]) => {
+    const raw = readTree({ tag: "div", rect: [0, 0, 300, 300], kids: [{ tag: "input", attrs: { type: "date" }, value: "2026-01-15", rect: [0, 0, ...rect], offset }] });
+    const { drawn, scale, value } = (raw.root.kids[0] as RawTreeElement).input!;
+    return [drawn, scale, value];
+  };
+  // At its own size, which offsetWidth and offsetHeight give in whole pixels, up or down.
+  assert.deepEqual(read([200.9, 35.1]), [true, undefined, "2026-01-15"]);
+  assert.deepEqual(read([160, 28.8]), [true, 0.8, "2026-01-15"]);
+  // Turned 5 degrees or a quarter, or scaled one way only: a slice of it would be no upright text.
+  for (const rect of [[202.38, 53.29], [36, 200], [200, 25.2]] as [number, number][]) assert.deepEqual(read(rect), [undefined, undefined, "2026-01-15"], String(rect));
+});
+
 test("drawingElementInPage: an input whose text is the browser's own draws, though it has no value or placeholder", () => {
   const story = (attrs: Record<string, string>): FakeElementSpec => ({ tag: "div", rect: [0, 0, 100, 20], attrs: { id: "storybook-root" }, kids: [{ tag: "div", rect: [0, 0, 100, 20], style: { "background-color": "rgb(255, 0, 0)" }, kids: [{ tag: "input", attrs, rect: [0, 0, 100, 20] }] }] });
   const found = (attrs: Record<string, string>) => inFakePage(story(attrs), (root) => drawingElementInPage(root.children[0].children[0], ["#storybook-root"]).tagName);
