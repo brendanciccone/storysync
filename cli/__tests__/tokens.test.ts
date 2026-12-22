@@ -2571,6 +2571,49 @@ module.exports = { content: [], theme: { extend: {
   assert.deepEqual(families.map((v) => [v.name, v.light]), [["font/sans", "Geist"], ["font/mono", "Geist Mono"]]);
 });
 
+test("Tailwind: a color that is a function is read as Tailwind calls it with no opacity, or named where that gives no color", () => {
+  // Every withOpacity() color vanished once the config was run, and nothing named them.
+  const css = ":root { --primary: 10 20 30; --accent: 40 50 60; --null-ink: 7 8 9; }";
+  const helpers = `// As Tailwind 3's docs write it, and as projects shorten it.
+const withOpacity = (name) => ({ opacityValue }) => opacityValue === undefined ? \`rgb(var(\${name}))\` : \`rgb(var(\${name}) / \${opacityValue})\`;
+const needsOpacity = (name) => ({ opacityValue }) => \`rgb(var(\${name}) / \${opacityValue})\`;
+`;
+  const result = extractTokens(projectWithTailwind(`${helpers}const palette = {};
+module.exports = { content: [], theme: { extend: {
+  colors: {
+    primary: withOpacity("--primary"),
+    accent: { DEFAULT: withOpacity("--accent"), 500: needsOpacity("--accent") },
+    muted: needsOpacity("--muted"),
+    pale: withOpacity("--null-ink"),
+    solid: ({ opacityValue = 1 }) => \`rgb(1 2 3 / \${opacityValue})\`,
+    empty: ({ opacityValue }) => \`rgba(1, 2, 3, \${opacityValue ?? ""})\`,
+    fixed: ({ opacityValue }) => \`rgb(1 2 3 / \${opacityValue.toFixed(2)})\`,
+    none: () => {},
+    typo: palette.indgo,
+    ink: "#111111",
+  },
+  spacing: { gutter: () => "1.5rem" },
+} } };
+`, { "app.css": css }), "tailwind");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["primary", "rgb(10 20 30)"], ["accent/DEFAULT", "rgb(40 50 60)"], ["pale", "rgb(7 8 9)"], ["solid", "rgb(1 2 3 / 1)"], ["ink", "#111111"]]],
+    ["spacing", [["gutter", "1.5rem"]]],
+  ]);
+  assert.deepEqual(result.warnings.filter((w) => w.startsWith("Skipped")), [
+    "Skipped dynamic value: colors accent/500 = a function, which without an opacity gives rgb(var(--accent) / undefined)",
+    "Skipped dynamic value: colors muted = a function, which without an opacity gives rgb(var(--muted) / undefined)",
+    "Skipped dynamic value: colors empty = a function, which without an opacity gives rgba(1, 2, 3, )",
+    "Skipped dynamic value: colors fixed = a function, which without an opacity throws TypeError: Cannot read properties of undefined (reading 'toFixed')",
+    "Skipped dynamic value: colors none = a function, which without an opacity gives undefined",
+    "Skipped dynamic value: colors typo = undefined",
+  ]);
+
+  // Where every color is one, there are no tokens, and each is named.
+  const all = extractTokens(projectWithTailwind(`${helpers}module.exports = { content: [], theme: { extend: { colors: { muted: needsOpacity("--muted") } } } };\n`), "tailwind");
+  assert.deepEqual(all.collections, []);
+  assert.ok(all.warnings.some((w) => w.startsWith("Skipped dynamic value: colors muted = ")), all.warnings.join("\n"));
+});
+
 test("Tailwind: a config text reads whole is never run", () => {
   const dir = projectWithTailwind(`module.exports = { content: [], theme: { extend: { colors: { accent: "#abcdef" } } } };\n`);
   // A loadConfig that would throw if called.

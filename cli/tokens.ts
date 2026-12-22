@@ -668,7 +668,7 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
   if (warnings.length > unread || skipped.length) {
     const loaded = loadTailwindTheme(configPath, root);
     if ("theme" in loaded) {
-      const fromRun: string[] = [];
+      const fromRun = loaded.skipped.map((skipped) => `Skipped dynamic value: ${skipped}`);
       collections = readCollections(themeCollections(extractThemeBlocks(`module.exports = { theme: ${configText(loaded.theme)} }`), fromRun));
       warnings.length = 0;
       warnings.push(
@@ -713,37 +713,63 @@ function extractFromTailwind(configPath: string, projectRoot?: string, darkFiles
 const LOAD_CONFIG_TIMEOUT_MS = 30_000;
 
 /**
- * Runs in a child Node, given the config and the project's own Tailwind
- * loadConfig and resolveConfig: prints, as JSON, the theme Tailwind
- * resolves from the config, presets, plugins' themes and functions
- * included, less each value Tailwind's own default theme has the same.
+ * Runs in a child Node, given the config, the project's own Tailwind
+ * loadConfig and resolveConfig, and the theme keys to read: prints, as
+ * JSON, the theme Tailwind resolves from the config, presets, plugins'
+ * themes and functions included, less each value Tailwind's own default
+ * theme has the same. JSON holds no function, so a value that is one, as
+ * `withOpacity("--primary")` makes a color, is called as Tailwind calls it
+ * where it has no opacity to give. Many need one, and give `rgb(var(--primary)
+ * / undefined)`: `skipped` says so of each, and of a value that is undefined.
  */
-const LOAD_THEME = `
-const [config, loadPath, resolvePath] = process.argv.slice(1);
+const LOAD_THEME = String.raw`
+const [config, loadPath, resolvePath, ...keys] = process.argv.slice(1);
 const pick = (m) => (m && m.__esModule ? m.default : m.default || m);
 const loadConfig = pick(require(loadPath));
 const resolveConfig = pick(require(resolvePath));
 const theme = resolveConfig(loadConfig(config)).theme || {};
 const base = resolveConfig({ content: ["-"] }).theme || {};
+const isObject = (v) => Object.prototype.toString.call(v) === "[object Object]" && typeof v.toJSON !== "function";
+// What JavaScript writes for a value there isn't, or an opacity's place left empty.
+const incomplete = /undefined|NaN|\bnull\b|\[object |(?:\/|[^(\s]\s*,)\s*\)/;
+const usable = (v) => (typeof v === "string" ? v.trim() !== "" && !incomplete.test(v.replace(/--[\w-]+/g, "")) : typeof v === "number" || Array.isArray(v));
+const skipped = [];
+const settle = (value, at) => {
+  if (isObject(value)) {
+    const entries = Object.entries(value).map(([name, v]) => [name, settle(v, at + (at.includes(" ") ? "/" : " ") + name)]);
+    return Object.fromEntries(entries.filter(([, v]) => v !== undefined));
+  }
+  if (value === undefined) skipped.push(at + " = undefined");
+  if (typeof value !== "function") return value;
+  let outcome;
+  try {
+    const given = value({});
+    if (usable(given)) return given;
+    outcome = "gives " + (typeof given === "string" && given.trim() ? given : JSON.stringify(given) || String(given));
+  } catch (error) {
+    outcome = "throws " + error;
+  }
+  skipped.push(at + " = a function, which without an opacity " + outcome.replace(/\s+/g, " "));
+};
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const own = {};
-for (const [key, value] of Object.entries(theme)) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-  const kept = {};
-  for (const [name, v] of Object.entries(value)) if (!same(v, (base[key] || {})[name])) kept[name] = v;
-  if (Object.keys(kept).length) own[key] = kept;
+for (const key of keys) {
+  if (!isObject(theme[key])) continue;
+  const kept = Object.entries(settle(theme[key], key)).filter(([name, v]) => !same(v, (base[key] || {})[name]));
+  if (kept.length) own[key] = Object.fromEntries(kept);
 }
-process.stdout.write(JSON.stringify(own, (k, v) => (typeof v === "function" ? undefined : v)));
+process.stdout.write(JSON.stringify({ theme: own, skipped }));
 `;
 
 /**
  * Loads the Tailwind config at `configPath` as Tailwind does, with the
  * project's own tailwindcss (3.3 or later has loadConfig, which takes
  * TypeScript and ESM configs too), in a child process, so the user's code
- * runs as their build runs it and never in storysync's own. The theme it
- * resolves, less Tailwind's defaults; or why it couldn't.
+ * runs as their build runs it and never in storysync's own. The keys of the
+ * theme it resolves that tokens are read from, less Tailwind's defaults, and
+ * the values there it had to skip; or why it couldn't.
  */
-export function loadTailwindTheme(configPath: string, projectRoot: string): { theme: Record<string, unknown> } | { error: string } {
+export function loadTailwindTheme(configPath: string, projectRoot: string): { theme: Record<string, unknown>; skipped: string[] } | { error: string } {
   let loadPath: string;
   let resolvePath: string;
   try {
@@ -754,12 +780,10 @@ export function loadTailwindTheme(configPath: string, projectRoot: string): { th
     return { error: "the project has no tailwindcss with loadConfig and resolveConfig (Tailwind 3.3 or later) to load it with" };
   }
   try {
-    const out = execFileSync(process.execPath, ["-e", LOAD_THEME, resolve(configPath), loadPath, resolvePath], {
+    const out = execFileSync(process.execPath, ["-e", LOAD_THEME, resolve(configPath), loadPath, resolvePath, ...CATEGORY_KEYS.map(([, key]) => key)], {
       cwd: resolve(projectRoot), encoding: "utf8", timeout: LOAD_CONFIG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     });
-    const theme = JSON.parse(out) as unknown;
-    if (!theme || typeof theme !== "object" || Array.isArray(theme)) return { error: "it resolved no theme" };
-    return { theme: theme as Record<string, unknown> };
+    return JSON.parse(out) as { theme: Record<string, unknown>; skipped: string[] };
   } catch (err) {
     const e = err as { stderr?: string; message?: string; code?: string };
     if (e.code === "ETIMEDOUT") return { error: `it took longer than ${LOAD_CONFIG_TIMEOUT_MS / 1000} seconds` };
