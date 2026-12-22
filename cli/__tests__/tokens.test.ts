@@ -1756,6 +1756,84 @@ test("Tailwind: a key set in both theme and theme.extend is read from both, exte
   assert.deepEqual(tokenTable(extractTokens(nested)), [["colors", [["mark", "#ffff00"]]]]);
 });
 
+test("Tailwind: a value that names something else is resolved by running the config, or left out with a warning, never a token as its name", () => {
+  // `primary: colors.indigo` was a color token whose value was the text
+  // `colors.indigo`, and a shorthand key was dropped, both with no warning.
+  const config = `const colors = require("./palette");
+const brand = "#123456";
+const accent = "#abcdef";
+module.exports = { content: [], theme: { extend: {
+  colors: {
+    primary: colors.indigo,
+    danger: colors.red[500],
+    brand: brand,
+    accent,
+    grey: { ...colors.grey, 900: "#1a1a1a" },
+    ink: "#111111",
+    mixed: "#" + colors.hex,
+    ring: 'rgb(1 2 3)',
+  },
+  spacing: { none: 0, pull: -4, half: .5, tiny: 1e-3, gap: "1rem" },
+  boxShadow: { layered: ["0 1px #000000", "0 2px #000000"], drawn: ["0 1px #000000", colors.shadow] },
+  fontSize: { ...colors.sizes, hero: "4rem" },
+} } };
+`;
+  const palette = `module.exports = { indigo: { 500: "#6366f1", 600: "#4f46e5" }, red: { 500: "#ef4444" }, grey: { 100: "#eeeeee" }, hex: "222222", shadow: "0 3px #000000", sizes: { body: "1rem" } };\n`;
+  const literals = [
+    ["spacing", [["none", "0"], ["pull", "-4"], ["half", ".5"], ["tiny", "1e-3"], ["gap", "1rem"]]],
+    ["typography", [["hero", "4rem"]]],
+    ["shadows", [["layered", `["0 1px #000000", "0 2px #000000"]`]]],
+  ];
+  // Not loadable: the literals are read, and each of the rest is named.
+  const text = makeProject({ "tailwind.config.js": config, "palette.js": palette });
+  {
+    const result = extractTokens(text);
+    assert.deepEqual(tokenTable(result), [
+      ["colors", [["grey/900", "#1a1a1a"], ["ink", "#111111"], ["ring", "rgb(1 2 3)"]]],
+      ...literals,
+    ]);
+    assert.deepEqual(result.warnings.filter((w) => w.startsWith("Skipped")).sort(), [
+      "Skipped dynamic value: boxShadow drawn = [\"0 1px #000000\", colors.shadow]",
+      "Skipped dynamic value: colors accent = accent",
+      "Skipped dynamic value: colors brand = brand",
+      "Skipped dynamic value: colors danger = colors.red[500]",
+      "Skipped dynamic value: colors grey = ...colors.grey",
+      "Skipped dynamic value: colors mixed = \"#\" + colors.hex",
+      "Skipped dynamic value: colors primary = colors.indigo",
+      "Skipped dynamic value: fontSize = ...colors.sizes",
+    ]);
+    assert.ok(result.warnings.some((w) => w.startsWith("Could not load ")), result.warnings.join("\n"));
+  }
+
+  // Loadable: every one has its value.
+  const loaded = extractTokens(projectWithTailwind(config, { "palette.js": palette }));
+  assert.match(loaded.warnings[0], /^Loaded .*tailwind\.config\.js as Tailwind does/);
+  assert.equal(loaded.warnings.length, 1, loaded.warnings.join("\n"));
+  assert.deepEqual(Object.fromEntries(loaded.collections.find((c) => c.category === "colors")!.tokens.map((t) => [t.name, t.value])), {
+    "primary/500": "#6366f1", "primary/600": "#4f46e5", danger: "#ef4444", brand: "#123456", accent: "#abcdef",
+    "grey/100": "#eeeeee", "grey/900": "#1a1a1a", ink: "#111111", mixed: "#222222", ring: "rgb(1 2 3)",
+  });
+  assert.ok(loaded.collections.some((c) => c.tokens.some((t) => t.name === "body" && t.value === "1rem")));
+});
+
+test("Theme file: a value that names something else is left out with a warning, and a literal's text is kept as it was", () => {
+  const dir = makeProject({
+    "src/theme.ts": `const blue = "#0000ff";
+export const colors = { primary: blue, link: palette.blue[500], blue, ink: "#111111", deep: 0x0000ff };
+export const typography = { sm: ["0.875rem", { lineHeight: "1.25rem" }], base: 16, quote: 'it\\'s' };`,
+  });
+  const result = extractTokens(dir, "theme");
+  assert.deepEqual(tokenTable(result), [
+    ["colors", [["ink", "#111111"], ["deep", "0x0000ff"]]],
+    ["typography", [["sm", `["0.875rem", { lineHeight: "1.25rem" }]`], ["base", "16"], ["quote", "it\\'s"]]],
+  ]);
+  assert.deepEqual([...result.warnings].sort(), [
+    "Skipped dynamic value: colors blue = blue",
+    "Skipped dynamic value: colors link = palette.blue[500]",
+    "Skipped dynamic value: colors primary = blue",
+  ]);
+});
+
 // --- Config warnings ---
 
 test("Tailwind: a plugin's require() doesn't warn that values may be missing, and one elsewhere does", () => {

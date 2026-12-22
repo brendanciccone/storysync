@@ -1578,6 +1578,9 @@ function extendOver<T>(lists: T[][], nameOf: (entry: T) => string): T[] {
   }, []);
 }
 
+/** A whole string literal, so `"#" + hex + "80"`, which starts and ends as one, isn't. */
+const STRING_LITERAL = /^(['"`])(?:\\[\s\S]|(?!\1)[^\\])*\1$/;
+
 /**
  * A JS string literal's text, '...', "..." or `...` without `${}`, or a
  * bare number, as a weight's `500`; null for anything the config works
@@ -1586,8 +1589,10 @@ function extendOver<T>(lists: T[][], nameOf: (entry: T) => string): T[] {
 function literalValue(src: string): string | null {
   const s = src.trim();
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)[a-z%]*$/i.test(s)) return s;
+  // JavaScript's other numbers: `1e-3`, `0x0000ff`, `1_000`.
+  if (/^[+-]?\.?\d/.test(s) && !Number.isNaN(Number(s.replace(/_/g, "")))) return s;
+  if (!STRING_LITERAL.test(s)) return null;
   const q = s[0];
-  if (s.length < 2 || !(q === "'" || q === '"' || q === "`") || s[s.length - 1] !== q) return null;
   if (q === "`") return templateString(s);
   if (q === '"') {
     try {
@@ -1597,6 +1602,27 @@ function literalValue(src: string): string | null {
     }
   }
   return s.slice(1, -1).replace(/\\(.)/g, "$1").trim();
+}
+
+/** Whether a value is written out whole: a literal, or an array or object of them. */
+function isWrittenOut(value: string): boolean {
+  const v = value.trim();
+  if (!v.startsWith("[") && !v.startsWith("{")) return literalValue(v) !== null;
+  return splitTopLevel(v.slice(1, -1), ",").every((item) =>
+    !item.trim() || isWrittenOut(v.startsWith("[") ? item : item.replace(/^\s*(['"]?)[^'":]+\1\s*:/, "")));
+}
+
+/**
+ * Warns of the entries of an object that extractKeyValuePairs has no value
+ * for: a shorthand key, as the `brand` in `{ brand, ink: "#111" }`, and a
+ * spread. `at` is where the object is: `colors`, or `colors grey`.
+ */
+function warnOfReferences(block: string, at: string, warnings: string[]): void {
+  for (const entry of splitTopLevel(block, ",")) {
+    const text = entry.trim().replace(/\s+/g, " ");
+    if (/^[A-Za-z_$][\w$]*$/.test(text)) warnings.push(`Skipped dynamic value: ${at.includes(" ") ? `${at}/` : `${at} `}${text} = ${text}`);
+    else if (text.startsWith("...")) warnings.push(`Skipped dynamic value: ${at} = ${text}`);
+  }
 }
 
 /**
@@ -1629,7 +1655,10 @@ function fontStack(value: string): string | null {
  */
 function extractTailwindTypography(blocks: ThemeBlocks, warnings: string[]): TokenValue[] {
   const pairsOf = (key: string): [string, string][] =>
-    extendOver(themeKeyBlocks(blocks, key).map(extractKeyValuePairs), ([name]) => name);
+    extendOver(themeKeyBlocks(blocks, key).map((block) => {
+      warnOfReferences(block, key, warnings);
+      return extractKeyValuePairs(block);
+    }), ([name]) => name);
   const skipped = (key: string, name: string, value: string) => warnings.push(`Skipped dynamic value: ${key} ${name} = ${value.trim()}`);
   const families: TokenValue[] = [];
   for (const [name, value] of pairsOf("fontFamily")) {
@@ -1692,8 +1721,14 @@ function templateString(literal: string): string | null {
   return text.includes("${") ? null : text.trim();
 }
 
+/**
+ * An object's tokens, a nested one's named `brand/500`. A value that is no
+ * literal, as `colors.indigo` or `brand`, is known only when the file runs:
+ * its text was taken as the token's value, with no warning to say so.
+ */
 function flattenObject(block: string, prefix: string, tokens: TokenValue[], context: string, warnings: string[]): void {
   const pairs = extractKeyValuePairs(block);
+  warnOfReferences(block, prefix ? `${context} ${prefix}` : context, warnings);
 
   for (const [key, value] of pairs) {
     const name = prefix ? `${prefix}/${key}` : key;
@@ -1713,6 +1748,8 @@ function flattenObject(block: string, prefix: string, tokens: TokenValue[], cont
         const isDynamicCall = /(?:theme|require|resolve|fn)\s*\(/.test(cleaned);
         if (isDynamicCall) {
           warnings.push(`Skipped dynamic value: ${context} ${name} = ${cleaned}`);
+        } else if (!isWrittenOut(value)) {
+          warnings.push(`Skipped dynamic value: ${context} ${name} = ${value.trim()}`);
         } else {
           tokens.push({ name, value: cleaned, group: prefix || undefined });
         }
