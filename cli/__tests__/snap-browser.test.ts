@@ -466,6 +466,9 @@ test("captureStory: with no preview to read, Storybook's warning still rejects t
 
 // --- Element trees ---
 
+/** An element's evaluateHandle for what is drawn otherwise only while its picture is taken, where that is nothing. */
+const AS_IT_IS = async () => ({ evaluate: async () => {}, dispose: async () => {} });
+
 test("captureTree: what only a picture can keep is a screenshot of its element, and an image whose bytes can't be had too", async () => {
   // A 4 by 2 PNG's header is all the screenshot needs to be.
   const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000400000002080600000000", "hex");
@@ -474,6 +477,7 @@ test("captureTree: what only a picture can keep is a screenshot of its element, 
     // The video, third, has no box to take a picture of by the time it is taken.
     boundingBox: async () => (path[0] === 2 ? null : { x: 0, y: 0, width: 2, height: 1 }),
     isVisible: async () => true,
+    evaluateHandle: AS_IT_IS,
     screenshot: async () => { shot.push(path); return png; },
     dispose: async () => {},
   });
@@ -556,7 +560,7 @@ test("captureTree: an image whose position can't be read is a screenshot of it, 
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, evaluateHandle: AS_IT_IS, screenshot: async () => png, dispose: async () => {} }),
       dispose: async () => {},
     }),
   };
@@ -675,7 +679,7 @@ class FadedElement {
   }
 }
 
-test("captureTree: a date input's text is pictured without the fade its layers have, which is put back, even where the picture fails", async () => {
+test("captureTree: a date input's text, a checkbox and a background only a screenshot can keep are pictured without the fade their layers have, which is put back, even where the picture fails", async () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000c8000000280806000000", "hex");
   const scope = globalThis as Record<string, unknown>;
   const saved = scope.getComputedStyle;
@@ -690,6 +694,8 @@ test("captureTree: a date input's text is pictured without the fade its layers h
       kids: [
         { k: "e", tag: "input", box: [0, 0, 100, 20], cs: { opacity: "0.5" }, path: [0], kids: [], text: {}, input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true } },
         { k: "e", tag: "input", box: [0, 20, 13, 13], cs: { appearance: "auto", opacity: "0.5" }, path: [1], kids: [], text: {}, input: { type: "checkbox", value: "on", placeholder: "", advance: 0 } },
+        // Its size is 0 across, which is no part of the image to keep.
+        { k: "e", tag: "div", box: [0, 40, 100, 20], cs: { opacity: "0.5", "background-image": 'url("https://example.test/a.png")', "background-repeat": "no-repeat", "background-size": "0px 100%" }, path: [2], kids: [] },
       ],
     },
     fonts: {},
@@ -700,8 +706,9 @@ test("captureTree: a date input's text is pictured without the fade its layers h
       const page = new FadedElement(null, { filter: "blur(2px)" });
       const root = new FadedElement(page, {}, "color:red");
       // Faded by a class, as shadcn's disabled:opacity-50 with transition-all, and inline, as it was written.
-      const inputs = [new FadedElement(new FadedElement(root, { opacity: "0.5" }), { "mix-blend-mode": "multiply" }, "opacity:.5"), new FadedElement(root, { opacity: "0.5" })];
-      const chain = [inputs[0], inputs[0].parentElement!, root, page];
+      const input = new FadedElement(new FadedElement(root, { opacity: "0.5" }), { "mix-blend-mode": "multiply" }, "opacity:.5");
+      const [checkbox, box] = [new FadedElement(root, { opacity: "0.5" }), new FadedElement(root, { opacity: "0.5" })];
+      const chains = [[input, input.parentElement!, root, page], [checkbox, root, page], [box, root, page]];
       const seen: string[][] = [];
       const target = {
         evaluate: async () => capture,
@@ -710,13 +717,13 @@ test("captureTree: a date input's text is pictured without the fade its layers h
             boundingBox: async () => ({ x: 0, y: 20 * index, width: 100, height: 20 }),
             isVisible: async () => true,
             evaluateHandle: async (fn: (el: Element) => () => void) => {
-              const handed = fn(inputs[index] as unknown as Element);
+              const handed = fn(chains[index][0] as unknown as Element);
               return { evaluate: async (call: (handed: () => void) => void) => call(handed), dispose: async () => {} };
             },
             screenshot: async (options: object) => {
               // Playwright, to hide a caret, rewrites the style of every input on the page.
               assert.deepEqual(options, { type: "png", timeout: 1000, ...(index ? {} : { caret: "initial" }) });
-              seen.push(index ? [inputs[1].text ?? ""] : chain.map((at) => ["opacity", "filter", "mix-blend-mode"].map((name) => at.computed(name)).join(" ")));
+              seen[index] = chains[index].map((at) => ["opacity", "filter", "mix-blend-mode"].map((name) => at.computed(name)).join(" "));
               if (fails) throw new TimeoutError("elementHandle.screenshot: Timeout 1000ms exceeded.");
               return png;
             },
@@ -725,13 +732,16 @@ test("captureTree: a date input's text is pictured without the fade its layers h
           dispose: async () => {},
         }),
       };
-      const tree = await captureTree({ evaluate: async () => ({ mime: "image/png", base64: png.toString("base64") }) } as unknown as Page, target as never, null, 1000);
-      assert.deepEqual(tree.nodes.slice(1).map((n) => [n.k, n.op, n.raster]), [["input", 0.5, undefined], ["input/#value", undefined, fails ? undefined : 1], ["input:2", 0.5, fails ? undefined : 1]]);
-      // A filter that does nothing in place of one: what is fixed in it stays placed by it. The checkbox, a picture whole, is as ever.
-      assert.deepEqual(seen, [["1 none normal", "1 none normal", "1 none normal", "1 opacity(1) normal"], [""]]);
-      assert.deepEqual([...chain, inputs[1]].map((at) => at.text), ["opacity:.5", null, "color:red", null, null]);
-      assert.deepEqual(chain.map((at) => at.computed("opacity")), [".5", "0.5", "1", "1"]);
-      assert.deepEqual(chain.flatMap((at) => at.ran), []);
+      const drawn = { evaluate: async (_fn: unknown, arg: unknown) => (typeof arg === "string" ? [40, 40] : { mime: "image/png", base64: png.toString("base64") }) };
+      const tree = await captureTree(drawn as unknown as Page, target as never, { body: () => Promise.resolve(png), stop: () => {} }, 1000);
+      const raster = fails ? undefined : 1;
+      assert.deepEqual(tree.nodes.slice(1).map((n) => [n.k, n.op, n.raster]), [["input", 0.5, undefined], ["input/#value", undefined, raster], ["input:2", 0.5, raster], ["div", 0.5, raster]]);
+      // A filter that does nothing in place of one: what is fixed in it stays placed by it.
+      assert.deepEqual(seen, chains.map((chain) => chain.map((at) => (at === page ? "1 opacity(1) normal" : "1 none normal"))));
+      const all = [...chains[0], checkbox, box];
+      assert.deepEqual(all.map((at) => at.text), ["opacity:.5", null, "color:red", null, null, null]);
+      assert.deepEqual(all.map((at) => at.computed("opacity")), [".5", "0.5", "1", "1", "0.5", "0.5"]);
+      assert.deepEqual(all.flatMap((at) => at.ran), []);
     }
   } finally {
     scope.getComputedStyle = saved;
@@ -766,7 +776,7 @@ test("captureTree: an image whose bytes throw as they are read is a screenshot o
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, evaluateHandle: AS_IT_IS, screenshot: async () => png, dispose: async () => {} }),
       dispose: async () => {},
     }),
   };

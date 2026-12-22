@@ -3359,8 +3359,8 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
 /**
  * Runs in the page: draws `el` with no opacity, filter or blend mode of its
  * own or of what is around it, until what this returns is called, which puts
- * their styles back. A picture of its text goes in layers that have them
- * already, and would be faded twice.
+ * their styles back. A picture of it, or of its text, goes in layers that
+ * have them already, and would be faded twice.
  */
 export function unfadeInPage(el: Element): () => void {
   // Each as it is where there is none, and what to draw with instead: what is
@@ -3401,10 +3401,10 @@ export function unfadeInPage(el: Element): () => void {
 }
 
 /**
- * A screenshot of the element at `path`, or null when it is hidden or has no
- * box to take one of: of all of it, or of the part `clip` gives, unfaded
- * (unfadeInPage), cut from it in `page` as a PNG, as a JPEG would blur the
- * text it is of.
+ * A screenshot of the element at `path`, unfaded (unfadeInPage), or null
+ * when it is hidden or has no box to take one of: of all of it, or of the
+ * part `clip` gives, cut from it in `page` as a PNG, as a JPEG would blur
+ * the text it is of.
  */
 async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
@@ -3415,7 +3415,7 @@ async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[]
     if (!box || box.width <= 0 || box.height <= 0) return null;
     // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
     if (!(await element.isVisible())) return null;
-    if (clip) undo = await element.evaluateHandle(unfadeInPage);
+    undo = await element.evaluateHandle(unfadeInPage);
     // An input with a `clip` has no caret, and hiding one rewrites the style of every input on the page.
     const png = await element.screenshot({ type: "png", timeout: timeoutMs, ...(clip ? { caret: "initial" as const } : {}) });
     const size = clip ? pngSize(png) : null;
