@@ -243,6 +243,8 @@ export interface BuiltTree {
   nodes: TreeNode[];
   /** Nodes past the limits, dropped with their subtrees. */
   truncated?: { nodes: number; at: string };
+  /** The elements among those dropped, as the page read them. */
+  cut: Set<RawTreeElement>;
   /** Every SVG kept as a vector, by asset id. */
   svg: Record<string, string>;
   images: PendingImage[];
@@ -1487,6 +1489,7 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
   const nodes: TreeNode[] = [];
   const movedInside: string[] = [];
   const kept = new Set<Item>();
+  const cut = new Set<RawTreeElement>();
   let total = 0;
   let at: string | null = null;
   // The facts of a node are made only when it is kept, so an image past
@@ -1502,7 +1505,10 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
     const isPart = item.kind === "value" && !!item.el!.part;
     if (!isPart) total++;
     const keep = isPart ? kept.has(parent!) : depth <= maxDepth && kept.size < maxNodes;
-    if (!keep && at === null) at = key;
+    if (!keep) {
+      at ??= key;
+      if (item.kind === "el") cut.add(item.el!);
+    }
     if (keep) nodes.push(factsOf(item, key, parent, parentBox, ctx));
     if (keep && !isPart) kept.add(item);
     if (keep && item.drewOutside) movedInside.push(key);
@@ -1524,6 +1530,7 @@ export function buildTree(capture: RawTreeCapture, options: TreeBuildOptions = {
   return {
     nodes,
     ...(at !== null ? { truncated: { nodes: total, at } } : {}),
+    cut,
     svg: ctx.svg,
     images: ctx.images.filter((i) => keptKeys.has(i.key)),
     rasters: ctx.rasters.filter((r) => keptKeys.has(r.key)),

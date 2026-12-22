@@ -931,6 +931,9 @@ test("captureTree: what is drawn in a control is a picture of it alone, and all 
   }
   // Turned, it holds none, and isn't looked at.
   assert.deepEqual((await capture([input([0], { rotate: "90deg" }, [120, 6])], found)).did, "");
+  // Nor is one past where the tree is cut, as in a long table with a switch in each row. The last one before that is.
+  const rows = await capture(Array.from({ length: 450 }, (_, i) => input([i])), found);
+  assert.deepEqual([rows.did.match(/picture/g)!.length, rows.nodes.filter((node) => node.raster).length], [399, 399]);
 });
 
 test("aloneInPage: draws a control's parts alone, in a shadow root too, and puts back what it changed", () => {

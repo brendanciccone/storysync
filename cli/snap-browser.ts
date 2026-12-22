@@ -3804,9 +3804,11 @@ export async function captureTree(
   const raw = await target.evaluate(treeReader, args) as RawTreeCapture | null;
   if (!raw?.root) throw new Error("the page returned no tree");
   // Each control is found before any is looked at: a long list can draw other rows once it is scrolled to one.
+  // One the tree is cut before isn't, as over half the switches in a table of 100 rows are: a picture of each takes some 100 ms.
   const controls: { el: RawTreeElement; element: ElementHandle<Element> | null }[] = [];
+  let cut: Set<RawTreeElement> | undefined;
   const find = async (el: RawTreeElement): Promise<void> => {
-    if (el.parts && holdsPart(el)) controls.push({ el, element: await elementAt(target, el.path) });
+    if (el.parts && holdsPart(el) && !(cut ??= buildTree(raw).cut).has(el)) controls.push({ el, element: await elementAt(target, el.path) });
     for (const kid of el.kids) if (kid.k === "e") await find(kid);
   };
   await find(raw.root);
