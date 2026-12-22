@@ -469,9 +469,10 @@ commit that made it.
       `check("order", visibleReorder(children, got) === null, want, got)`.
       With that one change, C's verify scores every fixture at 100% in the
       mock, Attachment included.
-    - To take the spec as written instead, set `REORDER_NON_OVERLAPPING` to
-      false in `cli/figma-layout.ts`. Only Attachment's root loses auto
-      layout: 4 of 85 fixture frames, and 30 of 359 on A's live snap.
+    - Taking the spec as written instead would mean sending every such frame
+      to NONE in `cli/figma-layout.ts`'s `fit`. Only Attachment's root would
+      lose auto layout: 4 of 85 fixture frames, and 30 of 359 on A's live
+      snap.
 24. **A wrapping flex whose children fit on one line is laid out as one
     line.** This is item 20's other half. A wrap onto several lines is still
     NONE.

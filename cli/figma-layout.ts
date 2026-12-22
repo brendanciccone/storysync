@@ -16,15 +16,8 @@
 
 import { SPIKE } from "./figma-spike.js";
 import type { Spike } from "./figma-spike.js";
+import { round2 } from "./tree-types.js";
 import type { Box, Kind, TreeLayout } from "./tree-types.js";
-
-/**
- * Whether to put siblings in flow order when paint order differs and the
- * reordered ones don't overlap; see planLayout. False sends every such frame
- * to NONE (section 8.4.6 as written): Attachment's root, for one. verify's
- * `order` check must use visibleReorder while this is true.
- */
-export const REORDER_NON_OVERLAPPING = true;
 
 /**
  * The first pair of siblings that Figma's layer order paints the other way
@@ -102,8 +95,6 @@ const tolerance = (child: LayoutChild) => (child.kind === "T" ? 1 : 0.5);
 
 const BLOCK_FLOW = new Set(["block", "flow-root", "list-item", "inline-block"]);
 
-const round2 = (n: number): number => Math.round(Math.round(n * 1e8) / 1e6) / 100 || 0;
-
 const overlaps = (a: Box, b: Box) =>
   Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) > 0.5 && Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]) > 0.5;
 
@@ -135,8 +126,10 @@ function declaredCounter(L: TreeLayout | undefined, flex: boolean): LayoutPlan["
  *   layer order is both its flow order and its paint order, while a tree
  *   stores siblings in paint order, where a `relative` child paints after the
  *   static siblings beside it. When the two differ, the flow order is taken
- *   if no reordered sibling overlaps another (REORDER_NON_OVERLAPPING), since
- *   paint order then shows nowhere; otherwise NONE.
+ *   if no reordered sibling overlaps another (visibleReorder), since paint
+ *   order then shows nowhere; otherwise NONE. Section 8.4.6 as written would
+ *   send every such frame to NONE, Attachment's root for one. verify-tree's
+ *   `order` check must judge the same way, by its own visibleReorder.
  * - A wrapping flex whose children sit on one line is laid out as one line.
  * - Sizing: the frame hugs an axis where its padding, stroke and children
  *   (with their spacing, along the flow; the largest that doesn't fill,
@@ -205,8 +198,8 @@ function fit(
   const order = layerOrder(children, flow.map((k) => k.k));
   if (order.some((k, i) => k !== children[i].k)) {
     // Where the reordered siblings keep apart, paint order shows nowhere.
-    const shown = REORDER_NON_OVERLAPPING ? visibleReorder(children.map((k) => ({ k: k.k, box: k.paint ?? k.box })), order) : true;
-    if (shown) return REORDER_NON_OVERLAPPING ? "its children paint in another order than they flow, and some of them overlap" : "its children paint in another order than they flow";
+    const shown = visibleReorder(children.map((k) => ({ k: k.k, box: k.paint ?? k.box })), order);
+    if (shown) return "its children paint in another order than they flow, and some of them overlap";
   }
   const size = (k: LayoutChild) => k.box[ms];
   const gaps = flow.slice(1).map((k, i) => k.box[m] - (flow[i].box[m] + size(flow[i])));
