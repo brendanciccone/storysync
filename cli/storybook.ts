@@ -233,32 +233,35 @@ export function indexUrls(storybookUrl: string): URL[] {
   return urls.filter((url, i) => urls.findIndex((u) => u.href === url.href) === i);
 }
 
-/** Storybook's component manifest, which its docs are made from, or null when it can't be read before `signal` aborts. */
-async function fetchManifest(storybookUrl: string, signal: AbortSignal): Promise<unknown> {
-  for (const url of indexUrls(storybookUrl).map((u) => new URL(u.pathname.replace(/index\.json$/, "manifests/components.json"), u))) {
+/** The JSON at the first of `urls` that has any, or null when none does before `signal` aborts. */
+async function fetchJson(urls: URL[], signal: AbortSignal): Promise<unknown> {
+  for (const url of urls) {
     if (signal.aborted) break;
     try {
       const res = await fetch(url, { signal });
       if (res.ok) return await res.json();
     } catch {
-      // Not there, or not JSON: nothing to key a cache by.
+      // Not there, or not JSON: try the next place.
     }
   }
   return null;
 }
 
-/** Storybook's index.json, or null when it can't be read before `signal` aborts. */
-async function fetchIndex(storybookUrl: string, signal: AbortSignal): Promise<unknown> {
-  for (const url of indexUrls(storybookUrl)) {
-    if (signal.aborted) break;
-    try {
-      const res = await fetch(url, { signal });
-      if (res.ok) return await res.json();
-    } catch {
-      // Not there, or not JSON: try the next place, then rebuild from IDs.
-    }
-  }
-  return null;
+/**
+ * Storybook's component manifest, which its docs are made from, or null when
+ * it can't be read before `signal` aborts, leaving nothing to key a cache by.
+ */
+function fetchManifest(storybookUrl: string, signal: AbortSignal): Promise<unknown> {
+  const urls = indexUrls(storybookUrl).map((u) => new URL(u.pathname.replace(/index\.json$/, "manifests/components.json"), u));
+  return fetchJson(urls, signal);
+}
+
+/**
+ * Storybook's index.json, or null when it can't be read before `signal`
+ * aborts, and titles are rebuilt from IDs.
+ */
+function fetchIndex(storybookUrl: string, signal: AbortSignal): Promise<unknown> {
+  return fetchJson(indexUrls(storybookUrl), signal);
 }
 
 /**
@@ -555,7 +558,7 @@ export class StorybookClient {
   async getComponent(id: string, displayName?: string, title?: string, category?: string): Promise<StorybookComponent> {
     const text = await this.docsText(id);
     const name = displayName ?? id;
-    return { name, title, category, props: this.parseProps(text), stories: this.parseStories(id, text) };
+    return { name, title, category, props: this.parseProps(text), stories: parseStories(id, text) };
   }
 
   /**
@@ -833,10 +836,6 @@ export class StorybookClient {
       break;
     }
     return props;
-  }
-
-  private parseStories(docId: string, text: string): { id: string; name: string }[] {
-    return parseStories(docId, text);
   }
 }
 
