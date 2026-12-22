@@ -28,6 +28,42 @@ function setupOutput(project: string, force: boolean, client: Client = "claude")
   return lines.join("\n").replace(/\u001b\[[0-9;]*m/g, "");
 }
 
+const CLAUDE_SKILL = join(".claude", "skills", "storysync", "SKILL.md");
+const CODEX_SKILL = join(".agents", "skills", "storysync", "SKILL.md");
+const CURSOR_RULE = join(".cursor", "rules", "storysync.mdc");
+const PUSH_COMMAND = join(".claude", "commands", "storysync-push.md");
+const DIFF_COMMAND = join(".claude", "commands", "storysync-diff.md");
+
+let installed: ReadonlyMap<string, string> | undefined;
+
+/** A file setup installs, from one install of all three clients kept for the tests that only read them. */
+function installedText(path: string): string {
+  if (!installed) {
+    const project = tempProject();
+    try {
+      for (const client of ["claude", "codex", "cursor"] as const) setupOutput(project, false, client);
+      installed = new Map([CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, PUSH_COMMAND, DIFF_COMMAND].map((file) => [file, readFileSync(join(project, file), "utf8")]));
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }
+  return installed.get(path)!;
+}
+const texts = (...paths: string[]): [string, string][] => paths.map((path) => [path, installedText(path)]);
+
+/** The two skills that carry the plugin code; the Cursor rule gives it in prose. */
+const installedTemplateTexts = () => texts(CLAUDE_SKILL, CODEX_SKILL);
+/**
+ * The three skills, without the push command, for 0.4.0's templates: those
+ * are in the skills' root-only section alone, since the push command builds
+ * through figma code and points there for --root-only.
+ */
+const installedSkillTexts = () => texts(CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE);
+/** Each push instruction: the three skills and the push command. */
+const installedPushTexts = () => texts(CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, PUSH_COMMAND);
+/** Each audit instruction: the three skills and the diff command. */
+const installedAuditTexts = () => texts(CLAUDE_SKILL, CODEX_SKILL, CURSOR_RULE, DIFF_COMMAND);
+
 test("setup --client claude installs the skill as a directory Claude Code loads", () => {
   const project = tempProject();
   try {
@@ -189,59 +225,46 @@ test("the Cursor rule asks for every readback property the Claude template retur
   // for Figma's fields (fills, cornerRadius, strokeWeight) beside a few of
   // snap's, so verify could pass at 100% while fill, text color, radius and
   // border were never compared.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "cursor");
-    const claude = readFileSync(join(project, ".claude", "skills", "storysync", "SKILL.md"), "utf8");
-    const cursor = readFileSync(join(project, ".cursor", "rules", "storysync.mdc"), "utf8");
+  const claude = installedText(CLAUDE_SKILL);
+  const cursor = installedText(CURSOR_RULE);
 
-    const template = /readback\[slug\] = seal\(componentSet\.id, slug, \{([\s\S]*?)\n\s*\}\);/.exec(claude);
-    assert.ok(template, "Claude skill has no readback template");
-    // Top-level keys only: padding's own fields sit on a deeper continuation line.
-    const indent = /^( *)source:/m.exec(template[1])?.[1] ?? "";
-    const keys = [...template[1].matchAll(new RegExp(`^${indent}(\\w+):`, "gm"))].map(([, key]) => key);
-    assert.ok(keys.length > 5);
-    // Only where the rule describes the readback: the snap-to-Figma mapping
-    // further up names these too, but as inputs.
-    const readbackStep = /properties back([\s\S]*?)figma-readback\.json/.exec(cursor);
-    assert.ok(readbackStep, "Cursor rule never describes the readback");
-    for (const key of keys) {
-      assert.ok(key === "source" || (COMPARABLE_PROPERTIES as readonly string[]).includes(key) || (READBACK_LATER_FIELDS as readonly string[]).includes(key), `${key} is not compared`);
-      assert.ok(readbackStep[1].includes(`\`${key}\``), `Cursor rule's readback never asks for ${key}`);
-    }
-    // And the checksum the template seals each entry with.
-    assert.ok(readbackStep[1].includes("`checksum`") && readbackStep[1].includes("`readAt`")
-      && readbackStep[1].includes("seal(componentSet.id, slug, fields)"),
-      "Cursor rule's readback never seals an entry, under its set's id, with its readAt and checksum");
-
-    // And it writes the file in the shape verify reads.
-    const example = /figma-readback\.json`[^\n]*\n+```json\n([\s\S]*?)\n```/.exec(cursor);
-    assert.ok(example, "Cursor rule shows no figma-readback.json");
-    const file = JSON.parse(example[1]) as { version: number; components: Record<string, { variants: object }> };
-    assert.equal(file.version, 1);
-    for (const entry of Object.values(file.components)) assert.equal(typeof entry.variants, "object");
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const template = /readback\[slug\] = seal\(componentSet\.id, slug, \{([\s\S]*?)\n\s*\}\);/.exec(claude);
+  assert.ok(template, "Claude skill has no readback template");
+  // Top-level keys only: padding's own fields sit on a deeper continuation line.
+  const indent = /^( *)source:/m.exec(template[1])?.[1] ?? "";
+  const keys = [...template[1].matchAll(new RegExp(`^${indent}(\\w+):`, "gm"))].map(([, key]) => key);
+  assert.ok(keys.length > 5);
+  // Only where the rule describes the readback: the snap-to-Figma mapping
+  // further up names these too, but as inputs.
+  const readbackStep = /properties back([\s\S]*?)figma-readback\.json/.exec(cursor);
+  assert.ok(readbackStep, "Cursor rule never describes the readback");
+  for (const key of keys) {
+    assert.ok(key === "source" || (COMPARABLE_PROPERTIES as readonly string[]).includes(key) || (READBACK_LATER_FIELDS as readonly string[]).includes(key), `${key} is not compared`);
+    assert.ok(readbackStep[1].includes(`\`${key}\``), `Cursor rule's readback never asks for ${key}`);
   }
+  // And the checksum the template seals each entry with.
+  assert.ok(readbackStep[1].includes("`checksum`") && readbackStep[1].includes("`readAt`")
+    && readbackStep[1].includes("seal(componentSet.id, slug, fields)"),
+    "Cursor rule's readback never seals an entry, under its set's id, with its readAt and checksum");
+
+  // And it writes the file in the shape verify reads.
+  const example = /figma-readback\.json`[^\n]*\n+```json\n([\s\S]*?)\n```/.exec(cursor);
+  assert.ok(example, "Cursor rule shows no figma-readback.json");
+  const file = JSON.parse(example[1]) as { version: number; components: Record<string, { variants: object }> };
+  assert.equal(file.version, 1);
+  for (const entry of Object.values(file.components)) assert.equal(typeof entry.variants, "object");
 });
 
 test("the Cursor rule says to run the commands that reach Storybook outside the sandbox", () => {
   // Cursor's sandbox blocks loopback addresses, so map, inspect and snap fail
   // inside it, and an agent that isn't told why reports Storybook as down.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "cursor");
-    const rule = readFileSync(join(project, ".cursor", "rules", "storysync.mdc"), "utf8");
-    const passage = /\n## Running storysync from Cursor\n([\s\S]*?)\n## /.exec(rule)?.[1];
-    assert.ok(passage, "Cursor rule has no section on running storysync");
-    assert.match(passage, /sandbox/);
-    assert.match(passage, /full permissions/);
-    for (const command of ["map", "inspect", "snap"]) {
-      assert.ok(passage.includes(`\`${command}\``), `the sandbox guidance never names ${command}`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const rule = installedText(CURSOR_RULE);
+  const passage = /\n## Running storysync from Cursor\n([\s\S]*?)\n## /.exec(rule)?.[1];
+  assert.ok(passage, "Cursor rule has no section on running storysync");
+  assert.match(passage, /sandbox/);
+  assert.match(passage, /full permissions/);
+  for (const command of ["map", "inspect", "snap"]) {
+    assert.ok(passage.includes(`\`${command}\``), `the sandbox guidance never names ${command}`);
   }
 });
 
@@ -264,31 +287,18 @@ test("setup --client cursor says when Cursor will also load another editor's cop
 });
 
 test("the Cursor rule names no step Cursor can't take", () => {
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "cursor");
-    const rule = readFileSync(join(project, ".cursor", "rules", "storysync.mdc"), "utf8");
-    // Claude Code commands, and an MCP protocol method no agent can call as a tool.
-    for (const step of ["claude mcp", "claude plugin", "/storysync-push", "tools/list"]) {
-      assert.equal(rule.includes(step), false, `rule mentions ${step}`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const rule = installedText(CURSOR_RULE);
+  // Claude Code commands, and an MCP protocol method no agent can call as a tool.
+  for (const step of ["claude mcp", "claude plugin", "/storysync-push", "tools/list"]) {
+    assert.equal(rule.includes(step), false, `rule mentions ${step}`);
   }
 });
 
 test("the Claude and Codex skills call no MCP protocol method as a tool", () => {
   // tools/list is how a client asks a server for its tools; an agent has no
   // tool by that name, so a step that says to call it can't be followed.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    for (const path of [join(".claude", "skills", "storysync", "SKILL.md"), join(".agents", "skills", "storysync", "SKILL.md")]) {
-      assert.equal(readFileSync(join(project, path), "utf8").includes("tools/list"), false, `${path} mentions tools/list`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedTemplateTexts()) {
+    assert.equal(text.includes("tools/list"), false, `${path} mentions tools/list`);
   }
 });
 
@@ -297,28 +307,12 @@ test("every push instruction keeps each use_figma call inside Figma's limits", (
   // 20kb per call. A build that returned its own readback, or one call that
   // carried a whole set's slugs, stopped fitting well short of the 256
   // combinations snap measures by default.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /50,000 characters of code/, `${path} never names use_figma's code limit`);
-      assert.match(text, /20kb/, `${path} never names use_figma's response limit`);
-      assert.doesNotMatch(text, /plugin code by reading/i, `${path} still has the build call read its own result back`);
-      assert.match(text, /set's id/, `${path} never has the build return the set's id`);
-      assert.match(text, /`total`/, `${path} never checks the slices against the set's total`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /50,000 characters of code/, `${path} never names use_figma's code limit`);
+    assert.match(text, /20kb/, `${path} never names use_figma's response limit`);
+    assert.doesNotMatch(text, /plugin code by reading/i, `${path} still has the build call read its own result back`);
+    assert.match(text, /set's id/, `${path} never has the build return the set's id`);
+    assert.match(text, /`total`/, `${path} never checks the slices against the set's total`);
   }
 });
 
@@ -329,40 +323,24 @@ test("every push instruction re-pushes in place and says what to do when a readb
   // throws on a variant the set lacks or holds twice, and on a slice too big
   // to return, and each needs its own remedy: lowering BATCH alone does not
   // shrink a call that already carries its names.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /anywhere on its page/, `${path} looks for the set only at its page's top level`);
-      assert.match(text, /adds only the ones the set lacks/, `${path} never has a part add only the variants the set lacks`);
-      assert.match(text, /never creates a second variant/, `${path} lets a part create a variant the set already has`);
-      assert.doesNotMatch(text, /finds it by id and adds the next 25/, `${path} still has each part add its variants`);
-      // Where step 5 leaves alone a variant no part names: the listing's own
-      // "delete one only if the user asks" further on would satisfy it too.
-      assert.match(text, /named by no part[^\n]*only if the user asks/, `${path} never says to ask before deleting a variant snap no longer has`);
-      assert.match(text, /two of a name it carries/, `${path} never says a part refuses a set holding two of a name it carries`);
-      if (path !== join(".claude", "commands", "storysync-push.md")) {
-        // The build template's applyStyles, and the rule's prose for it, run on
-        // variants an earlier push made, which already have their label.
-        assert.match(text, /variant\.findOne\(\(n\) => n\.type === 'TEXT'\)/, `${path} never says to reuse the label an earlier push made`);
-      }
-      assert.match(text, /`The set has 0 variants named …`[^\n]*re-run the build part/, `${path} gives no remedy for a variant the set lacks`);
-      assert.match(text, /`The set has 2 variants named …`[^\n]*(?:ask the user|which one is current)/, `${path} gives no remedy for a variant made twice`);
-      assert.match(text, /split its names across two calls/, `${path} says only to lower BATCH for a slice too big to return`);
-      assert.match(text, /children\.slice\(START, START \+ (?:BATCH|100)\)/, `${path} never lists the set's names a slice at a time`);
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /anywhere on its page/, `${path} looks for the set only at its page's top level`);
+    assert.match(text, /adds only the ones the set lacks/, `${path} never has a part add only the variants the set lacks`);
+    assert.match(text, /never creates a second variant/, `${path} lets a part create a variant the set already has`);
+    assert.doesNotMatch(text, /finds it by id and adds the next 25/, `${path} still has each part add its variants`);
+    // Where step 5 leaves alone a variant no part names: the listing's own
+    // "delete one only if the user asks" further on would satisfy it too.
+    assert.match(text, /named by no part[^\n]*only if the user asks/, `${path} never says to ask before deleting a variant snap no longer has`);
+    assert.match(text, /two of a name it carries/, `${path} never says a part refuses a set holding two of a name it carries`);
+    if (path !== PUSH_COMMAND) {
+      // The build template's applyStyles, and the rule's prose for it, run on
+      // variants an earlier push made, which already have their label.
+      assert.match(text, /variant\.findOne\(\(n\) => n\.type === 'TEXT'\)/, `${path} never says to reuse the label an earlier push made`);
     }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+    assert.match(text, /`The set has 0 variants named …`[^\n]*re-run the build part/, `${path} gives no remedy for a variant the set lacks`);
+    assert.match(text, /`The set has 2 variants named …`[^\n]*(?:ask the user|which one is current)/, `${path} gives no remedy for a variant made twice`);
+    assert.match(text, /split its names across two calls/, `${path} says only to lower BATCH for a slice too big to return`);
+    assert.match(text, /children\.slice\(START, START \+ (?:BATCH|100)\)/, `${path} never lists the set's names a slice at a time`);
   }
 });
 
@@ -371,31 +349,15 @@ test("every push instruction lays the set out again after re-running a part", ()
   // 0,0 on top of another, where nothing checked for overlaps, when only the
   // last part laid the set out. Every part lays the whole set out now, so a
   // part re-run on its own leaves the set laid out.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /every part lays the whole set out again and checks it, so a part re-run on its own leaves the set laid out/i, `${path} lets a re-run part leave the set unlaid`);
-      assert.doesNotMatch(text, /only the last part lays/i, `${path} still has only the last part lay the set out`);
-      assert.match(text, /`The set has 0 variants named …`[^`]*re-run the build part that names it, which adds only [^`]*and lays the whole set out again[^`]*then read that slice again/,
-        `${path} adds a missing variant without laying the set out again`);
-      // A part refused for a variant the set holds twice changed nothing, so
-      // the slice it would have built is still to build.
-      assert.match(text, /`The set has 2 variants named …`[^\n]*raised it, the refused part changed nothing, and the parts after it never ran: re-run that build part and every part after it, through the last part, then read the slices/,
-        `${path} never re-runs a build part the doubled variant refused`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /every part lays the whole set out again and checks it, so a part re-run on its own leaves the set laid out/i, `${path} lets a re-run part leave the set unlaid`);
+    assert.doesNotMatch(text, /only the last part lays/i, `${path} still has only the last part lay the set out`);
+    assert.match(text, /`The set has 0 variants named …`[^`]*re-run the build part that names it, which adds only [^`]*and lays the whole set out again[^`]*then read that slice again/,
+      `${path} adds a missing variant without laying the set out again`);
+    // A part refused for a variant the set holds twice changed nothing, so
+    // the slice it would have built is still to build.
+    assert.match(text, /`The set has 2 variants named …`[^\n]*raised it, the refused part changed nothing, and the parts after it never ran: re-run that build part and every part after it, through the last part, then read the slices/,
+      `${path} never re-runs a build part the doubled variant refused`);
   }
 });
 
@@ -409,47 +371,31 @@ test("every push instruction lays a set out in snap's order, not its children's"
   // the top, reads the same way. Figma takes the set's default variant from
   // the top-left, which is then the component's default, and the agent says
   // which it is when it is not.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /`variantProperties`[^\n]*copied as they are/, `${path} never has each part carry snap's variantProperties`);
-      assert.match(text, /never by the set's children/, `${path} lets the layout follow the set's child order`);
-      assert.match(text, /in the order snap records them: a `VARIANT`'s default value first, then the rest in the order of the component's prop type as Storybook's docs list it, then any only the story's `argTypes` options list/,
-        `${path} never says the values run default first, then in Storybook's declared order`);
-      assert.doesNotMatch(text, /not default first/, `${path} still says snap's values are not default first`);
-      assert.doesNotMatch(text, /all-defaults variant[^\n]*top-left/, `${path} says the all-defaults variant is the top-left one, which it is not where a BOOLEAN defaults to true`);
-      assert.match(text, /a `BOOLEAN` property runs its default first, `false, true`, or `true, false` when it defaults to `true`/i,
-        `${path} never says a BOOLEAN property runs its default first`);
-      assert.doesNotMatch(text, /`false` for a `BOOLEAN`, even one that defaults to `true`|`open=false` even if the component defaults to `open=true`/,
-        `${path} still makes false Figma's default for a BOOLEAN that defaults to true`);
-      assert.match(text, /Figma makes the top-left variant the set's default variant/, `${path} never says where Figma takes the default variant from`);
-      assert.match(text, /the component's own default for a `VARIANT`, since snap records it first, and for a `BOOLEAN`/,
-        `${path} never says Figma's default is the component's own`);
-      assert.match(text, /`open=true` where the component defaults to `open=true`/, `${path} gives no example of a BOOLEAN that defaults to true`);
-      assert.match(text, /say in the summary which variant Figma will treat as the default/, `${path} never has the agent report Figma's default`);
-      assert.match(text, /A property marked `defaultAssumed: true` has no default in Storybook's docs, so its `defaultValue` is a guess: name those in the summary too\./,
-        `${path} never has the agent report a default snap had to guess`);
-      assert.match(text, /^\d+\. Summarize[^\n]*which variant Figma will treat as a set's default where that is not the component's default/m,
-        `${path}'s summary step leaves out Figma's default variant`);
-      assert.match(text, /With one property, each value is a row of one/i, `${path} never says how one property is laid out`);
-      assert.match(text, /three rows, primary, danger and outline, of four columns: sm, sm disabled, lg, lg disabled/, `${path} gives no example of the grid`);
-      assert.match(text, /a row of its own below the others/, `${path} never says where a variant snap does not have goes`);
-      assert.match(text, /last child at the top/, `${path} never says the layers panel shows the last child at the top`);
-      assert.match(text, /`extra`/, `${path} never has the build count the variants snap does not have`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /`variantProperties`[^\n]*copied as they are/, `${path} never has each part carry snap's variantProperties`);
+    assert.match(text, /never by the set's children/, `${path} lets the layout follow the set's child order`);
+    assert.match(text, /in the order snap records them: a `VARIANT`'s default value first, then the rest in the order of the component's prop type as Storybook's docs list it, then any only the story's `argTypes` options list/,
+      `${path} never says the values run default first, then in Storybook's declared order`);
+    assert.doesNotMatch(text, /not default first/, `${path} still says snap's values are not default first`);
+    assert.doesNotMatch(text, /all-defaults variant[^\n]*top-left/, `${path} says the all-defaults variant is the top-left one, which it is not where a BOOLEAN defaults to true`);
+    assert.match(text, /a `BOOLEAN` property runs its default first, `false, true`, or `true, false` when it defaults to `true`/i,
+      `${path} never says a BOOLEAN property runs its default first`);
+    assert.doesNotMatch(text, /`false` for a `BOOLEAN`, even one that defaults to `true`|`open=false` even if the component defaults to `open=true`/,
+      `${path} still makes false Figma's default for a BOOLEAN that defaults to true`);
+    assert.match(text, /Figma makes the top-left variant the set's default variant/, `${path} never says where Figma takes the default variant from`);
+    assert.match(text, /the component's own default for a `VARIANT`, since snap records it first, and for a `BOOLEAN`/,
+      `${path} never says Figma's default is the component's own`);
+    assert.match(text, /`open=true` where the component defaults to `open=true`/, `${path} gives no example of a BOOLEAN that defaults to true`);
+    assert.match(text, /say in the summary which variant Figma will treat as the default/, `${path} never has the agent report Figma's default`);
+    assert.match(text, /A property marked `defaultAssumed: true` has no default in Storybook's docs, so its `defaultValue` is a guess: name those in the summary too\./,
+      `${path} never has the agent report a default snap had to guess`);
+    assert.match(text, /^\d+\. Summarize[^\n]*which variant Figma will treat as a set's default where that is not the component's default/m,
+      `${path}'s summary step leaves out Figma's default variant`);
+    assert.match(text, /With one property, each value is a row of one/i, `${path} never says how one property is laid out`);
+    assert.match(text, /three rows, primary, danger and outline, of four columns: sm, sm disabled, lg, lg disabled/, `${path} gives no example of the grid`);
+    assert.match(text, /a row of its own below the others/, `${path} never says where a variant snap does not have goes`);
+    assert.match(text, /last child at the top/, `${path} never says the layers panel shows the last child at the top`);
+    assert.match(text, /`extra`/, `${path} never has the build count the variants snap does not have`);
   }
 });
 
@@ -460,31 +406,15 @@ test("every push instruction refuses a set with auto layout and checks each vari
   // the user, and checks each variant is where the layout put it. Cells come
   // from the set's own variants, not every combination, which 20 BOOLEANs
   // take past a million, and a name's lower-id copy stays in the grid.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /`layoutMode` is not `'NONE'`[^\n]*before changing anything/, `${path} never refuses a set with auto layout`);
-      assert.match(text, /ask the user whether to turn auto layout off on the set[^\n]*or to leave its layout alone and skip the set/i,
-        `${path} never says what to ask the user about a set with auto layout`);
-      assert.match(text, /^\d+\. Summarize[^\n]*any set skipped for its auto layout/m, `${path}'s summary step leaves out a set skipped for its auto layout`);
-      assert.match(text, /every variant is where the layout put it, so a move Figma ignored fails/, `${path} never checks each variant's position`);
-      assert.match(text, /the work grows with the set's variants, not with every combination/, `${path} lays a set out from every combination`);
-      assert.match(text, /the one whose node id sorts first as text stays in the grid/, `${path} never says which copy of a name stays in the grid`);
-      assert.match(text, /moving only (?:those|the ones) out of place|`appendChild`-ing only the rest/, `${path} moves every variant on every part`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /`layoutMode` is not `'NONE'`[^\n]*before changing anything/, `${path} never refuses a set with auto layout`);
+    assert.match(text, /ask the user whether to turn auto layout off on the set[^\n]*or to leave its layout alone and skip the set/i,
+      `${path} never says what to ask the user about a set with auto layout`);
+    assert.match(text, /^\d+\. Summarize[^\n]*any set skipped for its auto layout/m, `${path}'s summary step leaves out a set skipped for its auto layout`);
+    assert.match(text, /every variant is where the layout put it, so a move Figma ignored fails/, `${path} never checks each variant's position`);
+    assert.match(text, /the work grows with the set's variants, not with every combination/, `${path} lays a set out from every combination`);
+    assert.match(text, /the one whose node id sorts first as text stays in the grid/, `${path} never says which copy of a name stays in the grid`);
+    assert.match(text, /moving only (?:those|the ones) out of place|`appendChild`-ing only the rest/, `${path} moves every variant on every part`);
   }
 });
 
@@ -495,27 +425,11 @@ test("every push instruction reads a variant's size from its geometry and keeps 
   // where snap's border box keeps the border's space and leaves the shadow
   // out. The build keeps a transparent border as a stroke whose paint draws
   // nothing, and the readback adds the stroke outside the node by strokeAlign.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /\(child\.absoluteRenderBounds \|\| child\)|from `absoluteRenderBounds`(?:, not| so)/, `${path} still reads a variant's size from its render bounds`);
-      assert.match(text, /never (?:take width and height from )?`?absoluteRenderBounds/i, `${path} never says not to read the size from render bounds`);
-      assert.match(text, /own (?:`width` and `height`|width and height|size) (?:and add|plus) the stroke (?:that lies )?outside/, `${path} never adds the stroke outside the node to its size`);
-      assert.match(text, /transparent border[^\n]*a paint that draws nothing/, `${path} never keeps a transparent border as a stroke`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.doesNotMatch(text, /\(child\.absoluteRenderBounds \|\| child\)|from `absoluteRenderBounds`(?:, not| so)/, `${path} still reads a variant's size from its render bounds`);
+    assert.match(text, /never (?:take width and height from )?`?absoluteRenderBounds/i, `${path} never says not to read the size from render bounds`);
+    assert.match(text, /own (?:`width` and `height`|width and height|size) (?:and add|plus) the stroke (?:that lies )?outside/, `${path} never adds the stroke outside the node to its size`);
+    assert.match(text, /transparent border[^\n]*a paint that draws nothing/, `${path} never keeps a transparent border as a stroke`);
   }
 });
 
@@ -527,27 +441,11 @@ test("every push instruction reports a pixel of text width as a font-rendering d
   // border short, 2px for a 1px border, as does a transparent border built
   // with no stroke, so the rule holds only for a stroke OUTSIDE or none, and
   // a difference other than twice the border.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /`width` a pixel or two off on a variant that hugs its text[^\n]*font-rendering difference[^\n]*clip the label/,
-        `${path} never says to report a pixel of text width as a font-rendering difference`);
-      assert.match(text, /font-rendering difference[^\n]*only when the variant's stroke is `OUTSIDE`, `INSIDE` with `strokesIncludedInLayout`, or it has none, and the difference is not exactly twice the measured border's weight\. Otherwise check its `strokeAlign` first: an `INSIDE` stroke on a hugging frame without `strokesIncludedInLayout` leaves the variant short by exactly twice the border/,
-        `${path} calls a stroke built INSIDE a font-rendering difference`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /`width` a pixel or two off on a variant that hugs its text[^\n]*font-rendering difference[^\n]*clip the label/,
+      `${path} never says to report a pixel of text width as a font-rendering difference`);
+    assert.match(text, /font-rendering difference[^\n]*only when the variant's stroke is `OUTSIDE`, `INSIDE` with `strokesIncludedInLayout`, or it has none, and the difference is not exactly twice the measured border's weight\. Otherwise check its `strokeAlign` first: an `INSIDE` stroke on a hugging frame without `strokesIncludedInLayout` leaves the variant short by exactly twice the border/,
+      `${path} calls a stroke built INSIDE a font-rendering difference`);
   }
 });
 
@@ -557,27 +455,11 @@ test("every push instruction reads a translucent color back with its alpha, and 
   // only the paint's color, so every translucent fill and stroke drifted:
   // Figma keeps the alpha in the paint's opacity. A paint hidden with the eye
   // icon draws nothing at any opacity, as snap records a transparent border.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /toHex\((?:fill|stroke|text\.fills\[0\])\.color\)|fill as `#rrggbb`/, `${path} still reads a color without its alpha`);
-      assert.match(text, /alpha[^\n]*(?:as )?two more (?:lowercase )?hex digits/, `${path} never appends a translucent color's alpha`);
-      assert.match(text, /`?#rrggbbaa`?[^\n]*`?opacity`?/, `${path} never says a translucent color's alpha is its paint's opacity`);
-      assert.match(text, /visible: false/, `${path} never reads a hidden paint as drawing nothing`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.doesNotMatch(text, /toHex\((?:fill|stroke|text\.fills\[0\])\.color\)|fill as `#rrggbb`/, `${path} still reads a color without its alpha`);
+    assert.match(text, /alpha[^\n]*(?:as )?two more (?:lowercase )?hex digits/, `${path} never appends a translucent color's alpha`);
+    assert.match(text, /`?#rrggbbaa`?[^\n]*`?opacity`?/, `${path} never says a translucent color's alpha is its paint's opacity`);
+    assert.match(text, /visible: false/, `${path} never reads a hidden paint as drawing nothing`);
   }
 });
 
@@ -585,23 +467,9 @@ test("every push instruction sets itemSpacing from the gap along the layout's di
   // Figma's itemSpacing is the main-axis gap. The table said gap.column for
   // every layout, which is 0 for a flex column's gap-y-3, where the items
   // are 12 apart.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /`gap\.column`, or `gap\.row` when `flexDirection` is `column` or `column-reverse`,? (?:\||→) `itemSpacing`/,
-        `${path} sets itemSpacing from gap.column whatever the layout's direction`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /`gap\.column`, or `gap\.row` when `flexDirection` is `column` or `column-reverse`,? (?:\||→) `itemSpacing`/,
+      `${path} sets itemSpacing from gap.column whatever the layout's direction`);
   }
 });
 
@@ -609,26 +477,12 @@ test("every push instruction builds an inset shadow as an inner shadow, and read
   // snap records inset, but the table built every layer as a DROP_SHADOW, so
   // an input's ring-1 ring-inset border, and shadow-inner, landed outside the
   // element, and nothing scored it.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      const row = /`boxShadow\[\]` (?:\||→)([^|\n]*)/.exec(text)?.[1] ?? "";
-      assert.match(row, /`INNER_SHADOW` where `inset` is true[^\n]*else `DROP_SHADOW`/, `${path} builds every shadow layer as a drop shadow`);
-      assert.match(row, /`offset` from `offsetX`\/`offsetY`, `radius` from `blur`, and `spread`/, `${path} never says how a layer's lengths map`);
-      // Read back now, so verify compares them: no longer a gap to warn of.
-      assert.match(row, /`verify` compares layer by layer/, `${path} lets a shadow pass unscored`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    const row = /`boxShadow\[\]` (?:\||→)([^|\n]*)/.exec(text)?.[1] ?? "";
+    assert.match(row, /`INNER_SHADOW` where `inset` is true[^\n]*else `DROP_SHADOW`/, `${path} builds every shadow layer as a drop shadow`);
+    assert.match(row, /`offset` from `offsetX`\/`offsetY`, `radius` from `blur`, and `spread`/, `${path} never says how a layer's lengths map`);
+    // Read back now, so verify compares them: no longer a gap to warn of.
+    assert.match(row, /`verify` compares layer by layer/, `${path} lets a shadow pass unscored`);
   }
 });
 
@@ -662,41 +516,32 @@ test("every push instruction builds a border's style as a dash pattern and reads
   // snap measures a dashed border as dashed, but the table built every
   // border as a plain stroke, and the readback wrote style 'solid' whatever
   // the stroke, so a dashed dropzone pushed solid verified clean.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // A frame with a stroke of width w, dashed as the table says.
-    const node = (name: string, w: number, dashPattern: number[]) => ({
-      name, fills: [], strokes: [{ type: "SOLID", color: { r: 0.6, g: 0.6, b: 0.6 }, opacity: 1 }], dashPattern,
-      strokeWeight: w, strokeTopWeight: w, strokeRightWeight: w, strokeBottomWeight: w, strokeLeftWeight: w, strokeAlign: "OUTSIDE",
-      cornerRadius: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, layoutMode: "NONE", itemSpacing: 0,
-      opacity: 1, width: 100, height: 40, findOne: () => null,
-    });
-    for (const path of [join(".claude", "skills", "storysync", "SKILL.md"), join(".agents", "skills", "storysync", "SKILL.md")]) {
-      const text = readFileSync(join(project, path), "utf8");
-      const row = /^ *\| `borderUniform` \|[^\n]*/m.exec(text)?.[0] ?? "";
-      assert.match(row, /`style` as the stroke's `dashPattern`, for a width `w`: none for `solid`, `\[3w, 3w\]` for `dashed`, `\[w, w\]` for `dotted`/, `${path} builds every border as a solid stroke`);
-      assert.match(row, /`double`, `groove`, `ridge`, `inset` or `outset`: build those solid, and name them in the summary/, `${path} never says what to do with a style Figma's strokes lack`);
-      const { readback } = await runReadback(text, path, [
-        node("solid", 2, []), node("dashed", 2, [6, 6]), node("dotted", 2, [2, 2]),
-        node("thin-dashed", 1, [3, 3]), node("thick-dotted", 4, [4, 4]),
-      ]);
-      const styles = Object.fromEntries(Object.entries(readback).map(([slug, entry]) => [slug, (entry.borderUniform as { style: string }).style]));
-      assert.deepEqual(styles, { solid: "solid", dashed: "dashed", dotted: "dotted", "thin-dashed": "dashed", "thick-dotted": "dotted" }, `${path} reads back a border's style`);
-      // One whose sides' weights differ, so strokeWeight is figma.mixed, is read against its top's.
-      const mixed = { ...node("mixed", 2, [6, 6]), strokeWeight: Symbol("figma.mixed"), strokeBottomWeight: 4 };
-      const { readback: odd } = await runReadback(text, path, [mixed]);
-      assert.equal((odd.mixed.borderUniform as { style: string }).style, "dashed", `${path} reads a dashed stroke of mixed weight`);
-    }
-    const cursor = readFileSync(join(project, ".cursor", "rules", "storysync.mdc"), "utf8");
-    assert.match(cursor, /`borderUniform` → stroke[^\n]*`style` as the stroke's `dashPattern`, for a width `w`: none for `solid`, `\[3w, 3w\]` for `dashed`, `\[w, w\]` for `dotted`/, "the Cursor rule builds every border as a solid stroke");
-    assert.match(cursor, /^ *- `borderUniform`: [^\n]*`style` is the border style the stroke's `dashPattern` was built from/m, "the Cursor rule's readback writes every border's style as solid");
-    assert.doesNotMatch(cursor, /style: "solid"/, "the Cursor rule's readback writes every border's style as solid");
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  // A frame with a stroke of width w, dashed as the table says.
+  const node = (name: string, w: number, dashPattern: number[]) => ({
+    name, fills: [], strokes: [{ type: "SOLID", color: { r: 0.6, g: 0.6, b: 0.6 }, opacity: 1 }], dashPattern,
+    strokeWeight: w, strokeTopWeight: w, strokeRightWeight: w, strokeBottomWeight: w, strokeLeftWeight: w, strokeAlign: "OUTSIDE",
+    cornerRadius: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, layoutMode: "NONE", itemSpacing: 0,
+    opacity: 1, width: 100, height: 40, findOne: () => null,
+  });
+  for (const [path, text] of installedTemplateTexts()) {
+    const row = /^ *\| `borderUniform` \|[^\n]*/m.exec(text)?.[0] ?? "";
+    assert.match(row, /`style` as the stroke's `dashPattern`, for a width `w`: none for `solid`, `\[3w, 3w\]` for `dashed`, `\[w, w\]` for `dotted`/, `${path} builds every border as a solid stroke`);
+    assert.match(row, /`double`, `groove`, `ridge`, `inset` or `outset`: build those solid, and name them in the summary/, `${path} never says what to do with a style Figma's strokes lack`);
+    const { readback } = await runReadback(text, path, [
+      node("solid", 2, []), node("dashed", 2, [6, 6]), node("dotted", 2, [2, 2]),
+      node("thin-dashed", 1, [3, 3]), node("thick-dotted", 4, [4, 4]),
+    ]);
+    const styles = Object.fromEntries(Object.entries(readback).map(([slug, entry]) => [slug, (entry.borderUniform as { style: string }).style]));
+    assert.deepEqual(styles, { solid: "solid", dashed: "dashed", dotted: "dotted", "thin-dashed": "dashed", "thick-dotted": "dotted" }, `${path} reads back a border's style`);
+    // One whose sides' weights differ, so strokeWeight is figma.mixed, is read against its top's.
+    const mixed = { ...node("mixed", 2, [6, 6]), strokeWeight: Symbol("figma.mixed"), strokeBottomWeight: 4 };
+    const { readback: odd } = await runReadback(text, path, [mixed]);
+    assert.equal((odd.mixed.borderUniform as { style: string }).style, "dashed", `${path} reads a dashed stroke of mixed weight`);
   }
+  const cursor = installedText(CURSOR_RULE);
+  assert.match(cursor, /`borderUniform` → stroke[^\n]*`style` as the stroke's `dashPattern`, for a width `w`: none for `solid`, `\[3w, 3w\]` for `dashed`, `\[w, w\]` for `dotted`/, "the Cursor rule builds every border as a solid stroke");
+  assert.match(cursor, /^ *- `borderUniform`: [^\n]*`style` is the border style the stroke's `dashPattern` was built from/m, "the Cursor rule's readback writes every border's style as solid");
+  assert.doesNotMatch(cursor, /style: "solid"/, "the Cursor rule's readback writes every border's style as solid");
 });
 
 test("every push instruction builds a transparent border to fill as the browser does, by backgroundClip", () => {
@@ -707,38 +552,22 @@ test("every push instruction builds a transparent border to fill as the browser 
   // an OUTSIDE stroke, and its Badge doesn't, so its fill runs under the
   // border, as Figma's does under an INSIDE stroke that strokesIncludedInLayout
   // keeps in the hugging frame's size.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /In the browser the background runs under a transparent border, where Figma's fill stops/, `${path} still says the browser always fills under a transparent border`);
-      assert.match(text, /`backgroundClip`[^\n]*padding-box`[^\n]*`OUTSIDE`[^\n]*`INSIDE`, with `strokesIncludedInLayout = true` on a hugging frame/,
-        `${path} never builds a transparent border by backgroundClip`);
-      // One rule for a hugging frame, which used to say INSIDE only at a
-      // fixed size, then INSIDE on a hugging frame, and OUTSIDE at a fixed
-      // size "less the border", a border's width too large.
-      assert.match(text, /hugging frame[^\n]*OUTSIDE'?`, or `INSIDE` with `strokesIncludedInLayout = true`/, `${path} never builds a border INSIDE in a hugging frame's layout`);
-      assert.doesNotMatch(text, /Use `INSIDE` only when you give the frame a fixed size/, `${path} still allows INSIDE only at a fixed size`);
-      assert.doesNotMatch(text, /sized to the measured size less the border\b/, `${path} still sizes a padding-box frame less one border`);
-      const summary = [...text.matchAll(/^\d+\. Summarize[^\n]*/gm)].pop();
-      assert.ok(summary, `${path} has no summary step`);
-      assert.match(summary[0], /transparent or translucent border, say how its fill meets that border[^\n]*`backgroundClip: padding-box` the fill stops at the border, and Figma's `OUTSIDE` stroke leaves the same unfilled ring; without it the fill runs under the border, built as an `INSIDE` stroke with `strokesIncludedInLayout`/,
-        `${path}'s summary never says how a transparent border's fill was built`);
-      assert.match(summary[0], /unfilled ring the browser fills[^\n]*stroke tinted[^\n]*`verify` will then score as a border colou?r the code does not have/,
-        `${path}'s summary never says when a ring is unfilled where the browser fills it`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.doesNotMatch(text, /In the browser the background runs under a transparent border, where Figma's fill stops/, `${path} still says the browser always fills under a transparent border`);
+    assert.match(text, /`backgroundClip`[^\n]*padding-box`[^\n]*`OUTSIDE`[^\n]*`INSIDE`, with `strokesIncludedInLayout = true` on a hugging frame/,
+      `${path} never builds a transparent border by backgroundClip`);
+    // One rule for a hugging frame, which used to say INSIDE only at a
+    // fixed size, then INSIDE on a hugging frame, and OUTSIDE at a fixed
+    // size "less the border", a border's width too large.
+    assert.match(text, /hugging frame[^\n]*OUTSIDE'?`, or `INSIDE` with `strokesIncludedInLayout = true`/, `${path} never builds a border INSIDE in a hugging frame's layout`);
+    assert.doesNotMatch(text, /Use `INSIDE` only when you give the frame a fixed size/, `${path} still allows INSIDE only at a fixed size`);
+    assert.doesNotMatch(text, /sized to the measured size less the border\b/, `${path} still sizes a padding-box frame less one border`);
+    const summary = [...text.matchAll(/^\d+\. Summarize[^\n]*/gm)].pop();
+    assert.ok(summary, `${path} has no summary step`);
+    assert.match(summary[0], /transparent or translucent border, say how its fill meets that border[^\n]*`backgroundClip: padding-box` the fill stops at the border, and Figma's `OUTSIDE` stroke leaves the same unfilled ring; without it the fill runs under the border, built as an `INSIDE` stroke with `strokesIncludedInLayout`/,
+      `${path}'s summary never says how a transparent border's fill was built`);
+    assert.match(summary[0], /unfilled ring the browser fills[^\n]*stroke tinted[^\n]*`verify` will then score as a border colou?r the code does not have/,
+      `${path}'s summary never says when a ring is unfilled where the browser fills it`);
   }
 });
 
@@ -749,70 +578,38 @@ test("every push instruction builds a component with no variant properties as on
   // component is one plain component, read back as its one variant, named
   // '', under the slug default, and a broken set an earlier push left is
   // refused rather than built beside.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /no variant properties is one plain component/, `${path} builds a component with no variant properties as a set`);
-      assert.match(text, /renames (?:a set's one unnamed variant )?`=` and marks (?:the set )?as broken/, `${path} never says why a set of one unnamed variant is wrong`);
-      assert.match(text, /plain component[^\n]*`''`[^\n]*`default`/, `${path} never says how a plain component reads back`);
-      assert.match(text, /ask the user whether to convert it/, `${path} never asks before converting what an earlier push left`);
-      if (!path.includes("commands")) {
-        // appendChild moved the variant onto the page at its place inside the
-        // set, near 0,0, and out of any section the set was in.
-        assert.match(text, /parent\.insertChild\(parent\.children\.indexOf\(set\), variant\); Object\.assign\(variant, \{ x, y, name \}\)/,
-          `${path} never puts a converted variant where its set was`);
-        assert.doesNotMatch(text, /page\.appendChild\(variant\)/, `${path} still moves a converted variant onto the page`);
-      }
-      assert.match(text, /^\d+\. Summarize[^\n]*built as one plain component/m, `${path}'s summary leaves out the plain components`);
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /no variant properties is one plain component/, `${path} builds a component with no variant properties as a set`);
+    assert.match(text, /renames (?:a set's one unnamed variant )?`=` and marks (?:the set )?as broken/, `${path} never says why a set of one unnamed variant is wrong`);
+    assert.match(text, /plain component[^\n]*`''`[^\n]*`default`/, `${path} never says how a plain component reads back`);
+    assert.match(text, /ask the user whether to convert it/, `${path} never asks before converting what an earlier push left`);
+    if (!path.includes("commands")) {
+      // appendChild moved the variant onto the page at its place inside the
+      // set, near 0,0, and out of any section the set was in.
+      assert.match(text, /parent\.insertChild\(parent\.children\.indexOf\(set\), variant\); Object\.assign\(variant, \{ x, y, name \}\)/,
+        `${path} never puts a converted variant where its set was`);
+      assert.doesNotMatch(text, /page\.appendChild\(variant\)/, `${path} still moves a converted variant onto the page`);
     }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+    assert.match(text, /^\d+\. Summarize[^\n]*built as one plain component/m, `${path}'s summary leaves out the plain components`);
   }
 });
 
 test("every push instruction places a new set below the page's others and keeps its Storybook id on it", () => {
   // Every set a live push created landed at 0,0, on top of the others.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /100 below (?:the lowest thing there|everything on its page)/, `${path} never says where a new set goes`);
-      assert.match(text, /[sg]etSharedPluginData\('storysync', 'id'/, `${path} never keeps the Storybook id on a set`);
-      // Sets a push before 0.4.0 left stacked at 0,0 are counted, never moved
-      // unasked.
-      assert.match(text, /`overlaps`[^\n]*never move one on your own/, `${path} never reports sets an earlier push stacked`);
-      assert.match(text, /^\d+\. Summarize[^\n]*`overlaps`/m, `${path}'s summary leaves out stacked sets`);
-      // A copy of a set keeps its id, so the id is a fallback for a renamed set.
-      assert.match(text, /by its name, (?:and |or )?where (?:none|nothing) has the name,? by (?:that id|the Storybook id it carries)/,
-        `${path} never finds a set by its name before its id`);
-      assert.match(text, /findAllWithCriteria\(\{ types: \['COMPONENT_SET', 'COMPONENT'\] \}\)/, `${path} never looks for a plain component`);
-      assert.match(text, /designer's own/, `${path} takes a designer's own plain component for one a push built`);
-      assert.doesNotMatch(text, /Look for it anywhere on its page with `page\.findAllWithCriteria\(\{ types: \['COMPONENT_SET'\] \}\)`|\(`page\.findAllWithCriteria\(\{ types: \['COMPONENT_SET'\] \}\)`, since a designer/,
-        `${path} still looks for a set by name among sets alone`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /100 below (?:the lowest thing there|everything on its page)/, `${path} never says where a new set goes`);
+    assert.match(text, /[sg]etSharedPluginData\('storysync', 'id'/, `${path} never keeps the Storybook id on a set`);
+    // Sets a push before 0.4.0 left stacked at 0,0 are counted, never moved
+    // unasked.
+    assert.match(text, /`overlaps`[^\n]*never move one on your own/, `${path} never reports sets an earlier push stacked`);
+    assert.match(text, /^\d+\. Summarize[^\n]*`overlaps`/m, `${path}'s summary leaves out stacked sets`);
+    // A copy of a set keeps its id, so the id is a fallback for a renamed set.
+    assert.match(text, /by its name, (?:and |or )?where (?:none|nothing) has the name,? by (?:that id|the Storybook id it carries)/,
+      `${path} never finds a set by its name before its id`);
+    assert.match(text, /findAllWithCriteria\(\{ types: \['COMPONENT_SET', 'COMPONENT'\] \}\)/, `${path} never looks for a plain component`);
+    assert.match(text, /designer's own/, `${path} takes a designer's own plain component for one a push built`);
+    assert.doesNotMatch(text, /Look for it anywhere on its page with `page\.findAllWithCriteria\(\{ types: \['COMPONENT_SET'\] \}\)`|\(`page\.findAllWithCriteria\(\{ types: \['COMPONENT_SET'\] \}\)`, since a designer/,
+      `${path} still looks for a set by name among sets alone`);
   }
 });
 
@@ -821,35 +618,18 @@ test("every push instruction keeps a bound color's alpha and never fails over a 
   // variable and read it back #df2225: Figma resets a paint assigned freshly
   // bound to opacity 1. And Figma's plugin context loads neither a CSS
   // keyword such as system-ui nor a platform face such as Menlo.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /opacity (?:of )?1/, `${path} never says Figma resets a bound paint's opacity`);
-      assert.match(text, /Roboto Mono[^\n]*Inter|Inter[^\n]*Roboto Mono/, `${path} names no stand-in for a font Figma can't load`);
-      assert.match(text, /Noto Serif for a serif/, `${path} sets a serif face in Inter`);
-      assert.match(text, /next one toward `?Regular`?/, `${path} never says which weight a family that lacks one loads`);
-      assert.match(text, /never (?:let a font fail the push|fails the part over a font)/i, `${path} lets a font fail the push`);
-      assert.match(text, /^\d+\. Summarize[^\n]*every font stand-in the build parts returned in `fonts`/m, `${path}'s summary leaves out the font stand-ins`);
-      assert.doesNotMatch(text, /the Google font used for a `fontFamily` that is a CSS keyword/, `${path} still names only a keyword's stand-in`);
-    }
-    for (const path of files.slice(0, 2)) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /const setPaints = /, `${path}'s build template has no setPaints`);
-      assert.match(text, /const loadFont = /, `${path}'s build template has no loadFont`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /opacity (?:of )?1/, `${path} never says Figma resets a bound paint's opacity`);
+    assert.match(text, /Roboto Mono[^\n]*Inter|Inter[^\n]*Roboto Mono/, `${path} names no stand-in for a font Figma can't load`);
+    assert.match(text, /Noto Serif for a serif/, `${path} sets a serif face in Inter`);
+    assert.match(text, /next one toward `?Regular`?/, `${path} never says which weight a family that lacks one loads`);
+    assert.match(text, /never (?:let a font fail the push|fails the part over a font)/i, `${path} lets a font fail the push`);
+    assert.match(text, /^\d+\. Summarize[^\n]*every font stand-in the build parts returned in `fonts`/m, `${path}'s summary leaves out the font stand-ins`);
+    assert.doesNotMatch(text, /the Google font used for a `fontFamily` that is a CSS keyword/, `${path} still names only a keyword's stand-in`);
+  }
+  for (const [path, text] of installedTemplateTexts()) {
+    assert.match(text, /const setPaints = /, `${path}'s build template has no setPaints`);
+    assert.match(text, /const loadFont = /, `${path}'s build template has no loadFont`);
   }
 });
 
@@ -858,29 +638,13 @@ test("every push instruction prices a part at real entries, and builds a long on
   // 25 of Command's with the template and a push's own code came to some
   // 48,000, near use_figma's 50,000. The skill said a few hundred, and never
   // said to shrink a part.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /measured values run to a few hundred characters/, `${path} still prices an entry at a few hundred characters`);
-      assert.match(text, /passes 45,000 characters, build that set in parts of 15 instead/, `${path} never says to build a long part smaller`);
-      assert.match(text, /`border`[^\n]*`borderUniform`[^\n]*`borderRadius`[^\n]*`borderRadiusUniform`[^\n]*repeat/, `${path} never leaves the repeated border fields out`);
-    }
-    for (const path of files.slice(0, 3)) {
-      assert.match(readFileSync(join(project, path), "utf8"), /about a thousand characters/, `${path} never says how long an entry runs`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.doesNotMatch(text, /measured values run to a few hundred characters/, `${path} still prices an entry at a few hundred characters`);
+    assert.match(text, /passes 45,000 characters, build that set in parts of 15 instead/, `${path} never says to build a long part smaller`);
+    assert.match(text, /`border`[^\n]*`borderUniform`[^\n]*`borderRadius`[^\n]*`borderRadiusUniform`[^\n]*repeat/, `${path} never leaves the repeated border fields out`);
+  }
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /about a thousand characters/, `${path} never says how long an entry runs`);
   }
 });
 
@@ -915,46 +679,16 @@ test("every push sets FLOAT variables from px, and leaves out a token whose var(
 });
 
 test("every audit instruction compares a length by its px and a color by its hex", () => {
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-diff.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /Normalize before comparing: compare a color by its token's `hex` and a [^\n]*by its `px`/, `${path} compares calc() radii as text`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedAuditTexts()) {
+    assert.match(text, /Normalize before comparing: compare a color by its token's `hex` and a [^\n]*by its `px`/, `${path} compares calc() radii as text`);
   }
 });
 
 test("every push instruction offers --exclude-props for a capped component", () => {
   // Told to "narrow which props are variants", the agent had no way to: the
   // CLI took every boolean, behavioral ones like vaul's Drawer's included.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-push.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /narrow which props are variants: re-run snap with `--exclude-props` naming the props that don't change how it looks/, `${path} offers no way to narrow a capped component's props`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedPushTexts()) {
+    assert.match(text, /narrow which props are variants: re-run snap with `--exclude-props` naming the props that don't change how it looks/, `${path} offers no way to narrow a capped component's props`);
   }
 });
 
@@ -963,63 +697,48 @@ test("every push instruction re-measures with --merge, runs snap in the backgrou
   // wrote a styles.json of those, and the push's verify scored part of the
   // push. A foreground snap outlasted the agent's shell and wrote nothing,
   // and a dialog's closed trigger was built and labeled measured.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-push.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /npx storysync list --storybook http:\/\/localhost:6006 --json/, `${path} doesn't count the components first`);
-      assert.match(text, /more than about 20 components, stop and ask the user what to push/, `${path} doesn't ask what to push`);
-      assert.doesNotMatch(text, /^\d\. [^\n]*Run `npx storysync map/m, `${path} still maps every component before snap`);
-      assert.match(text, /STORYSYNC_PROGRESS=1 npx storysync snap [^\n]*2> \.storysync\/snap-progress\.log; echo "exit \$\?" >> \.storysync\/snap-progress\.log/, `${path} doesn't log snap's progress and exit code`);
-      assert.match(text, /in the background/, `${path} runs snap in the foreground`);
-      assert.match(text, /`exit 130`, `143` or `129`/, `${path} doesn't say what a stopped snap's exit codes mean`);
-      assert.match(text, /`measuredAt` is after you started it/, `${path} doesn't check the snap is this run's`);
-      // --merge keeps measuredAt at the oldest component's time, so a merge
-      // that worked failed a check of measuredAt alone.
-      assert.match(text, /after a `--merge` or a `--components` run that merged, which keep `measuredAt` at the oldest component's time on purpose, its `componentsMeasuredAt` time for each component you named is/, `${path} fails every merge on its measuredAt`);
-      assert.match(text, /read (?:the measurements|what it recorded) from `\.storysync\/snaps\/styles\.json` on disk/i, `${path} reads snap's one-line stdout`);
-      assert.match(text, /adding `--components <their IDs> --merge` and a longer `--timeout`/, `${path} re-measures timeouts without --merge`);
-      // --components alone now keeps the rest of the snap; --no-merge drops it.
-      assert.match(text, /`--components` alone merges the same way where there is a snap to add to/, `${path} doesn't say --components alone keeps the rest`);
-      assert.match(text, /never pass `--no-merge` to measure some again, which drops every other component's record/, `${path} doesn't warn against --no-merge`);
-      assert.doesNotMatch(text, /re-run `?snap`? for those components with `--components` and a longer/, `${path} still re-runs timeouts with --components alone`);
-      assert.match(text, /closed trigger[^\n]*ask the user once/, `${path} builds a closed trigger without asking`);
-      assert.match(text, /on a line of each such set's description that starts `storysync:`/, `${path} doesn't label a trigger built as measured in Figma`);
-      // A plain assignment replaced a designer's description, and nothing
-      // took the label off a set rebuilt from a story that renders it open.
-      assert.doesNotMatch(text, /\.description = '/, `${path} overwrites a set's description`);
-      assert.match(text, /on every push/, `${path} labels only this push's triggers, never clearing an earlier push's label`);
-      assert.match(text, /a designer's own included/, `${path} drops a designer's description`);
-      // Skipped, they stayed in styles.json, and verify failed on them as missing.
-      assert.match(text, /`--skip`[^\n]*leaves them out of the score/, `${path} lets verify fail a push on the components the user skipped`);
-      assert.match(text, /names a component's error,? (?:means )?measure that component again/, `${path} re-measures for every recorded snap failure`);
-      assert.match(text, /restart Storybook/, `${path} leaves out restarting Storybook after init`);
-      // Binding by hand is the root-only push's, in the skills: the push
-      // command's build binds through figma code, from tokens.json.
-      if (path.endsWith("storysync-push.md")) continue;
-      assert.match(text, /`bg-primary`[^\n]*`primary`[^\n]*leave it unbound and list it in the summary|`bg-primary` is `primary`[^\n]*leave the value unbound and list it in the summary/, `${path} picks among variables that share a value`);
-      // Variables are named as tokens names them, and a class with an
-      // opacity modifier bound to its opaque variable lost the measured alpha
-      // when the paint was assigned: it binds at its alpha through setPaints
-      // (the Cursor rule, which has no template, by assigning it twice).
-      assert.match(text, /`text-primary-foreground` (?:is|as) `primary\/foreground`/, `${path} names a variable tokens never creates`);
-      assert.doesNotMatch(text, /is `primary-foreground`/, `${path} names a variable tokens never creates`);
-      // Bound to destructive at its opacity, a mode switch makes it opaque
-      // (probe 7b): it binds to its alpha variable, made with --alpha.
-      assert.match(text, /opacity modifier[^\n]*bind it to `destructive 30%`, (?:the alpha variable|its alpha variable)[^\n]*figma tokens --alpha "destructive 30%"/, `${path} loses a translucent paint's alpha, or leaves it unbound`);
-      assert.doesNotMatch(text, /leave that paint unbound|reads back opaque/, `${path} still leaves an opacity-modified class unbound`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedPushTexts()) {
+    assert.match(text, /npx storysync list --storybook http:\/\/localhost:6006 --json/, `${path} doesn't count the components first`);
+    assert.match(text, /more than about 20 components, stop and ask the user what to push/, `${path} doesn't ask what to push`);
+    assert.doesNotMatch(text, /^\d\. [^\n]*Run `npx storysync map/m, `${path} still maps every component before snap`);
+    assert.match(text, /STORYSYNC_PROGRESS=1 npx storysync snap [^\n]*2> \.storysync\/snap-progress\.log; echo "exit \$\?" >> \.storysync\/snap-progress\.log/, `${path} doesn't log snap's progress and exit code`);
+    assert.match(text, /in the background/, `${path} runs snap in the foreground`);
+    assert.match(text, /`exit 130`, `143` or `129`/, `${path} doesn't say what a stopped snap's exit codes mean`);
+    assert.match(text, /`measuredAt` is after you started it/, `${path} doesn't check the snap is this run's`);
+    // --merge keeps measuredAt at the oldest component's time, so a merge
+    // that worked failed a check of measuredAt alone.
+    assert.match(text, /after a `--merge` or a `--components` run that merged, which keep `measuredAt` at the oldest component's time on purpose, its `componentsMeasuredAt` time for each component you named is/, `${path} fails every merge on its measuredAt`);
+    assert.match(text, /read (?:the measurements|what it recorded) from `\.storysync\/snaps\/styles\.json` on disk/i, `${path} reads snap's one-line stdout`);
+    assert.match(text, /adding `--components <their IDs> --merge` and a longer `--timeout`/, `${path} re-measures timeouts without --merge`);
+    // --components alone now keeps the rest of the snap; --no-merge drops it.
+    assert.match(text, /`--components` alone merges the same way where there is a snap to add to/, `${path} doesn't say --components alone keeps the rest`);
+    assert.match(text, /never pass `--no-merge` to measure some again, which drops every other component's record/, `${path} doesn't warn against --no-merge`);
+    assert.doesNotMatch(text, /re-run `?snap`? for those components with `--components` and a longer/, `${path} still re-runs timeouts with --components alone`);
+    assert.match(text, /closed trigger[^\n]*ask the user once/, `${path} builds a closed trigger without asking`);
+    assert.match(text, /on a line of each such set's description that starts `storysync:`/, `${path} doesn't label a trigger built as measured in Figma`);
+    // A plain assignment replaced a designer's description, and nothing
+    // took the label off a set rebuilt from a story that renders it open.
+    assert.doesNotMatch(text, /\.description = '/, `${path} overwrites a set's description`);
+    assert.match(text, /on every push/, `${path} labels only this push's triggers, never clearing an earlier push's label`);
+    assert.match(text, /a designer's own included/, `${path} drops a designer's description`);
+    // Skipped, they stayed in styles.json, and verify failed on them as missing.
+    assert.match(text, /`--skip`[^\n]*leaves them out of the score/, `${path} lets verify fail a push on the components the user skipped`);
+    assert.match(text, /names a component's error,? (?:means )?measure that component again/, `${path} re-measures for every recorded snap failure`);
+    assert.match(text, /restart Storybook/, `${path} leaves out restarting Storybook after init`);
+    // Binding by hand is the root-only push's, in the skills: the push
+    // command's build binds through figma code, from tokens.json.
+    if (path.endsWith("storysync-push.md")) continue;
+    assert.match(text, /`bg-primary`[^\n]*`primary`[^\n]*leave it unbound and list it in the summary|`bg-primary` is `primary`[^\n]*leave the value unbound and list it in the summary/, `${path} picks among variables that share a value`);
+    // Variables are named as tokens names them, and a class with an
+    // opacity modifier bound to its opaque variable lost the measured alpha
+    // when the paint was assigned: it binds at its alpha through setPaints
+    // (the Cursor rule, which has no template, by assigning it twice).
+    assert.match(text, /`text-primary-foreground` (?:is|as) `primary\/foreground`/, `${path} names a variable tokens never creates`);
+    assert.doesNotMatch(text, /is `primary-foreground`/, `${path} names a variable tokens never creates`);
+    // Bound to destructive at its opacity, a mode switch makes it opaque
+    // (probe 7b): it binds to its alpha variable, made with --alpha.
+    assert.match(text, /opacity modifier[^\n]*bind it to `destructive 30%`, (?:the alpha variable|its alpha variable)[^\n]*figma tokens --alpha "destructive 30%"/, `${path} loses a translucent paint's alpha, or leaves it unbound`);
+    assert.doesNotMatch(text, /leave that paint unbound|reads back opaque/, `${path} still leaves an opacity-modified class unbound`);
   }
 });
 
@@ -1028,30 +747,14 @@ test("every push instruction makes a page per whole category and names a set by 
   // as is ui/radix/Button's: one page a top-level category put them on one
   // page as one set. And named by the component, the DatePicker stories'
   // Calendar was Calendar's set.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-push.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /top-level categor/, `${path} still makes a page per top-level category`);
-      assert.match(text, /page per `?category`?, the whole of it/, `${path} never makes a page per whole category`);
-      assert.match(text, /named by the last segment of its `title`/, `${path} never names a set by its title's last segment`);
-      assert.match(text, /ignoring case, spaces, `\/`, `-` and `_`/, `${path} never finds a page an earlier push named another way`);
-    }
-    for (const path of files.slice(0, 2)) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /const pageKey = \(name\) => name\.toLowerCase\(\)\.replace\(\/\[ \/_-\]\+\/g, ''\);/, `${path}'s template finds a page only by its exact name`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedPushTexts()) {
+    assert.doesNotMatch(text, /top-level categor/, `${path} still makes a page per top-level category`);
+    assert.match(text, /page per `?category`?, the whole of it/, `${path} never makes a page per whole category`);
+    assert.match(text, /named by the last segment of its `title`/, `${path} never names a set by its title's last segment`);
+    assert.match(text, /ignoring case, spaces, `\/`, `-` and `_`/, `${path} never finds a page an earlier push named another way`);
+  }
+  for (const [path, text] of installedTemplateTexts()) {
+    assert.match(text, /const pageKey = \(name\) => name\.toLowerCase\(\)\.replace\(\/\[ \/_-\]\+\/g, ''\);/, `${path}'s template finds a page only by its exact name`);
   }
 });
 
@@ -1060,33 +763,18 @@ test("every audit instruction reports a name repeated in code or in Figma as amb
   // copy or each category's Button, and reports it as ambiguous. Comparing
   // one copy and saying nothing of the other hides it; comparing the first
   // copies as well counts the name twice, as ambiguous and as matched.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-diff.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /two code components share a name[^\n]*or two Figma component sets do[^\n]*ambiguous/, `${path} reports only a name code repeats as ambiguous`);
-      assert.match(text, /share a name[^\n]*report the name as ambiguous, and only as ambiguous: compare none of the copies left, and don't also count them as matched, mismatched or missing/, `${path} has a repeated name compared as well as reported ambiguous`);
-      // Told apart by page first, as the push lays a category out on a page
-      // of its own: by name alone, a library with Base UI and Radix copies of
-      // every component compared none of them.
-      assert.match(text, /share a name[^\n]*tell them apart by page|share a name[^\n]*on its category's page/, `${path} never tells a repeated name's copies apart by page`);
-      // A copy left on each side is no pair: the set may be the component's,
-      // moved, or an archived one beside a component not pushed yet.
-      assert.doesNotMatch(text, /one code component and one set are a pair, code|one on each side are a pair/, `${path} pairs the copies pages left by guess`);
-      assert.match(text, /share a name[^\n]*Copies left on both sides, even one of each, can't be told apart/, `${path} pairs the copies pages left by guess`);
-      assert.match(text, /ignoring case, spaces, `\/`, `-` and `_`/, `${path} compares page names as written, not as diff does`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedAuditTexts()) {
+    assert.match(text, /two code components share a name[^\n]*or two Figma component sets do[^\n]*ambiguous/, `${path} reports only a name code repeats as ambiguous`);
+    assert.match(text, /share a name[^\n]*report the name as ambiguous, and only as ambiguous: compare none of the copies left, and don't also count them as matched, mismatched or missing/, `${path} has a repeated name compared as well as reported ambiguous`);
+    // Told apart by page first, as the push lays a category out on a page
+    // of its own: by name alone, a library with Base UI and Radix copies of
+    // every component compared none of them.
+    assert.match(text, /share a name[^\n]*tell them apart by page|share a name[^\n]*on its category's page/, `${path} never tells a repeated name's copies apart by page`);
+    // A copy left on each side is no pair: the set may be the component's,
+    // moved, or an archived one beside a component not pushed yet.
+    assert.doesNotMatch(text, /one code component and one set are a pair, code|one on each side are a pair/, `${path} pairs the copies pages left by guess`);
+    assert.match(text, /share a name[^\n]*Copies left on both sides, even one of each, can't be told apart/, `${path} pairs the copies pages left by guess`);
+    assert.match(text, /ignoring case, spaces, `\/`, `-` and `_`/, `${path} compares page names as written, not as diff does`);
   }
 });
 
@@ -1096,46 +784,25 @@ test("every audit summary counts code-only, Figma-only, ambiguous and errored co
   // beside a component Figma lacked, or a name compared on neither copy.
   // A designer's own components outside any set, an icon library's, are
   // counted apart and don't keep the audit from being in sync.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-diff.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
-      assert.match(audit, /N components matched,? \/? ?(?:N )?mismatched,? \/? ?(?:N )?code-only,? \/? ?(?:N )?Figma-only,? \/? ?(?:N )?ambiguous,? \/? ?(?:N )?errored in Figma, and N components outside any set not from the push, not compared\./, `${path}'s summary leaves out code-only, Figma-only, ambiguous or errored components, or those not from the push`);
-      assert.match(audit, /`\?` (?:for )?ambiguous/, `${path} gives an ambiguous name no label`);
-      assert.match(audit, /`!` (?:for )?errored in Figma/, `${path} gives a set Figma flags as errored no label`);
-      assert.match(audit, /"Figma and code are in sync\." only if everything matches and no name is ambiguous or set errored; components outside any set not from the push don't count against it\. An ambiguous name was compared on none of its copies, and an errored set on nothing, so either can hide drift: while any is, name them instead, and never say the two are in sync\./,
-        `${path} lets a report with an ambiguous name or an errored set say Figma and code are in sync`);
-      assert.doesNotMatch(audit, /If everything matches, (?:confirm|say) "Figma and code are in sync/, `${path} still says in sync whenever everything compared matches`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedAuditTexts()) {
+    const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
+    assert.match(audit, /N components matched,? \/? ?(?:N )?mismatched,? \/? ?(?:N )?code-only,? \/? ?(?:N )?Figma-only,? \/? ?(?:N )?ambiguous,? \/? ?(?:N )?errored in Figma, and N components outside any set not from the push, not compared\./, `${path}'s summary leaves out code-only, Figma-only, ambiguous or errored components, or those not from the push`);
+    assert.match(audit, /`\?` (?:for )?ambiguous/, `${path} gives an ambiguous name no label`);
+    assert.match(audit, /`!` (?:for )?errored in Figma/, `${path} gives a set Figma flags as errored no label`);
+    assert.match(audit, /"Figma and code are in sync\." only if everything matches and no name is ambiguous or set errored; components outside any set not from the push don't count against it\. An ambiguous name was compared on none of its copies, and an errored set on nothing, so either can hide drift: while any is, name them instead, and never say the two are in sync\./,
+      `${path} lets a report with an ambiguous name or an errored set say Figma and code are in sync`);
+    assert.doesNotMatch(audit, /If everything matches, (?:confirm|say) "Figma and code are in sync/, `${path} still says in sync whenever everything compared matches`);
   }
 });
 
 test("the Codex skill says how to raise the tool timeout however Figma was added", () => {
   // codex mcp add writes a [mcp_servers.figma] table; Figma's plugin writes
   // none, and its server has no timeout setting of its own.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "codex");
-    const text = readFileSync(join(project, ".agents", "skills", "storysync", "SKILL.md"), "utf8");
-    const note = text.slice(0, text.indexOf("\n## Tokens\n")).split("\n").find((line) => line.includes("tool_timeout_sec"));
-    assert.ok(note, "the Codex skill never mentions tool_timeout_sec");
-    assert.match(note, /codex mcp add figma/);
-    assert.match(note, /plugin/, "the timeout note assumes Figma was added with codex mcp add");
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
+  const text = installedText(CODEX_SKILL);
+  const note = text.slice(0, text.indexOf("\n## Tokens\n")).split("\n").find((line) => line.includes("tool_timeout_sec"));
+  assert.ok(note, "the Codex skill never mentions tool_timeout_sec");
+  assert.match(note, /codex mcp add figma/);
+  assert.match(note, /plugin/, "the timeout note assumes Figma was added with codex mcp add");
 });
 
 test("setup --client codex installs a skill Codex discovers and leaves AGENTS.md alone", () => {
@@ -1247,77 +914,50 @@ test("every readback's checksum code computes what verify recomputes", () => {
   // The Claude template is run against simulated nodes in acceptance, which CI
   // does not run; the Cursor rule gives the agent the same code in prose. Run
   // both here, on entries with the values that are easy to get wrong.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const mixed = Symbol("figma.mixed");
-    const entries: [string, Record<string, unknown>][] = [
-      ["variant-primary--size-sm--disabled-false", {
-        source: "measured", backgroundColor: "#4b556322", color: null,
-        padding: { top: 4, right: 8, bottom: 4, left: 8 }, borderUniform: { width: 1, style: "solid", color: null },
-        fontSize: 11, fontWeight: 700, fontFamily: "Inter", gap: { row: 6, column: 6 },
-        opacity: Math.fround(0.4), width: 38.59, height: 1e-7 + 24,
-      }],
-      // A variant with no text child or auto layout, whose fields are null,
-      // and one whose stroke weights differ, so Figma reports figma.mixed,
-      // which drops out of what is returned, as an undefined field does.
-      ["no-text", { source: "inferred", backgroundColor: null, fontSize: null, fontFamily: null, gap: null, color: undefined, width: 0, height: -0 }],
-      ["mixed-stroke", { source: "measured", borderUniform: { width: mixed, style: "solid", color: "#9ca3af" }, tiny: 1e-7, label: "Bouton étiqueté" }],
-    ];
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const seal = sealFrom(readFileSync(join(project, path), "utf8"), path);
-      for (const [slug, fields] of entries) {
-        const before = Date.now();
-        const entry = seal("12:34", slug, fields);
-        // What reaches the file is the call's JSON, read back.
-        const written = JSON.parse(JSON.stringify(entry)) as Record<string, unknown>;
-        assert.equal(written.checksum, readbackChecksum("12:34", slug, written), `${path}: ${slug}`);
-        // Sealed with the time it was read, as an ISO 8601 time from the clock it ran on.
-        const readAt = Date.parse(String(written.readAt));
-        assert.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(written.readAt)) && readAt >= before && readAt <= Date.now(),
-          `${path}: ${slug} was read at ${String(written.readAt)}`);
-        // And under the set's id: the same entry under another set's is another checksum.
-        assert.notEqual(written.checksum, readbackChecksum("56:78", slug, written), `${path}: ${slug} is not sealed under its set's id`);
-      }
+  const mixed = Symbol("figma.mixed");
+  const entries: [string, Record<string, unknown>][] = [
+    ["variant-primary--size-sm--disabled-false", {
+      source: "measured", backgroundColor: "#4b556322", color: null,
+      padding: { top: 4, right: 8, bottom: 4, left: 8 }, borderUniform: { width: 1, style: "solid", color: null },
+      fontSize: 11, fontWeight: 700, fontFamily: "Inter", gap: { row: 6, column: 6 },
+      opacity: Math.fround(0.4), width: 38.59, height: 1e-7 + 24,
+    }],
+    // A variant with no text child or auto layout, whose fields are null,
+    // and one whose stroke weights differ, so Figma reports figma.mixed,
+    // which drops out of what is returned, as an undefined field does.
+    ["no-text", { source: "inferred", backgroundColor: null, fontSize: null, fontFamily: null, gap: null, color: undefined, width: 0, height: -0 }],
+    ["mixed-stroke", { source: "measured", borderUniform: { width: mixed, style: "solid", color: "#9ca3af" }, tiny: 1e-7, label: "Bouton étiqueté" }],
+  ];
+  for (const [path, text] of installedSkillTexts()) {
+    const seal = sealFrom(text, path);
+    for (const [slug, fields] of entries) {
+      const before = Date.now();
+      const entry = seal("12:34", slug, fields);
+      // What reaches the file is the call's JSON, read back.
+      const written = JSON.parse(JSON.stringify(entry)) as Record<string, unknown>;
+      assert.equal(written.checksum, readbackChecksum("12:34", slug, written), `${path}: ${slug}`);
+      // Sealed with the time it was read, as an ISO 8601 time from the clock it ran on.
+      const readAt = Date.parse(String(written.readAt));
+      assert.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(written.readAt)) && readAt >= before && readAt <= Date.now(),
+        `${path}: ${slug} was read at ${String(written.readAt)}`);
+      // And under the set's id: the same entry under another set's is another checksum.
+      assert.notEqual(written.checksum, readbackChecksum("56:78", slug, written), `${path}: ${slug} is not sealed under its set's id`);
     }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
   }
 });
 
 test("every readback example is one verify accepts: sealed under its set's id, complete and with a readAt", () => {
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      const example = /figma-readback\.json`[^\n]*\n+```json\n([\s\S]*?)\n```/.exec(text);
-      assert.ok(example, `${path} shows no figma-readback.json`);
-      const file = JSON.parse(example[1]) as ReadbackFile;
-      assert.deepEqual(checkReadback(file), [], `${path}'s example is not one verify would accept`);
-      for (const { nodeId, variants } of Object.values(file.components)) {
-        for (const [slug, entry] of Object.entries(variants)) {
-          assert.equal(entry.checksum, readbackChecksum(String(nodeId), slug, entry), `${path}'s example ${slug} carries a checksum verify would not accept`);
-          assert.ok(typeof entry.readAt === "string", `${path}'s example ${slug} has no readAt`);
-        }
+  for (const [path, text] of installedSkillTexts()) {
+    const example = /figma-readback\.json`[^\n]*\n+```json\n([\s\S]*?)\n```/.exec(text);
+    assert.ok(example, `${path} shows no figma-readback.json`);
+    const file = JSON.parse(example[1]) as ReadbackFile;
+    assert.deepEqual(checkReadback(file), [], `${path}'s example is not one verify would accept`);
+    for (const { nodeId, variants } of Object.values(file.components)) {
+      for (const [slug, entry] of Object.entries(variants)) {
+        assert.equal(entry.checksum, readbackChecksum(String(nodeId), slug, entry), `${path}'s example ${slug} carries a checksum verify would not accept`);
+        assert.ok(typeof entry.readAt === "string", `${path}'s example ${slug} has no readAt`);
       }
     }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
   }
 });
 
@@ -1325,33 +965,17 @@ test("every push instruction writes the readback exactly as returned, and says v
   // On a live push the agent wrote figma-readback.json from snap's values plus
   // the sizes off the Figma nodes, rather than from the readback responses,
   // so verify compared snap with snap for every property but size.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    // 0.4.0's templates: in the skills' root-only section alone, since the
-    // push command builds through figma code and points there for --root-only.
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      const merge = /^[^\n]*figma-readback\.json`[^\n]*$/m.exec(text.slice(text.search(/[Ww]rite (?:every slice's|the entries each call)/)));
-      assert.ok(merge, `${path} never says how to write the readback file`);
-      const line = merge[0];
-      assert.match(line, /exactly as (?:the calls )?returned/, `${path} never says to write the entries exactly as returned`);
-      assert.match(line, /merging the slices/, `${path} never says to merge the slices`);
-      assert.match(line, /[Nn]ever fill in or recompute a value, from snap/, `${path} never forbids filling a value in from snap`);
-      assert.match(line, /read fewer variants per call[^\n]*rather than summarizing/, `${path} lets a long response be summarized`);
-      assert.match(line, /`verify`[^\n]*checksum is missing or (?:does not|doesn't) match[^\n]*`--strict`/, `${path} never says verify flags a checksum that doesn't match`);
-      assert.match(line, /`readAt` and `checksum` included/, `${path} never says to copy each entry's readAt`);
-      assert.match(line, /`verify`[^\n]*lacks a field[^\n]*before the snap[^\n]*`--strict`/, `${path} never says verify flags an entry cut down or read before the snap`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    const merge = /^[^\n]*figma-readback\.json`[^\n]*$/m.exec(text.slice(text.search(/[Ww]rite (?:every slice's|the entries each call)/)));
+    assert.ok(merge, `${path} never says how to write the readback file`);
+    const line = merge[0];
+    assert.match(line, /exactly as (?:the calls )?returned/, `${path} never says to write the entries exactly as returned`);
+    assert.match(line, /merging the slices/, `${path} never says to merge the slices`);
+    assert.match(line, /[Nn]ever fill in or recompute a value, from snap/, `${path} never forbids filling a value in from snap`);
+    assert.match(line, /read fewer variants per call[^\n]*rather than summarizing/, `${path} lets a long response be summarized`);
+    assert.match(line, /`verify`[^\n]*checksum is missing or (?:does not|doesn't) match[^\n]*`--strict`/, `${path} never says verify flags a checksum that doesn't match`);
+    assert.match(line, /`readAt` and `checksum` included/, `${path} never says to copy each entry's readAt`);
+    assert.match(line, /`verify`[^\n]*lacks a field[^\n]*before the snap[^\n]*`--strict`/, `${path} never says verify flags an entry cut down or read before the snap`);
   }
 });
 
@@ -1364,60 +988,31 @@ test("verify requires exactly the fields the Claude template returns on every va
   // verify requires them all, so the two lists have to agree: a field the
   // template returns but verify does not require could be cut, and one verify
   // requires that the template leaves out would fail every honest run.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    const claude = readFileSync(join(project, ".claude", "skills", "storysync", "SKILL.md"), "utf8");
-    const template = /readback\[slug\] = seal\(componentSet\.id, slug, \{([\s\S]*?)\n\s*\}\);/.exec(claude);
-    assert.ok(template, "Claude skill has no readback template");
-    const body = template[1].replace(/\/\/[^\n]*/g, "");
-    const indent = /^( *)source:/m.exec(body)?.[1] ?? "";
-    // Each top-level field with its value, up to the next one.
-    const fields = [...body.matchAll(new RegExp(`^${indent}(\\w+):([\\s\\S]*?)(?=^${indent}\\w+:|$(?![\\s\\S]))`, "gm"))]
-      .map(([, key, value]) => ({ key, value }));
-    assert.ok(fields.length > 10, `read ${fields.length} fields from the template`);
-    // Less the fields added since, which verify can't require of a readback
-    // an earlier template read.
-    assert.deepEqual(fields.map((f) => f.key).sort(), [...READBACK_FIELDS, ...READBACK_LATER_FIELDS, ...READBACK_SCORED_IF_PRESENT].sort(), "verify's required fields are not the ones the template returns");
-    // None of them is left out where Figma has nothing to report: a field
-    // that can be undefined drops out of what the call returns.
-    for (const { key, value } of fields) {
-      assert.doesNotMatch(value, /\bundefined\b/, `${key} can be left out of what the template returns`);
-    }
-    // The text child's three, and gap, are null where there is nothing to read.
-    for (const key of ["fontSize", "fontWeight", "fontFamily", "gap"]) {
-      assert.match(fields.find((f) => f.key === key)?.value ?? "", /:\s*null,\s*$/, `${key} is not null where Figma has nothing to report`);
-    }
-    // And the font's two from a fontName that is not figma.mixed, off the text child.
-    assert.match(claude, /const font = text && typeof text\.fontName === 'object' \? text\.fontName : null;/, "the template does not read the font off the text child, null when mixed");
-    assert.match(fields.find((f) => f.key === "fontSize")?.value ?? "", /text && typeof text\.fontSize === 'number'/, "fontSize is not null when mixed");
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const claude = installedText(CLAUDE_SKILL);
+  const template = /readback\[slug\] = seal\(componentSet\.id, slug, \{([\s\S]*?)\n\s*\}\);/.exec(claude);
+  assert.ok(template, "Claude skill has no readback template");
+  const body = template[1].replace(/\/\/[^\n]*/g, "");
+  const indent = /^( *)source:/m.exec(body)?.[1] ?? "";
+  // Each top-level field with its value, up to the next one.
+  const fields = [...body.matchAll(new RegExp(`^${indent}(\\w+):([\\s\\S]*?)(?=^${indent}\\w+:|$(?![\\s\\S]))`, "gm"))]
+    .map(([, key, value]) => ({ key, value }));
+  assert.ok(fields.length > 10, `read ${fields.length} fields from the template`);
+  // Less the fields added since, which verify can't require of a readback
+  // an earlier template read.
+  assert.deepEqual(fields.map((f) => f.key).sort(), [...READBACK_FIELDS, ...READBACK_LATER_FIELDS, ...READBACK_SCORED_IF_PRESENT].sort(), "verify's required fields are not the ones the template returns");
+  // None of them is left out where Figma has nothing to report: a field
+  // that can be undefined drops out of what the call returns.
+  for (const { key, value } of fields) {
+    assert.doesNotMatch(value, /\bundefined\b/, `${key} can be left out of what the template returns`);
   }
+  // The text child's three, and gap, are null where there is nothing to read.
+  for (const key of ["fontSize", "fontWeight", "fontFamily", "gap"]) {
+    assert.match(fields.find((f) => f.key === key)?.value ?? "", /:\s*null,\s*$/, `${key} is not null where Figma has nothing to report`);
+  }
+  // And the font's two from a fontName that is not figma.mixed, off the text child.
+  assert.match(claude, /const font = text && typeof text\.fontName === 'object' \? text\.fontName : null;/, "the template does not read the font off the text child, null when mixed");
+  assert.match(fields.find((f) => f.key === "fontSize")?.value ?? "", /text && typeof text\.fontSize === 'number'/, "fontSize is not null when mixed");
 });
-
-/** The push texts' root-only parts: the skills, whose root-only section keeps 0.4.0's templates. */
-function installedSkillTexts(): [string, string][] {
-  return installedPushTexts().filter(([path]) => !path.endsWith("storysync-push.md"));
-}
-
-/** Each push instruction setup installs, as [path, text]: the three skills and the push command. */
-function installedPushTexts(): [string, string][] {
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    return [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-push.md"),
-    ].map((path) => [path, readFileSync(join(project, path), "utf8")]);
-  } finally {
-    rmSync(project, { recursive: true, force: true });
-  }
-}
 
 test("every push summary says how many entries verify left unverified when its score doesn't cover them", () => {
   // Without --strict, verify exits 0 under a score of the entries it could
@@ -1504,31 +1099,17 @@ test("every audit compares the Dark mode with the dark theme, and says what its 
   // An audit of shadcn/ui ended "39 matched, 0 missing", silent on the
   // dark theme neither side compared, the fonts tokens couldn't resolve,
   // and the spacing and type Tailwind's defaults give, which have no tokens.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    for (const path of [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-diff.md"),
-    ]) {
-      const text = readFileSync(join(project, path), "utf8");
-      const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
-      assert.match(audit, /every mode of a Figma collection but its first/, `${path} doesn't name the modes it didn't compare`);
-      assert.match(audit, /`Dark`[^.]*`dark`/, `${path} doesn't compare the Dark mode with the tokens' dark values`);
-      assert.match(audit, /missing from Figma(\*\*)? in Dark/, `${path} doesn't report a dark value Figma has no mode for`);
-      assert.match(audit, /`Unresolved:`, `Skipped dynamic value:`, `Not read from @theme`, `Uncategorized:`/, `${path} doesn't name the tokens tokens didn't read`);
-      assert.match(audit, /Tailwind's default spacing, type or shadow scale, which `tokens` doesn't extract/, `${path} doesn't name Tailwind's default scales`);
-      assert.match(audit, /Beside the token counts, say what they cover and what they don't/, `${path}'s summary gives the counts alone`);
-      assert.match(audit, /modes/, `${path} never reads each collection's modes`);
-      assert.match(audit, /never say the two are in sync\. Say with it what the audit compares: tokens, in the modes it noted, and each component's variant properties, not the styles the push's `verify` scores\./,
-        `${path}'s "in sync" doesn't say it covers tokens and variant properties, not styles`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedAuditTexts()) {
+    const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
+    assert.match(audit, /every mode of a Figma collection but its first/, `${path} doesn't name the modes it didn't compare`);
+    assert.match(audit, /`Dark`[^.]*`dark`/, `${path} doesn't compare the Dark mode with the tokens' dark values`);
+    assert.match(audit, /missing from Figma(\*\*)? in Dark/, `${path} doesn't report a dark value Figma has no mode for`);
+    assert.match(audit, /`Unresolved:`, `Skipped dynamic value:`, `Not read from @theme`, `Uncategorized:`/, `${path} doesn't name the tokens tokens didn't read`);
+    assert.match(audit, /Tailwind's default spacing, type or shadow scale, which `tokens` doesn't extract/, `${path} doesn't name Tailwind's default scales`);
+    assert.match(audit, /Beside the token counts, say what they cover and what they don't/, `${path}'s summary gives the counts alone`);
+    assert.match(audit, /modes/, `${path} never reads each collection's modes`);
+    assert.match(audit, /never say the two are in sync\. Say with it what the audit compares: tokens, in the modes it noted, and each component's variant properties, not the styles the push's `verify` scores\./,
+      `${path}'s "in sync" doesn't say it covers tokens and variant properties, not styles`);
   }
 });
 
@@ -1623,21 +1204,12 @@ test("every message a skill's scoring step quotes is one verify prints, as it pr
 test("every skill says which story measures each variant, how --stories overrides it, and what to do about content past its box", () => {
   // The Cursor rule still said --stories measured the whole component, with
   // nothing of per-variant stories or the overflow warning.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    for (const path of [join(".claude", "skills", "storysync", "SKILL.md"), join(".agents", "skills", "storysync", "SKILL.md"), join(".cursor", "rules", "storysync.mdc")]) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /a variant from another of its stories where that story's own args set the variant's values/, `${path} doesn't say snap picks a story per variant`);
-      assert.match(text, /That story then measures every variant no other story fits/, `${path} says --stories measures the whole component`);
-      assert.match(text, /end it with `!`, in single quotes: `--stories 'ui-base-toggle=ui-base-toggle--default!'`[^\n]*`storyOnly: true`/, `${path} has no way to override a story snap picked`);
-      assert.match(text, /When snap warns that variants draw past their box/, `${path} doesn't say what to do about content past its box`);
-      assert.match(text, /with the story and its `!` where it had one, for an audit/, `${path}'s summary drops the \`!\` an audit needs`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedSkillTexts()) {
+    assert.match(text, /a variant from another of its stories where that story's own args set the variant's values/, `${path} doesn't say snap picks a story per variant`);
+    assert.match(text, /That story then measures every variant no other story fits/, `${path} says --stories measures the whole component`);
+    assert.match(text, /end it with `!`, in single quotes: `--stories 'ui-base-toggle=ui-base-toggle--default!'`[^\n]*`storyOnly: true`/, `${path} has no way to override a story snap picked`);
+    assert.match(text, /When snap warns that variants draw past their box/, `${path} doesn't say what to do about content past its box`);
+    assert.match(text, /with the story and its `!` where it had one, for an audit/, `${path}'s summary drops the \`!\` an audit needs`);
   }
 });
 
@@ -1645,32 +1217,18 @@ test("every audit can score how the sets look, reading Figma and changing nothin
   // The audit compared variant names and token values, so a set with its
   // icon missing or its title misplaced was "in sync". It can now read the
   // sets back as a push's verify does, without the calls that write.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    for (const path of [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-diff.md"),
-    ]) {
-      const text = readFileSync(join(project, path), "utf8");
-      const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
-      // A snap of its own, so the push's snap and readback stay as they were.
-      assert.match(audit, /npx storysync snap [^`\n]*--variants all[^`\n]*--out \.storysync\/audit\/snaps/, `${path} snaps over the push's snap`);
-      // From the story the push measured each component from, which styles.json records.
-      assert.match(audit, /the push's `--exclude-props` and `--keep-props`, and the push's `--stories`[^\n]*`storyId`[^\n]*\.storysync\/snaps\/styles\.json/, `${path} snaps the audit from the default stories, not the push's`);
-      assert.match(audit, /`storyId`[^\n]*ending it with `!` where the component records `storyOnly: true`/, `${path} lets the audit pick stories per variant where the push measured every variant from one`);
-      assert.match(audit, /npx storysync figma code --snap \.storysync\/audit\/snaps\/styles\.json --out \.storysync\/audit\/figma/, `${path} writes its calls over the push's`);
-      assert.match(audit, /only the plan's `read` calls[^\n]*[Nn]ever[^\n]*`build`, `images` or `label` calls/, `${path} lets the audit send calls that change the file`);
-      assert.match(audit, /npx storysync figma next --plan \.storysync\/audit\/figma\/plan\.json/, `${path} never continues a read that stopped`);
-      assert.match(audit, /npx storysync verify --plan \.storysync\/audit\/figma\/plan\.json/, `${path} never scores what it read`);
-      assert.match(audit, /not built by storysync/, `${path} doesn't say how a set pushed root-only reads`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedAuditTexts()) {
+    const audit = text.slice(text.search(/^(?:## Audit$|Workflow\b)/m));
+    // A snap of its own, so the push's snap and readback stay as they were.
+    assert.match(audit, /npx storysync snap [^`\n]*--variants all[^`\n]*--out \.storysync\/audit\/snaps/, `${path} snaps over the push's snap`);
+    // From the story the push measured each component from, which styles.json records.
+    assert.match(audit, /the push's `--exclude-props` and `--keep-props`, and the push's `--stories`[^\n]*`storyId`[^\n]*\.storysync\/snaps\/styles\.json/, `${path} snaps the audit from the default stories, not the push's`);
+    assert.match(audit, /`storyId`[^\n]*ending it with `!` where the component records `storyOnly: true`/, `${path} lets the audit pick stories per variant where the push measured every variant from one`);
+    assert.match(audit, /npx storysync figma code --snap \.storysync\/audit\/snaps\/styles\.json --out \.storysync\/audit\/figma/, `${path} writes its calls over the push's`);
+    assert.match(audit, /only the plan's `read` calls[^\n]*[Nn]ever[^\n]*`build`, `images` or `label` calls/, `${path} lets the audit send calls that change the file`);
+    assert.match(audit, /npx storysync figma next --plan \.storysync\/audit\/figma\/plan\.json/, `${path} never continues a read that stopped`);
+    assert.match(audit, /npx storysync verify --plan \.storysync\/audit\/figma\/plan\.json/, `${path} never scores what it read`);
+    assert.match(audit, /not built by storysync/, `${path} doesn't say how a set pushed root-only reads`);
   }
 });
 
@@ -1722,26 +1280,11 @@ test("skills: the variable scopes name one for every typography token tokens rea
 test("every push instruction shows figma code's estimate and asks before sending a call", () => {
   // A push isn't lightweight: every call passes through the agent's context.
   // The user hears what this one costs, and says yes, before the first call.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    setupOutput(project, false, "cursor");
-    const files = [
-      join(".claude", "skills", "storysync", "SKILL.md"),
-      join(".agents", "skills", "storysync", "SKILL.md"),
-      join(".cursor", "rules", "storysync.mdc"),
-      join(".claude", "commands", "storysync-push.md"),
-    ];
-    for (const path of files) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.match(text, /`Estimate:` line/, `${path} doesn't name figma code's estimate`);
-      assert.match(text, /ask whether to go ahead/, `${path} doesn't ask before sending`);
-      assert.match(text, /send nothing until they say yes/i, `${path} sends before the user agrees`);
-      assert.match(text, /roughly 100k agent tokens a component, plus about 100k a push/, `${path} doesn't give the rule of thumb when asking what to push`);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  for (const [path, text] of installedPushTexts()) {
+    assert.match(text, /`Estimate:` line/, `${path} doesn't name figma code's estimate`);
+    assert.match(text, /ask whether to go ahead/, `${path} doesn't ask before sending`);
+    assert.match(text, /send nothing until they say yes/i, `${path} sends before the user agrees`);
+    assert.match(text, /roughly 100k agent tokens a component, plus about 100k a push/, `${path} doesn't give the rule of thumb when asking what to push`);
   }
 });
 
@@ -1749,42 +1292,32 @@ test("every skill and the push command send a build again only for drift a resen
   // Coder's push: every drift was a font stand-in or an icon's shapes, and
   // the rule as it was sent both builds and all six reads again, about 120k
   // characters, for the same score.
-  const root = fileURLToPath(new URL("../../../", import.meta.url));
-  for (const file of ["skills/claude-code.md", "skills/codex.md", "skills/cursor.mdc", "commands/storysync-push.md"]) {
-    const text = readFileSync(join(root, file), "utf8");
-    assert.doesNotMatch(text, /If `verify` reports drift, send that component's build calls again once|Don't fix drift by hand: send that component's build calls once more/, `${file} still resends for any drift`);
-    assert.match(text, /send a build again only for drift a resend can change|don't send a build again for drift it made itself/, file);
-    for (const kind of [/font stand-in/, /shapes/, /truncation/, /a build response that failed or came back cut short|its build response failed or came back cut short/]) assert.match(text, kind, file);
+  for (const [path, text] of installedPushTexts()) {
+    assert.doesNotMatch(text, /If `verify` reports drift, send that component's build calls again once|Don't fix drift by hand: send that component's build calls once more/, `${path} still resends for any drift`);
+    assert.match(text, /send a build again only for drift a resend can change|don't send a build again for drift it made itself/, path);
+    for (const kind of [/font stand-in/, /shapes/, /truncation/, /a build response that failed or came back cut short|its build response failed or came back cut short/]) assert.match(text, kind, path);
   }
 });
 
 test("the root-only readback reads a variant's shadows back, so verify compares them", async () => {
   // The root-only table builds one effect per box-shadow layer, and its
   // readback returned none, so a shadow built wrong verified clean.
-  const project = tempProject();
-  try {
-    setupOutput(project, false, "claude");
-    setupOutput(project, false, "codex");
-    const node = {
-      name: "raised", fills: [], strokes: [], cornerRadius: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
-      layoutMode: "NONE", itemSpacing: 0, opacity: 1, width: 100, height: 40, findOne: () => null,
-      effects: [
-        { type: "DROP_SHADOW", visible: true, offset: { x: 0, y: 4 }, radius: 12, spread: 0, color: { r: 0, g: 0, b: 0, a: 0.1 } },
-        { type: "INNER_SHADOW", visible: true, offset: { x: 0, y: 0 }, radius: 0, spread: 1, color: { r: 0, g: 0, b: 0, a: 1 } },
-        { type: "DROP_SHADOW", visible: false, offset: { x: 0, y: 1 }, radius: 2, spread: 0, color: { r: 0, g: 0, b: 0, a: 1 } },
-        { type: "LAYER_BLUR", visible: true, radius: 4 },
-      ],
-    };
-    for (const path of [join(".claude", "skills", "storysync", "SKILL.md"), join(".agents", "skills", "storysync", "SKILL.md")]) {
-      const text = readFileSync(join(project, path), "utf8");
-      assert.doesNotMatch(text, /`verify` does not read effects back/, path);
-      const { readback } = await runReadback(text, path, [node]);
-      assert.deepEqual(readback.raised.boxShadow, [
-        { offsetX: 0, offsetY: 4, blur: 12, spread: 0, color: "#0000001a", inset: false },
-        { offsetX: 0, offsetY: 0, blur: 0, spread: 1, color: "#000000", inset: true },
-      ], path);
-    }
-  } finally {
-    rmSync(project, { recursive: true, force: true });
+  const node = {
+    name: "raised", fills: [], strokes: [], cornerRadius: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0,
+    layoutMode: "NONE", itemSpacing: 0, opacity: 1, width: 100, height: 40, findOne: () => null,
+    effects: [
+      { type: "DROP_SHADOW", visible: true, offset: { x: 0, y: 4 }, radius: 12, spread: 0, color: { r: 0, g: 0, b: 0, a: 0.1 } },
+      { type: "INNER_SHADOW", visible: true, offset: { x: 0, y: 0 }, radius: 0, spread: 1, color: { r: 0, g: 0, b: 0, a: 1 } },
+      { type: "DROP_SHADOW", visible: false, offset: { x: 0, y: 1 }, radius: 2, spread: 0, color: { r: 0, g: 0, b: 0, a: 1 } },
+      { type: "LAYER_BLUR", visible: true, radius: 4 },
+    ],
+  };
+  for (const [path, text] of installedTemplateTexts()) {
+    assert.doesNotMatch(text, /`verify` does not read effects back/, path);
+    const { readback } = await runReadback(text, path, [node]);
+    assert.deepEqual(readback.raised.boxShadow, [
+      { offsetX: 0, offsetY: 4, blur: 12, spread: 0, color: "#0000001a", inset: false },
+      { offsetX: 0, offsetY: 0, blur: 0, spread: 1, color: "#000000", inset: true },
+    ], path);
   }
 });
