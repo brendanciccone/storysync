@@ -100,6 +100,19 @@ test("serializeSvg: a group's transform is kept around its shapes; definitions a
   assert.deepEqual(flags, ["paint-server", "defs", "text"]);
 });
 
+test("serializeSvg: markup kept as written is well-formed XML, the xlink namespace declared only where it is used", () => {
+  const icon = (raw: string): RawSvgNode => ({ tag: "svg", attrs: { viewBox: "0 0 8 8" }, kids: [{ tag: "use", attrs: {}, raw }] });
+  assert.equal(serializeSvg(icon('<use xlink:href="#a"></use>'), [0, 0, 8, 8]).markup,
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="8" viewBox="0 0 8 8"><use xlink:href="#a"></use></svg>');
+  // Padding's viewBox still takes the written one's place.
+  assert.match(serializeSvg(icon('<use xlink:href="#a"></use>'), [0, 0, 8, 8], [1, 1, 1, 1]).markup, /xlink" width="8" height="8" viewBox="-1.33/);
+  for (const raw of ['<use href="#a"></use>', "<text>xlink:href</text>", '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a"></use></svg>']) {
+    assert.equal(serializeSvg(icon(raw), [0, 0, 8, 8]).markup, `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">${raw}</svg>`);
+  }
+  // outerHTML's one entity XML doesn't define.
+  assert.match(serializeSvg(icon("<text>a&nbsp;&amp;b</text>"), [0, 0, 8, 8]).markup, /<text>a&#160;&amp;b<\/text>/);
+});
+
 test("imageCrop: what of an image its box shows, the same at any size", () => {
   // The Avatar's square photo covering its circle: package T's crop key.
   const avatar = imageCrop([460, 460], [32, 32], "cover", "50% 50%");

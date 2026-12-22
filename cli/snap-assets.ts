@@ -231,7 +231,8 @@ export function serializeSvg(root: RawSvgNode, box: Box, inset: [number, number,
     if (SVG_DROPPED_TAGS.includes(node.tag)) return;
     if (node.raw !== undefined) {
       flags.push(node.tag);
-      pieces.push(rawPaint(node.raw));
+      // The one entity outerHTML writes that XML doesn't define.
+      pieces.push(rawPaint(node.raw).replace(/&nbsp;/g, "&#160;"));
       return;
     }
     if (node.tag === "g") {
@@ -282,6 +283,12 @@ export function serializeSvg(root: RawSvgNode, box: Box, inset: [number, number,
   if (drawn) {
     for (const [i, pair] of rootAttrs.entries()) if (pair[0] === "viewBox") rootAttrs.splice(i, 1);
     rootAttrs.splice(3, 0, ["viewBox", drawn]);
+  }
+  // Markup kept as written may use the prefix the page's own <svg> declared,
+  // or HTML let it leave undeclared, which XML doesn't. Only then, as an
+  // icon's id is its markup's hash.
+  if (pieces.some((piece) => typeof piece === "string" && /<[^>]*\sxlink:/.test(piece) && !piece.includes("xmlns:xlink="))) {
+    rootAttrs.splice(1, 0, ["xmlns:xlink", "http://www.w3.org/1999/xlink"]);
   }
   for (const name of PAINT_ORDER) if (hoisted[name] !== undefined) rootAttrs.push([name, hoisted[name]]);
   const body = pieces.map((piece) => {
