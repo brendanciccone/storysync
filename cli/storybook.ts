@@ -870,9 +870,10 @@ const MEMBER_START = /^(?:(?:[\w$-]+|"[^"]*"|'[^']*')\??[:(]|\[)/;
 const TYPE_GOES_ON = /(?:[|&?:,<=]|=>)\n|\n[|&?:,>=]/;
 
 // Text whose brackets, quotes and separators aren't code's: a comment, a string
-// or a regular expression. An unquoted default may hold `//` or `/*` that start
-// no comment, as `https://`, `image/*` and `//` alone do.
-const COMMENT_OR_QUOTED = /(?<![\w:*.]|= )(\/\/.*|\/\*.*?\*\/)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|[^/\\\n])+\//g;
+// or a regular expression. An unquoted default may hold a `//` or `/*` that
+// starts no comment: `https://`, `image/*`, `//` alone, or `all /*` with the
+// prop's own `;` after it on the line.
+const COMMENT_OR_QUOTED = /(?<![\w:*.]|= )(\/\/.*|\/\*(?:.*?|(?!.*;$)[\s\S]*?)\*\/)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|[^/\\\n])+\//gm;
 
 /** `text` with only its code left, all else blanked out in place. */
 function codeOnly(text: string): string {
@@ -885,8 +886,7 @@ function codeOnly(text: string): string {
  * members of its own.
  */
 function propDeclarations(body: string): PropDeclaration[] {
-  const lines = body.split("\n")
-    .map((line) => line.replace(COMMENT_OR_QUOTED, (found, comment?: string) => (comment ? "" : found)))
+  const lines = body.replace(COMMENT_OR_QUOTED, (found, comment?: string) => (comment ? "" : found)).split("\n")
     // A hand-written type may have several members on a line.
     .flatMap((line) => (line.includes(" = ") ? line : line.split(/(?<=;)\s*(?=[\w$-]+\??:)/)))
     .map((line) => line.trim())

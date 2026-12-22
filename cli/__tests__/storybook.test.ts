@@ -735,6 +735,7 @@ test("StorybookClient: a bracket or quote that isn't code costs no other prop", 
     "a regular expression's quotes": ["  normalize?: (value: string) => string = (value) => {", "    const bare = value.replace(/[\"']/g, \"\");", "    return bare.trim();", "  };"],
     "a list in comments": ["  compare?: Compare = (a, b) => {", "    const byLength = a.length - b.length; // 1) shortest first", "    return byLength || a.localeCompare(b); // 2) then by name", "  };"],
     "an open one in a comment": ["  onFilter?: Filter = (rows) => {", "    return rows; // see docs (section 3", "  };"],
+    "a comment that ends lines later": ["  compare?: Compare = (a, b) => { /* 1) by length,", '    size: "x" | "y"; 2) then by name', "    (see docs */", "    return a.length - b.length || a.localeCompare(b);", "  };"],
     "an object's comments": ["  labels?: Labels = {", '    next: { text: "Next" }, // 1)', '    prev: { text: "Prev" }, // 2)', "  };"],
     "braces in a regular expression": ["  open?: (value: string) => string = (value) => {", '    return value.replace(/\\{/g, "");', "  };"],
     "a comparison in a PropTypes validator": ["  count?: (props, propName) => {", "  if (props[propName] > 99) {", '    return new Error("too many");', "  }", "  return null;", "};"],
@@ -746,13 +747,16 @@ test("StorybookClient: a bracket or quote that isn't code costs no other prop", 
 
   // react-docgen-typescript prints a string default without its quotes. One
   // that opens a bracket and a later one that closes it took every prop between.
-  for (const [open, close] of [["(", ")"], ["[", "]"], ["{", "}"], ["{{", "}}"], ["<", ">"], ["`", "`"], ["'", "'"], ["/*", "*/"], ["Nothing here :(", "All done :)"], ["/\\(/", "/\\)/"]]) {
+  for (const [open, close] of [["(", ")"], ["[", "]"], ["{", "}"], ["{{", "}}"], ["<", ">"], ["`", "`"], ["'", "'"], ["/*", "*/"], ["all /*", "all */"], ["Nothing here :(", "All done :)"], ["/\\(/", "/\\)/"]]) {
     assert.deepEqual(await variantsOf(propsDoc(`  prefix?: string = ${open};`, SIZE, TONE, `  suffix?: string = ${close};`)), SIZE_AND_TONE, `${open} and ${close}`);
   }
   assert.deepEqual(await variantsOf(propsDoc(
     "  min?: (props, propName) => {", "  if (props[propName] < 1) {", '    return new Error("too few");', "  }", "  return null;", "};", SIZE,
     "  max?: (props, propName) => {", "  if (props[propName] > 9) {", '    return new Error("too many");', "  }", "  return null;", "};", TONE,
   )), SIZE_AND_TONE, "a validator's < and another's >");
+
+  // In a type, a comment that starts beside a member may end on a later line.
+  assert.deepEqual(await variantsOf(propsDoc('  size?: "sm" | "md" /* the default,', "    for (most) cards; */", '    | "lg" /* for', '    heroes { */ = "md";', TONE)), SIZE_AND_TONE);
 });
 
 test("StorybookClient: a default whose tag goes on for more lines is its first line", async () => {
