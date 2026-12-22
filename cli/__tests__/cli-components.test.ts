@@ -16,7 +16,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { useFigma, set, component, startFigmaStandIn } from "./figma-standin.js";
 import type { FileSpec, UseFigmaCall } from "./figma-standin.js";
-import { runCli } from "./run-cli.js";
+import { CLOSED_PORT, runCli } from "./run-cli.js";
 import { makeTempDir } from "./temp.js";
 
 const LIST = [
@@ -836,14 +836,8 @@ test("inspect CLI: says why each prop left out was skipped, and gives each varia
 
 // --- A Storybook or Figma that can't be reached ---
 
-/** A URL nothing answers at: a port the system handed out and has taken back. */
-async function unreachable(): Promise<string> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return `http://127.0.0.1:${port}`;
-}
+/** A URL nothing answers at. */
+const UNREACHABLE = `http://127.0.0.1:${CLOSED_PORT}`;
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -892,7 +886,7 @@ test("snap CLI: --no-open-overlays reaches the run, which records it in meta.jso
 test("map, snap and diff CLI: a Storybook that can't be reached is an error that parses under --json", async () => {
   // The reason went only to stderr, so a script piping the output to jq got
   // nothing at all to parse.
-  const url = await unreachable();
+  const url = UNREACHABLE;
   const out = makeTempDir("storysync-unreachable-");
   for (const command of [["map"], ["snap", "--out", out]]) {
     const r = await run(...command, "--storybook", url, "--json");
@@ -908,14 +902,14 @@ test("map, snap and diff CLI: a Storybook that can't be reached is an error that
 });
 
 test("diff CLI: a Figma that can't be reached is an error that parses under --json", async () => {
-  const url = `${await unreachable()}/mcp`;
+  const url = `${UNREACHABLE}/mcp`;
   const r = await run("diff", "--figma", url, "--file-key", "x", "--storybook", storybook, "--json");
   assert.equal(r.status, 1, r.out);
   assert.match((JSON.parse(r.stdout) as { error?: string }).error ?? "", new RegExp(`^Error: Failed to connect to Figma MCP at ${escapeRegExp(url)}: \\S`));
 });
 
 test("list, inspect, map, snap and diff CLI: a Storybook that can't be reached fails on stderr without --json", async () => {
-  const url = await unreachable();
+  const url = UNREACHABLE;
   const out = makeTempDir("storysync-unreachable-");
   for (const command of [["list"], ["inspect", "--component", "Button"], ["map"], ["snap", "--out", out]]) {
     const r = await run(...command, "--storybook", url);
@@ -1017,7 +1011,7 @@ test("map CLI: a server that answers isn't held to --connect-timeout once connec
 });
 
 test("map, snap, list, inspect and diff CLI: a --connect-timeout that isn't a positive number fails before connecting", async () => {
-  const url = await unreachable();
+  const url = UNREACHABLE;
   for (const value of ["0", "-1", "soon"]) {
     for (const command of [["map"], ["snap"], ["list"], ["inspect", "--component", "Button"], ["diff", "--figma", `${url}/mcp`, "--file-key", "x"]]) {
       const r = await run(...command, "--storybook", url, "--connect-timeout", value);
@@ -1029,7 +1023,7 @@ test("map, snap, list, inspect and diff CLI: a --connect-timeout that isn't a po
 });
 
 test("map, snap, list, inspect and diff CLI: a --request-timeout that isn't a positive number, or is past Node's longest timer, fails before connecting", async () => {
-  const url = await unreachable();
+  const url = UNREACHABLE;
   for (const value of ["0", "-1", "soon", "2147483648"]) {
     for (const command of [["map"], ["snap"], ["list"], ["inspect", "--component", "Button"], ["diff", "--figma", `${url}/mcp`, "--file-key", "x"]]) {
       const r = await run(...command, "--storybook", url, "--request-timeout", value);
@@ -1043,7 +1037,7 @@ test("map, snap, list, inspect and diff CLI: a --request-timeout that isn't a po
 test("map CLI: a --connect-timeout past Node's longest timer is refused, not fired at once", async () => {
   // setTimeout fires after 1ms for anything above 2^31 - 1, so such a value
   // would fail every connect while telling the user to raise it.
-  const url = await unreachable();
+  const url = UNREACHABLE;
   for (const value of ["2147483648", "1e10"]) {
     const r = await run("map", "--storybook", url, "--connect-timeout", value);
     assert.equal(r.status, 1, r.out);
@@ -1053,7 +1047,7 @@ test("map CLI: a --connect-timeout past Node's longest timer is refused, not fir
 });
 
 test("snap CLI: a --timeout that isn't a positive number, or is past Node's longest timer, is refused", async () => {
-  const url = await unreachable();
+  const url = UNREACHABLE;
   for (const [value, message] of [["0", /--timeout must be a positive number of milliseconds, received "0"/], ["2147483648", /--timeout can be at most 2147483647 milliseconds/]] as const) {
     const r = await run("snap", "--storybook", url, "--timeout", value);
     assert.equal(r.status, 1, r.out);

@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { StatusLine, Progress, isInteractive, progressMode, widenZeroWidthTerminal } from "../progress.js";
 import { runSnap } from "../snap.js";
-import { CLI, runCli } from "./run-cli.js";
+import { CLI, CLOSED_PORT, runCli } from "./run-cli.js";
 import { makeTempDir } from "./temp.js";
 
 const CLEAR = "\r\u001b[2K";
@@ -364,12 +364,7 @@ test("map CLI: Ctrl-C clears the status line, and the run still ends by SIGINT",
 test("CLI: a spinner on a terminal that reports 0 columns finishes, rather than clearing forever", { timeout: 30_000 }, async () => {
   // ora divides the line by the terminal's width, so it counted infinitely
   // many lines to clear: 941MB written in five minutes under `script`.
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-
-  const r = await run({ columns: 0 }, ["list", "--storybook", `http://127.0.0.1:${port}`]);
+  const r = await run({ columns: 0 }, ["list", "--storybook", `http://127.0.0.1:${CLOSED_PORT}`]);
   assert.equal(r.status, 1, r.stderr.slice(-500));
   assert.doesNotMatch(r.stderr, /CLEARED FOREVER/);
   assert.match(r.stderr, /Failed to connect to Storybook MCP/);
