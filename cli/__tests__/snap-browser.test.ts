@@ -12,7 +12,7 @@ import type { FakeArgType } from "./preview-standin.js";
 import {
   captureStory, browserInstallCommand, storybookErrorInPage, storyReadySelector, storyArgsInPage, applyStoryArgsInPage,
   captureTree, captureTreeInPage, drawingElementInPage, readStoryTreeInPage, thumbnailInPage, textFontStacksInPage, standInFontsInPage, standInsLoadedInPage, standInsMeasured,
-  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, RENDERED_GRACE_MS,
+  storiesOwnInPage, readStoriesOwn, overlaySettledInPage, triggerOpenInPage, storyRenderedInPage, unfadeInPage, RENDERED_GRACE_MS,
 } from "../snap-browser.js";
 import type { OpenMemory } from "../snap-browser.js";
 import { SVG_DROPPED_TAGS, SVG_GEOMETRY, SVG_GROUP_PROPERTIES, SVG_PAINT_PROPERTIES, SVG_SHAPE_TAGS, THUMBNAIL_ENCODING, imageAssetId, rawPaint, serializeSvg } from "../snap-assets.js";
@@ -586,7 +586,11 @@ test("captureTree: the text a date input draws itself is the part of the input's
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({
+        boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {},
+        // Nothing fades it.
+        evaluateHandle: async (fn: unknown) => { assert.equal(fn, unfadeInPage); return { evaluate: async () => {}, dispose: async () => {} }; },
+      }),
       dispose: async () => {},
     }),
   };
@@ -626,6 +630,128 @@ test("captureTree: no picture is asked for of an element that is hidden, which P
   assert.deepEqual(asked, ["dispose 0", "dispose 1"]);
   // A frame its size, hidden as the input is, as when a picture can't be had.
   assert.deepEqual(tree.nodes.filter((n) => n.approx).map((n) => [n.k, n.t, n.vis, n.approx]), [["input/#value", "F", 0, "raster-unavailable"], ["input:2", "F", 0, "raster-unavailable"]]);
+});
+
+/**
+ * An element as unfadeInPage finds it: an inline style over what a rule
+ * gives, both by property, and a transition of its opacity, which `ran`
+ * records where it isn't off as the opacity changes between two looks.
+ */
+class FadedElement {
+  assignedSlot = null;
+  inline = new Map<string, [value: string, priority: string]>();
+  ran: string[] = [];
+  private looked?: string;
+  constructor(public parentElement: FadedElement | null, private readonly rule: Record<string, string> = {}, public text: string | null = null) {
+    this.setAttribute("style", text);
+  }
+  get parentNode() { return this.parentElement; }
+  getAttribute() { return this.text; }
+  setAttribute(_name: string, text: string | null) {
+    this.text = text;
+    this.inline = new Map((text ?? "").split(";").filter(Boolean).map((d) => [d.split(":")[0].trim(), [d.split(":")[1].trim(), ""]]));
+  }
+  removeAttribute() { this.setAttribute("style", null); }
+  /** As getComputedStyle gives it, which draws it as it is now. */
+  computed(name: string): string {
+    const value = (of: string) => (this.inline.get(of) ?? [this.rule[of]])[0];
+    const opacity = value("opacity") ?? "1";
+    if (this.looked !== undefined && this.looked !== opacity && value("transition-property") !== "none") this.ran.push(`${this.looked} to ${opacity}`);
+    this.looked = opacity;
+    return name === "opacity" ? opacity : value(name) ?? { filter: "none", "mix-blend-mode": "normal" }[name] ?? "";
+  }
+  get style() {
+    const el = this;
+    return {
+      getPropertyValue: (name: string) => el.inline.get(name)?.[0] ?? "",
+      getPropertyPriority: (name: string) => el.inline.get(name)?.[1] ?? "",
+      setProperty(name: string, value: string, priority: string) {
+        if (value) el.inline.set(name, [value, priority]);
+        else el.inline.delete(name);
+        el.text = this.cssText;
+      },
+      get cssText() { return [...el.inline].map(([name, [value, priority]]) => `${name}: ${value}${priority && ` !${priority}`};`).join(" "); },
+    };
+  }
+}
+
+test("captureTree: a date input's text is pictured without the fade its layers have, which is put back, even where the picture fails", async () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000c8000000280806000000", "hex");
+  const scope = globalThis as Record<string, unknown>;
+  const saved = scope.getComputedStyle;
+  scope.getComputedStyle = (el: FadedElement) => {
+    // As a browser does, for what is around the element too.
+    for (let at: FadedElement | null = el; at; at = at.parentElement) at.computed("opacity");
+    return { getPropertyValue: (name: string) => el.computed(name), get opacity() { return el.computed("opacity"); } };
+  };
+  const capture = {
+    root: {
+      k: "e", tag: "div", box: [0, 0, 100, 33], cs: {}, path: [],
+      kids: [
+        { k: "e", tag: "input", box: [0, 0, 100, 20], cs: { opacity: "0.5" }, path: [0], kids: [], text: {}, input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true } },
+        { k: "e", tag: "input", box: [0, 20, 13, 13], cs: { appearance: "auto", opacity: "0.5" }, path: [1], kids: [], text: {}, input: { type: "checkbox", value: "on", placeholder: "", advance: 0 } },
+      ],
+    },
+    fonts: {},
+  };
+  try {
+    for (const fails of [false, true]) {
+      // Around the story's root too: a fade no layer has, which the picture would be paler than its frame for.
+      const page = new FadedElement(null, { filter: "blur(2px)" });
+      const root = new FadedElement(page, {}, "color:red");
+      // Faded by a class, as shadcn's disabled:opacity-50 with transition-all, and inline, as it was written.
+      const inputs = [new FadedElement(new FadedElement(root, { opacity: "0.5" }), { "mix-blend-mode": "multiply" }, "opacity:.5"), new FadedElement(root, { opacity: "0.5" })];
+      const chain = [inputs[0], inputs[0].parentElement!, root, page];
+      const seen: string[][] = [];
+      const target = {
+        evaluate: async () => capture,
+        evaluateHandle: async (_fn: unknown, [index]: number[]) => ({
+          asElement: () => ({
+            boundingBox: async () => ({ x: 0, y: 20 * index, width: 100, height: 20 }),
+            isVisible: async () => true,
+            evaluateHandle: async (fn: (el: Element) => () => void) => {
+              const handed = fn(inputs[index] as unknown as Element);
+              return { evaluate: async (call: (handed: () => void) => void) => call(handed), dispose: async () => {} };
+            },
+            screenshot: async (options: object) => {
+              // Playwright, to hide a caret, rewrites the style of every input on the page.
+              assert.deepEqual(options, { type: "png", timeout: 1000, ...(index ? {} : { caret: "initial" }) });
+              seen.push(index ? [inputs[1].text ?? ""] : chain.map((at) => ["opacity", "filter", "mix-blend-mode"].map((name) => at.computed(name)).join(" ")));
+              if (fails) throw new TimeoutError("elementHandle.screenshot: Timeout 1000ms exceeded.");
+              return png;
+            },
+            dispose: async () => {},
+          }),
+          dispose: async () => {},
+        }),
+      };
+      const tree = await captureTree({ evaluate: async () => ({ mime: "image/png", base64: png.toString("base64") }) } as unknown as Page, target as never, null, 1000);
+      assert.deepEqual(tree.nodes.slice(1).map((n) => [n.k, n.op, n.raster]), [["input", 0.5, undefined], ["input/#value", undefined, fails ? undefined : 1], ["input:2", 0.5, fails ? undefined : 1]]);
+      // A filter that does nothing in place of one: what is fixed in it stays placed by it. The checkbox, a picture whole, is as ever.
+      assert.deepEqual(seen, [["1 none normal", "1 none normal", "1 none normal", "1 opacity(1) normal"], [""]]);
+      assert.deepEqual([...chain, inputs[1]].map((at) => at.text), ["opacity:.5", null, "color:red", null, null]);
+      assert.deepEqual(chain.map((at) => at.computed("opacity")), [".5", "0.5", "1", "1"]);
+      assert.deepEqual(chain.flatMap((at) => at.ran), []);
+    }
+  } finally {
+    scope.getComputedStyle = saved;
+  }
+});
+
+test("unfadeInPage: puts back its own styles alone, where the page has set one since", () => {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = scope.getComputedStyle;
+  scope.getComputedStyle = (el: FadedElement) => ({ getPropertyValue: (name: string) => el.computed(name) });
+  try {
+    // A script fading it in, frame by frame, done by the time the picture is taken.
+    const el = new FadedElement(null, {}, "opacity:0.4;color:red");
+    const put = unfadeInPage(el as unknown as Element);
+    el.style.setProperty("opacity", "1", "");
+    put();
+    assert.equal(el.text, "opacity: 1; color: red;");
+  } finally {
+    scope.getComputedStyle = saved;
+  }
 });
 
 test("captureTree: an image whose bytes throw as they are read is a screenshot of it, not a variant that failed", async () => {

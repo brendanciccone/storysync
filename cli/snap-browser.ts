@@ -7,7 +7,7 @@
 
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, Request, Response } from "playwright-core";
+import type { Browser, BrowserContext, ConsoleMessage, Page, ElementHandle, JSHandle, Request, Response } from "playwright-core";
 import {
   CAPTURED_PROPERTIES, TEXT_PROPERTIES, WRAPPER_PROPERTIES, NON_RENDERED_TAGS, OVERLAY_SELECTOR,
   chooseMeasuredElement, componentSlots, contentSlots, describeElement, describeOpenFailure, describeOpenWay, resolveFontFamily,
@@ -3289,19 +3289,67 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
 }
 
 /**
+ * Runs in the page: draws `el` with no opacity, filter or blend mode of its
+ * own or of what is around it, until what this returns is called, which puts
+ * their styles back. A picture of its text goes in layers that have them
+ * already, and would be faded twice.
+ */
+export function unfadeInPage(el: Element): () => void {
+  // Each as it is where there is none, and what to draw with instead: what is
+  // fixed in an element with a filter is placed by it, so by one that does nothing.
+  const fades = [["opacity", "1", "1"], ["filter", "none", "opacity(1)"], ["mix-blend-mode", "normal", "normal"]];
+  const looks: (() => void)[] = [];
+  const rest: (() => void)[] = [];
+  for (let at: Element | null = el; at; at = at.assignedSlot ?? at.parentElement ?? (at.parentNode as ShadowRoot | null)?.host ?? null) {
+    const cs = getComputedStyle(at);
+    const faded = fades.filter(([name, none]) => cs.getPropertyValue(name) !== none);
+    const { style } = at as HTMLElement;
+    if (!faded.length || !style) continue;
+    // Inline and important, which only a transition is over. Put back unless the page has set it since.
+    const set = (name: string, value: string) => {
+      const [was, priority] = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+      style.setProperty(name, value, "important");
+      return () => {
+        if (style.getPropertyValue(name) === value && style.getPropertyPriority(name)) style.setProperty(name, was, priority);
+      };
+    };
+    const text = at.getAttribute("style");
+    const transitions = set("transition-property", "none");
+    const still = at.getAttribute("style");
+    // Any of them stacks what the element holds as one, which it goes on doing.
+    looks.push(set("isolation", "isolate"), ...faded.map(([name, , value]) => set(name, value)));
+    rest.push(() => {
+      if (at.getAttribute("style") !== still) transitions();
+      else if (text === null) at.removeAttribute("style");
+      else at.setAttribute("style", text);
+    });
+  }
+  return () => {
+    looks.forEach((put) => put());
+    // Drawn as it was before its transitions are back, or one would run to that from the picture's look.
+    void getComputedStyle(el).opacity;
+    rest.forEach((put) => put());
+  };
+}
+
+/**
  * A screenshot of the element at `path`, or null when it is hidden or has no
- * box to take one of: of all of it, or of the part `clip` gives, cut from it
- * in `page` as a PNG, as a JPEG would blur the text it is of.
+ * box to take one of: of all of it, or of the part `clip` gives, unfaded
+ * (unfadeInPage), cut from it in `page` as a PNG, as a JPEG would blur the
+ * text it is of.
  */
 async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
   if (!element) return null;
+  let undo: JSHandle<() => void> | null = null;
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
     // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
     if (!(await element.isVisible())) return null;
-    const png = await element.screenshot({ type: "png", timeout: timeoutMs });
+    if (clip) undo = await element.evaluateHandle(unfadeInPage);
+    // An input with a `clip` has no caret, and hiding one rewrites the style of every input on the page.
+    const png = await element.screenshot({ type: "png", timeout: timeoutMs, ...(clip ? { caret: "initial" as const } : {}) });
     const size = clip ? pngSize(png) : null;
     if (!clip || !size) return png;
     // Playwright takes the whole CSS pixels the element's box touches.
@@ -3319,6 +3367,8 @@ async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[]
   } catch {
     return null;
   } finally {
+    await undo?.evaluate((put) => put()).catch(() => { /* the page went */ });
+    await undo?.dispose();
     await element.dispose();
   }
 }
