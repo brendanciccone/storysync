@@ -712,6 +712,67 @@ test("StorybookClient: a default that isn't code, with an open bracket or quote,
   )), [["open", "string"], ["text", "string"], ["href", "string"], ["size", '"sm" | "md"']]);
 });
 
+/** The variant properties a docs-show response maps to: each one's name, values and default, "?" after one that is a guess. */
+async function variantsOf(doc: string) {
+  const client = await connectToFakeAddon(ADDON_MCP_10_6, EXAMPLE_LIST, { "x-card": doc });
+  try {
+    return mapComponent(await client.getComponent("x-card", "Card")).variantProperties
+      .map((p) => `${p.name}: ${p.values.join(" ")} = ${p.defaultValue}${p.defaultAssumed ? "?" : ""}`);
+  } finally {
+    await client.disconnect();
+  }
+}
+
+// Two props of a generated block, and what they map to wherever they are read.
+const SIZE = '  size?: "sm" | "md" | "lg" = "md";';
+const TONE = '  tone?: "neutral" | "danger" = "neutral";';
+const SIZE_AND_TONE = ["size: md sm lg = md", "tone: neutral danger = neutral"];
+
+test("StorybookClient: a bracket or quote that isn't code costs no other prop", async () => {
+  // Counted as code, one in a comment or a regular expression left the count
+  // off, and every prop after it was lost.
+  const inCode: Record<string, string[]> = {
+    "a regular expression's quotes": ["  normalize?: (value: string) => string = (value) => {", "    const bare = value.replace(/[\"']/g, \"\");", "    return bare.trim();", "  };"],
+    "a list in comments": ["  compare?: Compare = (a, b) => {", "    const byLength = a.length - b.length; // 1) shortest first", "    return byLength || a.localeCompare(b); // 2) then by name", "  };"],
+    "an open one in a comment": ["  onFilter?: Filter = (rows) => {", "    return rows; // see docs (section 3", "  };"],
+    "an object's comments": ["  labels?: Labels = {", '    next: { text: "Next" }, // 1)', '    prev: { text: "Prev" }, // 2)', "  };"],
+    "braces in a regular expression": ["  open?: (value: string) => string = (value) => {", '    return value.replace(/\\{/g, "");', "  };"],
+    "a comparison in a PropTypes validator": ["  count?: (props, propName) => {", "  if (props[propName] > 99) {", '    return new Error("too many");', "  }", "  return null;", "};"],
+    "a regular expression in one": ["  label?: (props, propName) => {", '  if (/^\\{/.test(props[propName])) return new Error("no braces");', "  return null;", "};"],
+  };
+  for (const [what, lines] of Object.entries(inCode)) {
+    assert.deepEqual(await variantsOf(propsDoc(...lines, SIZE, TONE)), SIZE_AND_TONE, what);
+  }
+
+  // react-docgen-typescript prints a string default without its quotes. One
+  // that opens a bracket and a later one that closes it took every prop between.
+  for (const [open, close] of [["(", ")"], ["[", "]"], ["{", "}"], ["{{", "}}"], ["<", ">"], ["`", "`"], ["'", "'"], ["/*", "*/"], ["Nothing here :(", "All done :)"], ["/\\(/", "/\\)/"]]) {
+    assert.deepEqual(await variantsOf(propsDoc(`  prefix?: string = ${open};`, SIZE, TONE, `  suffix?: string = ${close};`)), SIZE_AND_TONE, `${open} and ${close}`);
+  }
+  assert.deepEqual(await variantsOf(propsDoc(
+    "  min?: (props, propName) => {", "  if (props[propName] < 1) {", '    return new Error("too few");', "  }", "  return null;", "};", SIZE,
+    "  max?: (props, propName) => {", "  if (props[propName] > 9) {", '    return new Error("too many");', "  }", "  return null;", "};", TONE,
+  )), SIZE_AND_TONE, "a validator's < and another's >");
+});
+
+test("StorybookClient: a hand-written block is read to its end, past a helper type or a line that is no prop", async () => {
+  const block = (...lines: string[]) => ["# Card", "", "ID: x-card", "", "```ts", ...lines, "```"].join("\n");
+  assert.deepEqual(await variantsOf(block("interface IconProps {", "  name: string;", "}", "", "interface CardProps {", SIZE, TONE, "}")), SIZE_AND_TONE);
+  assert.deepEqual(await variantsOf(block("type IconProps = {", "  name: string;", "};", "export type CardProps = {", SIZE, "} & {", TONE, "};")), SIZE_AND_TONE);
+
+  // Without semicolons too, where a prop ends at the next line that is no part of it.
+  assert.deepEqual(await variantsOf(block(
+    "export type CardProps = {", SIZE.slice(0, -1), '  readonly look?: "x" | "y"', TONE.slice(0, -1), "  ...", "}",
+  )), SIZE_AND_TONE);
+  assert.deepEqual(await variantsOf(block(
+    "export type CardProps = {", "  prefix?: string = {", SIZE.slice(0, -1), TONE.slice(0, -1), "  suffix?: string = }", "}",
+  )), SIZE_AND_TONE);
+
+  // And with several props on a line, or a value or a comment that holds a separator.
+  assert.deepEqual(await variantsOf(block('type CardProps = { names?: { look: "x" | "y"; id: string }; end?: ";" | ","; /* Its tone; */ tone?: "a" | "b" }')), ["end: ; , = ;?", "tone: a b = a?"]);
+  assert.deepEqual(await variantsOf(block("type CardProps = {", '  size?: "sm"/* it\'s small */ | "md"; tone?: "a" | "b";// its tone', "}")), ["size: sm md = sm?", "tone: a b = a?"]);
+});
+
 test("StorybookClient: a shadcn component's cva variants, printed with `| null`, map to variant properties", async () => {
   // addon-mcp 10.6.1 for shadcn/ui's Radix Button (shadcn-storybook-registry).
   // cva's VariantProps add `| null` to every variant, which once dropped
