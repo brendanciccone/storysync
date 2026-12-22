@@ -878,6 +878,7 @@ test("linear gradients: stops are expected where and as the build puts them", ()
   assert.equal(css("in oklab, #ff0000, #0000ff"), "lin:180:#ff0000@0,#0000ff@1");
   assert.equal(css("to right in oklch, #ff0000, #0000ff"), null);
   assert.equal(css("90deg, #ff0000 50%, #00ff00, #0000ff 0px"), "lin:90:#ff0000@0.5,#00ff00@0.5,#0000ff@0.5");
+  assert.equal(css("90deg, #ff0000 -20%, #0000ff 120%"), "lin:90:#db0024@0,#2400db@1");
 });
 
 test("linear gradients: a gradient fill reads back at the angle and stops CSS gave it", async () => {

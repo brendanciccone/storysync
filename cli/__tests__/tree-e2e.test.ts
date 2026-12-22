@@ -535,6 +535,12 @@ test("tree e2e: a hard-stop gradient, its second stop written at 0, is built and
   assert.deepEqual(await pushGradients("linear-gradient(90deg, #ff0000 50%, #0000ff 0px)"), [[[0.5, "#ff0000ff"], [0.5, "#0000ffff"]]]);
 });
 
+test("tree e2e: a gradient that runs past its box is built with the colors at the box's edges, a border built OUTSIDE left out, and verifies", async () => {
+  assert.deepEqual(await pushGradients("linear-gradient(90deg, #ff0000 -20%, #0000ff 120%)"), [[[0, "#db0024ff"], [1, "#2400dbff"]]]);
+  // 8 by 8 inside its border: 8 of 20px.
+  assert.deepEqual(await pushGradients("linear-gradient(90deg, #000000, #ffffff 20px)", { bd: { w: 4, s: "solid", c: "#00000080" }, bgc: "padding-box" }), [[[0, "#000000ff"], [1, "#666666ff"]]]);
+});
+
 test("tree e2e: what snap warned is said beside the score, before the drift under it, and in --json, failing nothing", async () => {
   // A third live push's verify printed none of what its snap warned (values
   // that measured alike, values set through the preview) and its --json

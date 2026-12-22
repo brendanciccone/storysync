@@ -19,7 +19,7 @@ import { linearGradientOf } from "./figma-gradient.js";
 import { sameFamily } from "./fonts.js";
 import { isFontKeyword, splitTopLevel } from "./snap-normalize.js";
 import type { NormalizedStyles } from "./snap-normalize.js";
-import { RECORD, RECORD_BY_TPL, borderBuiltInside, borderPaintsNothing, builtTurn, flowOf, insideStrokeDrawsBorder, outlineDraws, parentKey, rootWithStyles, sides, transformedAround, turnOf, unturnedBecause } from "./tree-types.js";
+import { RECORD, RECORD_BY_TPL, borderBuiltInside, borderPaintsNothing, builtTurn, flowOf, insideStrokeDrawsBorder, outlineDraws, parentKey, rootWithStyles, round2, sides, transformedAround, turnOf, unturnedBecause } from "./tree-types.js";
 import type { Box, ComponentTree, Flow, Sides, TreeNode, TurnContext } from "./tree-types.js";
 import { fnv1a32 } from "./checksum.js";
 
@@ -779,8 +779,12 @@ function scoreFrame(n: TreeNode, field: Field, tolerance: number, check: Check, 
   // Fills: the background color under the image layers, which CSS lists top first.
   const want: string[] = [];
   if (n.bg) want.push(n.bg.toLowerCase());
+  const stroke = field("stroke");
+  // The box a gradient runs across: the frame's own, a stroke built OUTSIDE left out, as the build measures it.
+  const [t, r, b, l] = n.bd && Array.isArray(stroke) && stroke[3] === "O" ? sides(n.bd.w) : [0, 0, 0, 0];
+  const [width, height] = [n.box[2] - l - r, n.box[3] - t - b].map((side) => round2(Math.max(0.01, side)));
   for (const layer of n.bgi ? splitTopLevel(n.bgi).reverse() : []) {
-    const gradient = cssLinearGradient(layer, n.box[2], n.box[3]);
+    const gradient = cssLinearGradient(layer, width, height);
     if (gradient) want.push(gradient);
     else unscorable("fills", `background-image ${layer.trim().slice(0, 60)} is not built`);
   }
@@ -793,7 +797,6 @@ function scoreFrame(n: TreeNode, field: Field, tolerance: number, check: Check, 
   // border's width past where the browser stops it, as figma code says.
   // Built OUTSIDE at the padding box, as push 5b built it, the fill stops
   // where the browser's does.
-  const stroke = field("stroke");
   if (n.bgc && want.length && !insideStrokeDrawsBorder(n) && borderPaintsNothing(n) && Array.isArray(stroke) && stroke[3] === "I") {
     unscorable("background-clip", `background-clip ${n.bgc} inside a transparent border, built as a fill to the border box`);
   }

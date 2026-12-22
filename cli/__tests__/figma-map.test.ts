@@ -65,6 +65,20 @@ test("linearGradient: a stop placed before an earlier one moves up to it, before
   assert.deepEqual(stopsOf("90deg, #ff0000 50%, #00ff00, #0000ff 0px")!.map((s) => s[0]), [0.5, 0.5, 0.5]);
 });
 
+test("linearGradient: past the ends of the line, the end stops take the color the browser shows there", () => {
+  // 20 of 140 of the way from red to blue at 0.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -20%, #0000ff 120%"), [[0, "#db0024ff"], [1, "#2400dbff"]]);
+  assert.deepEqual(stopsOf("90deg, #000000, #ffffff 250px"), [[0, "#000000ff"], [1, "#666666ff"]]);
+  assert.deepEqual(stopsOf("90deg, #000000 50%, #ffffff"), [[0.5, "#000000ff"], [1, "#ffffffff"]]);
+  // Premultiplied: red fading out is still red halfway.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -100%, #0000ff00"), [[0, "#ff000080"], [1, "#0000ff00"]]);
+  // Stops at an end stay as they are, and all of them on one side paint one color.
+  assert.deepEqual(stopsOf("90deg, #ff0000 -20%, #00ff00 0%, #0000ff 0%, #ffffff"), [[0, "#00ff00ff"], [0, "#0000ffff"], [1, "#ffffffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 -50%, #0000ff -10%"), [[0, "#0000ffff"], [1, "#0000ffff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 110%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
+  assert.deepEqual(stopsOf("90deg, #ff0000 100%, #0000ff 150%"), [[0, "#ff0000ff"], [1, "#ff0000ff"]]);
+});
+
 test("nodeStyle: a fill keeps its alpha as the paint's opacity, and binds where a class names the token", () => {
   assert.deepEqual(nodeStyle(frame({ bg: "#df22251a" }), ctx()).f, [["#df2225", 0.102]]);
   assert.deepEqual(nodeStyle(frame({ bg: "#171717" }), ctx()).f, ["#171717"]);

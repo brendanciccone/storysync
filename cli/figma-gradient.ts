@@ -90,7 +90,7 @@ export function linearGradientOf(layer: string, w: number, h: number): LinearGra
     }
   }
   if (stops.length < 2) return null;
-  return { angle, length, stops: place(stops) };
+  return { angle, length, stops: within(place(stops)) };
 }
 
 /**
@@ -112,5 +112,32 @@ function place(stops: { at: number | null; color: string }[]): GradientStop[] {
     const from = at[i - 1]!;
     for (let k = i; k < j; k++) at[k] = from + ((at[j]! - from) * (k - i + 1)) / (j - i + 1);
   }
-  return stops.map((s, i) => [round3(Math.min(1, Math.max(0, at[i]!))), s.color]);
+  // Rounded before `within` asks which are past an end, so that px that
+  // come to the line's length, but for a float's last digit, are at it.
+  return stops.map((s, i) => [round3(at[i]!) || 0, s.color]);
+}
+
+/**
+ * The stops from 0 to 1 alone, which are all Figma takes: where the
+ * gradient runs past an end, that end gets the color the browser shows there.
+ */
+function within(stops: GradientStop[]): GradientStop[] {
+  const inside = stops.filter(([at]) => at >= 0 && at <= 1);
+  if (stops[0][0] < 0 && inside[0]?.[0] !== 0) inside.unshift([0, colorAt(stops, 0)]);
+  if (stops[stops.length - 1][0] > 1 && inside[inside.length - 1]?.[0] !== 1) inside.push([1, colorAt(stops, 1)]);
+  // Every other stop past the same end: one color, which Figma still takes two stops for.
+  return inside.length === 1 ? [[0, inside[0][1]], [1, inside[0][1]]] : inside;
+}
+
+/** The color of `stops` at a position none of them is at, blended premultiplied by alpha, as the browser does. */
+function colorAt(stops: GradientStop[], x: number): string {
+  const next = stops.findIndex(([at]) => at > x);
+  if (next <= 0) return stops[next < 0 ? stops.length - 1 : 0][1];
+  const [[from, a], [to, b]] = [stops[next - 1], stops[next]];
+  const t = (x - from) / (to - from);
+  const bytes = (hex: string) => [1, 3, 5, 7].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const [p, q] = [bytes(a), bytes(b)];
+  const alpha = p[3] * (1 - t) + q[3] * t;
+  const mix = p.map((c, i) => (i === 3 ? alpha : alpha && (c * p[3] * (1 - t) + q[i] * q[3] * t) / alpha));
+  return `#${mix.map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
 }
