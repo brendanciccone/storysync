@@ -997,7 +997,7 @@ Commit both files. Use the Storysync version the Action runs, which is the `vers
 | `baseline` | `.storysync/baseline.json` | Component baseline from `map --json`. |
 | `token_baseline` | `.storysync/tokens-baseline.json` | Token baseline from `tokens --json`. Set it to `''` to skip tokens. |
 | `fail_on_drift` | `false` | Fail the job on drift, or when a baseline is missing. |
-| `create_issue` | `false` | Open or update a `storysync-drift` issue when drift is found, even if a later step fails, unless the job was canceled. Needs `issues: write`. |
+| `create_issue` | `false` | Open or update a `storysync-drift` issue, one for each `working_directory`, when drift is found, even if a later step fails, unless the job was canceled. Needs `issues: write`. |
 | `node_version` | `22` | Node.js version. |
 
 **Outputs:** `drift` and `token_drift` are `true`, `false` or `new` (no baseline). `token_drift` can also be `none` (no baseline and no tokens) or `skipped` (`token_baseline: ''`). `json` and `tokens_json` hold the `map --json` and `tokens --json` output the Action compared.
