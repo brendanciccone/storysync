@@ -352,27 +352,6 @@ export class Binder {
   }
 
   /**
-   * The alpha (0-1) the dark theme paints `token` at in `role`, where a
-   * `dark:` class names it, `dark:bg-destructive/20` 0.2 and
-   * `dark:bg-destructive` 1, as a snap that keeps a `dark:` class's
-   * opacity writes them; undefined where none names it, or two name it at
-   * different alphas.
-   */
-  darkAlpha(token: string, role: PaintRole, cls: readonly string[] | undefined): number | undefined {
-    const found = new Set<number>();
-    for (const entry of cls ?? []) {
-      const { dark, utility, alpha, state } = readEvidence(entry);
-      if (!dark) continue;
-      const prefix = PREFIXES[role].find((p) => utility.startsWith(`${p}-`));
-      if (!prefix) continue;
-      const rest = utility.slice(prefix.length + 1).toLowerCase();
-      if (state && (this.colorNamed(rest) ?? this.colorNamed(rest.replace(SIDE, "")))) return undefined;
-      if (classNamesOf(token).some((name) => name === rest || name === rest.replace(SIDE, ""))) found.add(alpha ?? 1);
-    }
-    return found.size === 1 ? [...found][0] : undefined;
-  }
-
-  /**
    * The radius token a corner radius of `px` binds to, given the node's
    * classes. A full radius (`rounded-full`, on any side) is the box's own
    * half, which the browser scales `9999px` or `calc(infinity * 1px)` down
@@ -398,12 +377,6 @@ export class Binder {
 /** Tailwind's full radius, on every corner or some: `rounded-full`, `rounded-t-full`, `rounded-tl-full`, `rounded-s-full`. */
 const FULL_RADIUS = /^rounded(?:-(?:[trblse]|tl|tr|br|bl|ss|se|es|ee))?-full$/;
 
-/**
- * The names a class gives a color token, lowercase: `card-foreground` for
- * card/foreground, and for border/DEFAULT both `border` and
- * `border-default`, as a config whose key is `default` names it
- * (`border-border-default` on coder's).
- */
 /** An arbitrary color as a class names it, `[#e8e8e8]`: its value, `#rrggbb(aa)`. */
 export function literalHex(name: string): string | undefined {
   const m = /^\[(#[0-9a-f]{6}(?:[0-9a-f]{2})?)\]$/i.exec(name);
@@ -425,6 +398,12 @@ const FITS: Partial<Record<PaintRole, RegExp>> = {
   fill: /(?:^|[/-])(?:background|surface|bg|fill|card|popover)(?:[/-]|$)/i,
 };
 
+/**
+ * The names a class gives a color token, lowercase: `card-foreground` for
+ * card/foreground, and for border/DEFAULT both `border` and
+ * `border-default`, as a config whose key is `default` names it
+ * (`border-border-default` on coder's).
+ */
 function classNamesOf(token: string): string[] {
   const short = tokenClassName(token);
   const whole = token.toLowerCase().replace(/\//g, "-");

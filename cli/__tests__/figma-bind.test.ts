@@ -251,14 +251,14 @@ test("Binder: a dark: class gives the alpha the dark theme paints its token at, 
   assert.deepEqual(readEvidence("bg-destructive"), { dark: false, utility: "bg-destructive" });
   const binder = new Binder(SHADCN_TOKENS);
   const cls = ["bg-destructive", "dark:bg-destructive/20", "dark:border-t-destructive/40", "text-destructive"];
-  assert.equal(binder.darkAlpha("destructive", "fill", cls), 0.2);
-  assert.equal(binder.darkAlpha("destructive", "stroke", cls), 0.4);
+  assert.deepEqual(binder.darkPaint("fill", cls), { name: "destructive", alpha: 0.2 });
+  assert.deepEqual(binder.darkPaint("stroke", cls), { name: "destructive", alpha: 0.4 });
   // No dark: class names it in that role: the light theme's alpha holds.
-  assert.equal(binder.darkAlpha("destructive", "text", cls), undefined);
+  assert.equal(binder.darkPaint("text", cls), undefined);
   // dark: alone, without an opacity, paints it whole.
-  assert.equal(binder.darkAlpha("input", "stroke", ["border-border", "dark:border-input"]), 1);
+  assert.deepEqual(binder.darkPaint("stroke", ["border-border", "dark:border-input"]), { name: "input", alpha: 1 });
   // Two at different alphas say nothing.
-  assert.equal(binder.darkAlpha("destructive", "fill", ["dark:bg-destructive/20", "dark:bg-destructive/30"]), undefined);
+  assert.equal(binder.darkPaint("fill", ["dark:bg-destructive/20", "dark:bg-destructive/30"]), undefined);
   // The opacity changes nothing a class picks: an outline button's
   // dark:border-input/50 still names input among #e5e5e5's tokens.
   assert.equal(binder.color("#e5e5e5", "stroke", ["border-border", "dark:border-input/50"]).variable, "input");
@@ -339,7 +339,7 @@ test("readEvidence and darkPaint: a dark: class with a state snap couldn't tell 
   const binder = new Binder(SHADCN_TOKENS);
   assert.deepEqual(binder.darkPaint("text", ["dark:text-muted-foreground", "text-foreground"]), { name: "muted/foreground", alpha: 1 });
   assert.equal(binder.darkPaint("text", ["dark:data-active:text-foreground", "dark:text-muted-foreground", "text-foreground"]), undefined);
-  assert.equal(binder.darkAlpha("destructive", "fill", ["dark:bg-destructive/20", "dark:hover:bg-destructive/30"]), undefined);
+  assert.equal(binder.darkPaint("fill", ["dark:bg-destructive/20", "dark:hover:bg-destructive/30"]), undefined);
   // Another role's says nothing of this one.
   assert.deepEqual(binder.darkPaint("fill", ["dark:bg-input/30", "dark:hover:text-foreground"]), { name: "input", alpha: 0.3 });
 });
