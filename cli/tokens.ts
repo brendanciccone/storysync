@@ -898,15 +898,8 @@ function setsDarkTheme(rule: StyleRule): boolean {
  * written, in order. Tailwind's own `--tw-` variables, which a compiled
  * `dark:` utility sets, are no theme's, and left out.
  */
-function darkDeclarations(css: string): [string, string][] {
-  const declarations: [string, string][] = [];
-  for (const rule of styleRules(css)) {
-    if (!setsDarkTheme(rule)) continue;
-    for (const decl of rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)) {
-      if (!decl[1].startsWith("--tw-")) declarations.push([decl[1].trim(), decl[2].trim()]);
-    }
-  }
-  return declarations;
+function darkDeclarations(css: string): Declaration[] {
+  return styleRules(css).filter(setsDarkTheme).flatMap(customProperties).filter(({ name }) => !name.startsWith("--tw-"));
 }
 
 /** The project's stylesheets that declare a custom property for the dark theme. */
@@ -1275,6 +1268,34 @@ function isDarkScheme(atRule: string): boolean {
   return /^@media\b/i.test(atRule) && /prefers-color-scheme\s*:\s*dark/i.test(atRule) && !/\bnot\b/i.test(atRule);
 }
 
+/**
+ * Whether an at-rule applies its rules only at times: `@media` for a
+ * width, more contrast or print, and Tailwind's `@variant md` or v3's
+ * `@screen md`. One that names a color scheme, or `screen` or `all`, is
+ * none: isDarkScheme says which theme it is for. `@supports` is none
+ * either, since it writes a color again for browsers that show more.
+ */
+function isConditional(atRule: string): boolean {
+  if (/^@screen\b/i.test(atRule) || /^@variant\s+(?!(?:dark|not-dark|light)$)/i.test(atRule)) return true;
+  if (!/^@media\b/i.test(atRule)) return false;
+  return splitTopLevel(atRule.slice("@media".length), ",").every((query) => {
+    const rest = query.replace(/\(\s*prefers-color-scheme\s*:[^)]*\)/gi, "");
+    // `not` of a scheme is the other one, and of anything else a condition.
+    if (/\bnot\b/i.test(rest) && rest === query) return true;
+    return /[^\s()]/.test(rest.replace(/\b(?:not|only|all|screen|and|or)\b/gi, ""));
+  });
+}
+
+/** A custom property a rule declares, as written, and whether only a conditional at-rule does (isConditional). */
+interface Declaration { name: string; value: string; conditional: boolean }
+
+/** A rule's custom property declarations, in order. */
+function customProperties(rule: StyleRule): Declaration[] {
+  const conditional = rule.atRules.some(isConditional);
+  return [...rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)]
+    .map((decl) => ({ name: decl[1].trim(), value: decl[2].trim(), conditional }));
+}
+
 /** A style rule, as styleRules reads it. */
 interface StyleRule {
   /** Its selector list, as written. */
@@ -1386,38 +1407,39 @@ function isCompiledTailwindTheme(rule: StyleRule): boolean {
  * and its one was a scrollbar-color, so none of its 55 colors resolved.
  * `bundled` is isBundled's.
  */
-function rootDeclarations(css: string, bundled = false): [string, string][] {
-  const declarations: [string, string][] = [];
-  for (const rule of styleRules(css)) {
-    if (!setsDefaultTheme(rule, bundled)) continue;
-    for (const decl of rule.declarations.matchAll(/\s*(--[\w-]+)\s*:\s*([^;}]+);?/g)) {
-      declarations.push([decl[1].trim(), decl[2].trim()]);
-    }
-  }
-  return declarations;
+function rootDeclarations(css: string, bundled = false): Declaration[] {
+  return styleRules(css).filter((rule) => setsDefaultTheme(rule, bundled)).flatMap(customProperties);
 }
 
 /**
  * The custom properties the stylesheets declare for the default theme, as
  * written, a later declaration winning: those of each rule whose selector
- * list holds `:root`, leaving out the dark color scheme's. A file that
- * can't be read is skipped, and named in `warnings` when there are any.
+ * list holds `:root`, leaving out the dark color scheme's. One in a
+ * conditional at-rule counts only for a variable no other rule sets: read
+ * in turn, a breakpoint's spacing or a print palette was the token. A file
+ * that can't be read is skipped, and named in `warnings` when there are any.
  * With `darkFiles`, the dark theme's declarations in them follow, over
  * the default theme's, as `.dark` on the root overrides `:root` in the
  * browser: the variables the dark theme renders with.
  */
 function readRootDeclarations(files: string[], warnings?: string[], darkFiles?: string[]): Map<string, string> {
   const declared = new Map<string, string>();
+  const settled = new Set<string>();
+  const declare = ({ name, value, conditional }: Declaration) => {
+    if (conditional && settled.has(name)) return;
+    if (!conditional) settled.add(name);
+    declared.set(name, value);
+  };
   for (const file of files) {
     try {
-      for (const [name, value] of rootDeclarations(readCss(file), isBundled(file))) declared.set(name, value);
+      rootDeclarations(readCss(file), isBundled(file)).forEach(declare);
     } catch {
       warnings?.push(`Could not read ${file}`);
     }
   }
   for (const file of darkFiles ?? []) {
     try {
-      for (const [name, value] of darkDeclarations(readCss(file))) declared.set(name, value);
+      darkDeclarations(readCss(file)).forEach(declare);
     } catch { /* read as the light theme was */ }
   }
   return declared;

@@ -899,6 +899,33 @@ test("CSS: Tailwind v4's `@variant dark` in :root gives dark values, and leaves 
   ]);
 });
 
+test("CSS: a :root in a conditional @media sets only what no other :root does, whatever their order or file", () => {
+  // The last breakpoint's spacing and the high-contrast palette won, being
+  // later, so Figma's variables held them.
+  const dir = makeProject({
+    "src/a.css": `@media print { :root { --bg: #cccccc; --late: 1px; } }
+:root { --bg: #ffffff; --space-gutter: 16px; @media (width >= 48rem) { --space-gutter: 24px; } @variant md { --space-gutter: 28px; } }
+@media (min-width: 768px) { :root { --space-gutter: 32px; --space-wide: 64px; } }
+@media (prefers-contrast: more) { :root { --bg: #ff0000; } .dark { --bg: #ff00ff; --ink: #ffff00; } }
+.dark { --bg: #000000; }
+@media not screen { :root { --bg: #dddddd; } }`,
+    "src/b.css": `:root { --ink: #111111; }
+@media (min-width: 768px) { :root { --bg: #00ff00; } }`,
+  });
+  const result = extractTokens(dir);
+  assert.deepEqual(result.collections.map((c) => [c.category, c.tokens.map((t) => [t.name, t.value, t.dark?.value])]), [
+    ["colors", [["bg", "#ffffff", "#000000"], ["ink", "#111111", undefined]]],
+    // Set nowhere else, a breakpoint's own is read.
+    ["spacing", [["space/gutter", "16px", undefined], ["space/wide", "64px", undefined]]],
+  ]);
+
+  // One for every screen, or for the light scheme, is no condition.
+  for (const query of ["screen", "all", "only screen", "print, screen", "(prefers-color-scheme: light)", "not all and (prefers-color-scheme: dark)", "not (prefers-color-scheme: dark)"]) {
+    const plain = makeProject({ "src/app.css": `:root { --bg: #ffffff; }\n@media ${query} { :root { --bg: #eeeeee; } }` });
+    assert.deepEqual(tokenTable(extractTokens(plain)), [["colors", [["bg", "#eeeeee"]]]], query);
+  }
+});
+
 test("CSS: the warning naming what @theme declares beyond :root names a few of a palette, not all of it", () => {
   const steps = Array.from({ length: 10 }, (_, i) => (i + 1) * 100);
   const dir = makeProject({

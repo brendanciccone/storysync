@@ -858,7 +858,7 @@ That resolves to `hsl(0 0% 100%)`. It also handles Tailwind's `<alpha-value>` pl
 
 A `var()` that doesn't resolve stays as written, with a warning starting `Unresolved:` that names the token and says why: the variable is set nowhere Storysync reads (next/font, say, sets a font's at runtime), or only in terms of itself, or in a loop. The skills leave those tokens out of the push.
 
-**Which rules count as the default theme.** Variables are read from every rule whose selector list includes `:root`, such as `:root, .light { }`, inside `@layer base` or another wrapper too, with later declarations winning. A rule for another theme, such as `.dark`, `:root.dark`, `[data-theme="dark"]` or a rule nested in `:root` such as `&.dark { }`, gives `dark` values instead. `html:root { }` is read as `:root`, but an `html { }` rule isn't, since `:root` overrides it whatever their order. Nor is Tailwind v4's compiled theme, the `:root, :host { }` in `@layer theme` that its build output holds. A minified `.min.css` bundles other packages' styles, such as Bootstrap's, so in one a selector list is read only when it ends in `:root`.
+**Which rules count as the default theme.** Variables are read from every rule whose selector list includes `:root`, such as `:root, .light { }`, inside `@layer base` or another wrapper too, with later declarations winning. One inside a conditional `@media`, such as a breakpoint, `print` or `prefers-contrast`, or a `@variant` such as `md`, is read only for a variable no other rule sets. A rule for another theme, such as `.dark`, `:root.dark`, `[data-theme="dark"]` or a rule nested in `:root` such as `&.dark { }`, gives `dark` values instead. `html:root { }` is read as `:root`, but an `html { }` rule isn't, since `:root` overrides it whatever their order. Nor is Tailwind v4's compiled theme, the `:root, :host { }` in `@layer theme` that its build output holds. A minified `.min.css` bundles other packages' styles, such as Bootstrap's, so in one a selector list is read only when it ends in `:root`.
 
 ### Tailwind configs
 
@@ -1070,6 +1070,7 @@ A newer Storysync reads more than an older one, so a baseline the older one wrot
 - an earlier version read `storybook-static`, `out` or `coverage`, which now aren't read, so a token found only there is listed as removed;
 - an earlier version didn't read presets, shadcn/ui's radius scale, or a bare `--radius`, `--spacing` or `--shadow`, which are listed as added;
 - an earlier version read `.dark:root { }` or a `:root` inside `prefers-color-scheme: dark` or with `@variant dark` as the default theme, or a `&.dark { }` nested in `:root` as part of it, so those tokens are listed as changed;
+- an earlier version let a `:root` inside a conditional `@media` override the default value, so those tokens are listed as changed;
 - an earlier version read a key set in both `theme` and `theme.extend` from `extend` alone, so `theme`'s own tokens are listed as added;
 - an earlier version took a reference such as `colors.indigo` for a value, so its token is listed as changed or removed, and its shades as added;
 - an earlier version kept a template literal's backticks, so a backticked token is listed as changed, and one that interpolates as removed;
