@@ -16,6 +16,7 @@ import { diffTokens, diffComponents, selectDiffComponents, narrowFigmaComponents
 import { runSnap, snapFailsStrict, snapMessages } from "./snap.js";
 import { resolveAndLaunch } from "./snap-browser.js";
 import { nameSlugs } from "./snap-args.js";
+import { listAnd } from "./snap-normalize.js";
 import { verify, loadJsonFile, formatFidelity, parseDuration, formatAge, readSnapAge, formatElementReport, treeStrictFailures, headlineFidelity, describeSnapChange } from "./verify.js";
 import { DEFAULT_READ_LIMIT, describeBinding, describeEstimate, estimatePush, planSnapChanged, readPlan, runFigmaCode, runFigmaNext } from "./figma-code.js";
 import { MAX_CALL_CHARS, SPIKE, USE_FIGMA_CODE_LIMIT } from "./figma-spike.js";
@@ -203,8 +204,7 @@ function describeCaveat(caveat: ScoreCaveat): string {
     }
     case "identical-values": {
       const values = caveat.values ?? [];
-      const ticked = values.map((v) => `\`${v}\``);
-      const list = ticked.length > 1 ? `${ticked.slice(0, -1).join(", ")} and ${ticked[ticked.length - 1]}` : ticked.join("");
+      const list = listAnd(values.map((v) => `\`${v}\``));
       const property = values[0]?.split("=")[0] ?? "";
       return `${list} measured the same, so their variants in Figma look alike; if the code draws them differently, the story may not pass \`${property}\` through for them`;
     }

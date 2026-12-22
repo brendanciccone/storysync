@@ -17,7 +17,7 @@ import { selectComponents, componentKey } from "./storybook.js";
 import type { ComponentEntry, StorybookClient } from "./storybook.js";
 import {
   normalizeStyles, encodeStoryArgs, buildStoryUrl,
-  assignVariantSlugs, componentSlug, componentSlots, contentSlots, diffFromBase,
+  assignVariantSlugs, componentSlug, componentSlots, contentSlots, diffFromBase, listAnd,
 } from "./snap-normalize.js";
 import type { MeasurementNote, NormalizedStyles, OverlayOpened, SlugCollision, StyleDelta } from "./snap-normalize.js";
 import { resolveAndLaunch, createContext, captureStory, makeThumbnail, readStoriesOwn } from "./snap-browser.js";
@@ -649,6 +649,25 @@ export function recordedStoryArgs(stories: readonly StoryOwn[]): Record<string, 
 }
 
 /**
+ * What `of` gives each variant, grouped where the other properties hold
+ * still: a map for each combination of their values, from this property's
+ * value to what `of` gave. A variant without the property is in none.
+ */
+function valueGroups<T>(property: FigmaVariantProperty, variants: SnapVariant[], of: (variant: SnapVariant) => T): Map<string, T>[] {
+  // Keyed by the other properties' values.
+  const groups = new Map<string, Map<string, T>>();
+  for (const variant of variants) {
+    const value = variant.combination[property.name];
+    if (value === undefined) continue;
+    const others = JSON.stringify(Object.entries(variant.combination).filter(([name]) => name !== property.name));
+    const group = groups.get(others) ?? new Map<string, T>();
+    group.set(value, of(variant));
+    groups.set(others, group);
+  }
+  return [...groups.values()];
+}
+
+/**
  * Variant properties whose values all measured the same wherever the other
  * properties held still: an axis that changes nothing snap records, such as
  * Radix's `asChild`, or a prop the story drops on its way to the component.
@@ -663,17 +682,7 @@ export function detectNoOpProperties(properties: FigmaVariantProperty[], variant
   const measured = variants.filter((v) => v.status === "ok");
   const noOps: string[] = [];
   for (const property of properties) {
-    // Keyed by the other properties' values: this property's value -> what it measured.
-    const groups = new Map<string, Map<string, string>>();
-    for (const variant of measured) {
-      const value = variant.combination[property.name];
-      if (value === undefined) continue;
-      const others = JSON.stringify(Object.entries(variant.combination).filter(([name]) => name !== property.name));
-      const group = groups.get(others) ?? new Map<string, string>();
-      group.set(value, measuredAs(variant));
-      groups.set(others, group);
-    }
-    const compared = [...groups.values()].filter((group) => group.size >= 2);
+    const compared = valueGroups(property, measured, measuredAs).filter((group) => group.size >= 2);
     if (compared.length && compared.every((group) => new Set(group.values()).size === 1)) noOps.push(property.name);
   }
   return noOps;
@@ -746,13 +755,7 @@ export function detectBehaviorProps(
   const noOps = new Set(detectNoOpProperties(judged, measured));
   return judged.filter((p) => noOps.has(p.name)).map((property) => {
     // The markup of each value against the same values of the rest.
-    const groups = new Map<string, (string | null | undefined)[]>();
-    for (const v of measured) {
-      if (v.combination[property.name] === undefined) continue;
-      const others = JSON.stringify(Object.entries(v.combination).filter(([name]) => name !== property.name));
-      groups.set(others, [...(groups.get(others) ?? []), options.markups.get(v.slug)]);
-    }
-    const compared = [...groups.values()].filter((g) => g.length >= 2);
+    const compared = valueGroups(property, measured, (v) => options.markups.get(v.slug)).filter((g) => g.size >= 2).map((g) => [...g.values()]);
     const known = compared.length > 0 && compared.every((g) => g.every((m) => typeof m === "string"));
     const changed = compared.some((g) => new Set(g.filter((m) => typeof m === "string")).size > 1);
     const markup = changed ? "changed" as const : known ? "same" as const : undefined;
@@ -792,16 +795,7 @@ export function detectIdenticalValues(
     if (skip.includes(property.name)) continue;
     // For each pair of values: whether every comparison found them equal, and how many there were.
     const pairs = new Map<string, { same: boolean }>();
-    const groups = new Map<string, Map<string, string>>();
-    for (const variant of measured) {
-      const value = variant.combination[property.name];
-      if (value === undefined) continue;
-      const others = JSON.stringify(Object.entries(variant.combination).filter(([name]) => name !== property.name));
-      const group = groups.get(others) ?? new Map<string, string>();
-      group.set(value, measuredAs(variant));
-      groups.set(others, group);
-    }
-    for (const group of groups.values()) {
+    for (const group of valueGroups(property, measured, measuredAs)) {
       const values = property.values.filter((v) => group.has(v));
       for (let i = 0; i < values.length; i++) {
         for (let j = i + 1; j < values.length; j++) {
@@ -836,7 +830,7 @@ export function detectIdenticalValues(
 export function describeIdenticalValues(groups: { property: string; values: string[] }[]): string[] {
   return groups.map(({ property, values }) => {
     const named = values.map((v) => `\`${property}=${v}\``);
-    const list = named.length === 2 ? named.join(" and ") : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+    const list = listAnd(named);
     return (
       `${list} render identically: everything snap measures, the root and the elements in it, is the same wherever ` +
       `${values.length === 2 ? "both were" : "they were"} measured. If the code draws them differently, the story ` +
@@ -882,7 +876,7 @@ export function describeVariantStories(component: Pick<SnapComponent, "storyId" 
       : "";
     return `${which} from ${variants[0].storyId}${why}`;
   });
-  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  const list = listAnd(parts);
   const rest = component.variants.some((v) => !v.storyId) && component.storyId ? `, the rest from ${component.storyId}` : "";
   return `measured ${list}${rest}`;
 }
@@ -1119,7 +1113,7 @@ export function describeOpenedOverlays(component: Pick<SnapComponent, "variants"
     const what = how.via === "arg" ? `set its ${how.arg ?? "open"} arg through Storybook's preview` : `${verbs[how.via]} ${how.trigger}`;
     return `${what}${count < measured.length ? ` in ${count} of ${measured.length} variants` : ""}`;
   });
-  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  const list = listAnd(parts);
   const elements = new Set(opened.map((v) => v.element ?? ""));
   const element = elements.size === 1 && !elements.has("") ? [...elements][0] : "what it opened";
   return `measured open: snap ${list} to open it, and measured ${element}`;
@@ -1447,7 +1441,7 @@ export function detectFontSubstitution(component: SnapComponent): string | null 
 export function describeFontStandIns(pairs: readonly (readonly [string, string])[] | undefined): string | null {
   if (!pairs?.length) return null;
   const each = pairs.map(([asked, drawn], i) => (i ? `text in ${asked} in ${drawn}` : `Text in ${asked} was measured in ${drawn}`));
-  const list = each.length === 1 ? each[0] : `${each.slice(0, -1).join(", ")} and ${each[each.length - 1]}`;
+  const list = listAnd(each);
   return `${list}, ${each.length === 1 ? "the font Figma sets it in" : "the fonts Figma sets them in"}, so the browser and Figma lay the text out alike.`;
 }
 

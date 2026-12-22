@@ -19,6 +19,7 @@ import { mapProp, supplementOptions } from "./mapper.js";
 import type { StorybookComponent, StorybookProp } from "./mapper.js";
 import { argsNotInDocs } from "./snap-args.js";
 import type { StoryArgType } from "./snap-args.js";
+import { listAnd } from "./snap-normalize.js";
 import type { StoryOwn } from "./snap-stories.js";
 
 /** Why a prop that would be a variant property is left out. */
@@ -257,8 +258,7 @@ export function resolveProps(component: StorybookComponent, options: PropSourceO
 
 /** `name1, name2` as a sentence names them, each in backticks. */
 function ticked(names: readonly string[]): string {
-  const list = names.map((n) => `\`${n}\``);
-  return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list.join("");
+  return listAnd(names.map((n) => `\`${n}\``));
 }
 
 /** Why one prop was left out, as inspect says it. */

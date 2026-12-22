@@ -576,12 +576,9 @@ export function parseBoxShadow(value: string | undefined): BoxShadowLayer[] {
  */
 export function isPassThroughWrapper(raw: RawComputedStyles): boolean {
   const display = (raw["display"] ?? "").trim();
-  const zero = (property: string) => parseFloat(raw[property] ?? "") === 0;
   return (display === "block" || display === "contents") &&
-    isFullyTransparent(raw["background-color"]) &&
-    normalizeBackgroundImage(raw["background-image"]) == null &&
-    parseBoxShadow(raw["box-shadow"]).length === 0 &&
-    ["top", "right", "bottom", "left"].every((side) => zero(`border-${side}-width`) && zero(`padding-${side}`));
+    drawsNothing(raw) &&
+    ["top", "right", "bottom", "left"].every((side) => parseFloat(raw[`padding-${side}`] ?? "") === 0);
 }
 
 // --- Choosing the element to measure ----------------------------------------
@@ -722,7 +719,8 @@ export function describeOpenWay(attempt: Pick<OpenAttempt, "via" | "arg">): stri
   return attempt.via === "arg" ? `setting its ${attempt.arg ?? "open"} arg through Storybook's preview` : ATTEMPT_PHRASES[attempt.via];
 }
 
-function listed(items: string[]): string {
+/** A list as a sentence says it: "a", "a and b", "a, b and c". */
+export function listAnd(items: readonly string[]): string {
   return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
@@ -739,7 +737,7 @@ export function describeOpenFailure(attempts: readonly OpenAttempt[]): string {
   const flush = () => {
     if (!run.length) return;
     const wait = run[0].waitMs;
-    parts.push(`${listed(run.map(describeOpenWay))} opened nothing${wait !== undefined ? ` within ${wait}ms${run.length > 1 ? " each" : ""}` : ""}`);
+    parts.push(`${listAnd(run.map(describeOpenWay))} opened nothing${wait !== undefined ? ` within ${wait}ms${run.length > 1 ? " each" : ""}` : ""}`);
     run = [];
   };
   for (const attempt of attempts) {
@@ -1057,16 +1055,6 @@ function findOwnSlotInStory(container: StoryNode, slots: readonly string[]): { p
   return null;
 }
 
-/** The first element at or under `node`, in document order, that has a box and an id in `ids`. */
-function findControlled(node: StoryNode, path: number[], ids: readonly string[]): { path: number[]; node: StoryNode } | null {
-  for (const [index, child] of node.children.entries()) {
-    if (child.id && ids.includes(child.id) && child.rendered) return { path: [...path, index], node: child };
-    const found = findControlled(child, [...path, index], ids);
-    if (found) return found;
-  }
-  return null;
-}
-
 /** Tags whose children are its own parts, as a list's items or a form's fields are, never a story's layout. */
 const COMPONENT_ROOT_TAGS: readonly string[] = ["nav", "ol", "ul", "menu", "dl", "form", "fieldset", "table"];
 
@@ -1180,7 +1168,7 @@ export function chooseMeasuredElement(
   const opened = isOpen(node) ? portal((candidate) => candidate.id != null && controls.includes(candidate.id)) : null;
   if (opened) return isPicker(node, picksAt(opened)) ? withField(opened, true, at) : opened;
   // Or rendered inline, beside the trigger, as Headless UI's menu is.
-  const inline = isOpen(node) && container ? findControlled(container, [], controls) : null;
+  const inline = isOpen(node) && container ? findFirst(container, [], (n) => n.id != null && controls.includes(n.id)) : null;
   if (inline) {
     const content: MeasuredChoice = { kind: "tree", path: inline.path, element: describeElement(inline.node), notes: [], content: true };
     return isPicker(node, holdsPicks(inline.node)) ? withField(content, true, at) : content;
@@ -1218,12 +1206,7 @@ export function chooseMeasuredElement(
   if ((isField(node) || namedField) && !isOpen(node)) {
     return { kind: "tree", path, element, notes, trigger: { field: true, interactions: isField(node) ? openInteractions(node, slots) : ["click"] } };
   }
-  {
-    const children = drawnChildren(node).length;
-    if (children >= 2 && drawsNothing(node.styles) && !hasComponentRootMarks(node) && !hasOwnSlot(node, slots)) {
-      notes.push({ kind: "layout-wrapper", element, children });
-    }
-  }
+  if (wrapper) notes.push({ kind: "layout-wrapper", element, children: wrapper });
   return { kind: "tree", path, element, notes };
 }
 
