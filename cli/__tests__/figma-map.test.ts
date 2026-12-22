@@ -474,6 +474,22 @@ test("nodeStyle: where a dark: class paints another color, the paint binds to a 
   assert.deepEqual(nodeStyle(frame({ k: "input", cls: ["dark:bg-input"] }), old).f, []);
 });
 
+test("nodeStyle: a translucent light color paired with another in Dark keeps its own alpha once, in the variable's name and record alike", () => {
+  // A theme's `--border: rgb(0 0 0 / 10%)`, painted as it is.
+  const tokens = { collections: [{ category: "colors" as const, tokens: [
+    { name: "border", value: "#0000001a", hex: "#0000001a", dark: { value: "#333333", hex: "#333333" } },
+    { name: "input", value: "#e5e5e5", hex: "#e5e5e5", dark: { value: "#444444", hex: "#444444" } },
+  ] }] };
+  const alphas = new Map();
+  const c: MapContext = { ...ctx(new Binder(tokens)), alphas, darkAlpha: true };
+  const fill = (bg: string, cls: string[]) => nodeStyle(frame({ bg, cls }), c).f;
+  assert.deepEqual(fill("#0000001a", ["bg-border", "dark:bg-input/30"]), [["#000000", 0.102, "border dark input 30%", "border"]]);
+  // An arbitrary color the same, whole, and at the half its class gives it.
+  assert.deepEqual(fill("#00000080", ["bg-[#00000080]", "dark:bg-[#ffffff80]"]), [["#000000", 0.502, "[#00000080] dark [#ffffff80]"]]);
+  assert.deepEqual(fill("#00000040", ["bg-[#00000080]", "dark:bg-input"]), [["#000000", 0.251, "[#00000080] 50% dark input"]]);
+  assert.deepEqual([...alphas.values()].map((a) => [a.variable, a.alpha]), [["border dark input 30%", 1], ["[#00000080] dark [#ffffff80]", 1], ["[#00000080] 50% dark input", 0.502]]);
+});
+
 test("nodeStyle: measured dark, a paint binds by the tokens' dark values, at its alpha in both modes", () => {
   const binder = new Binder({ collections: [{ category: "colors" as const, tokens: [
     { name: "content/primary", value: "#09090b", hex: "#09090b", dark: { value: "#ffffff", hex: "#ffffff" } },

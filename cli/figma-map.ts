@@ -263,18 +263,24 @@ function record(ctx: MapContext, alpha: PlanAlpha): void {
  * The per-mode variable of `light`, a token or palette color the light
  * class names, at `alpha`, where a `dark:` class paints another color:
  * `background dark input 30%`, `slate-50 dark slate-900`; undefined where
- * none does, or the snap cut its opacity off.
+ * none does, or the snap cut its opacity off. The variable is the light
+ * color at a share of its own alpha (templates/variables.js, at), so one
+ * translucent itself, a `--border` of black at 10%, takes the measured
+ * alpha as a share of that: all of it, `border dark input`.
  */
 function perMode(light: string, alpha: number, ctx: MapContext, role: PaintRole, cls: readonly string[] | undefined): string | undefined {
   if (!ctx.darkAlpha) return undefined;
   const dark = ctx.binder.darkPaint(role, cls);
   if (!dark || dark.name === light) return undefined;
-  const variable = alphaVariableName(light, alpha, dark.alpha, dark.name);
   const lightHex = ctx.binder.hexOf(light);
+  const own = lightHex ? alphaByte(splitHex(lightHex)[1]) : 255;
+  // A clear color is clear at any share.
+  const share = own ? Math.min(1, alphaByte(alpha) / own) : alpha;
+  const variable = alphaVariableName(light, share, dark.alpha, dark.name);
   const palette: Record<string, string> = {};
   if (!ctx.binder.isToken(light) && lightHex) palette[light] = lightHex;
   if (dark.hex) palette[dark.name] = dark.hex;
-  record(ctx, { variable, token: light, alpha: byteAlpha(alpha), darkToken: dark.name, dark: byteAlpha(dark.alpha), ...(Object.keys(palette).length ? { palette } : {}) });
+  record(ctx, { variable, token: light, alpha: byteAlpha(share), darkToken: dark.name, dark: byteAlpha(dark.alpha), ...(Object.keys(palette).length ? { palette } : {}) });
   return variable;
 }
 

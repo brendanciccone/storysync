@@ -472,6 +472,27 @@ for (const fonts of ["figma", "browser"] as const) test(`tree e2e: every fixture
   assert.equal(e.measured, 247);
 });
 
+/** The switch fixture with its thumb, 16 by 16 and childless, changed: a paint pushed and read back alone. */
+function thumbWith(fields: Partial<TreeNode>): SnapResult {
+  const snap = asSnap(loadTreeFixture("switch"));
+  const { tree } = snap.components[0] as TreeComponent;
+  tree.darkAlpha = 1;
+  Object.assign(tree.base.find((n) => n.k === "switch-thumb")!, fields);
+  return snap;
+}
+
+test("tree e2e: a translucent token's border with another token in Dark reads back at its own alpha, not at it twice", async () => {
+  const tokens = { collections: [{ category: "colors", tokens: [
+    { name: "border", value: "rgb(0 0 0 / 10%)", hex: "#0000001a", dark: { value: "#333333", hex: "#333333" } },
+    { name: "input", value: "#e5e5e5", hex: "#e5e5e5", dark: { value: "#444444", hex: "#444444" } },
+  ] }], warnings: [] };
+  const p = await push(thumbWith({ bd: { w: 1, s: "solid", c: "#0000001a" }, cls: ["border-border", "dark:border-input"] }), { tokens });
+  assert.deepEqual(p.mock.collections()[0].variables.find((v) => v.name === "border dark input")?.values, { Light: "#0000001a", Dark: "#444444" });
+  const { status, json, text } = await verifyPlan(p, "--strict");
+  assert.equal(status, 0, `${text.stdout}${text.stderr}`);
+  assert.equal(json.elementFidelity, 1);
+});
+
 test("tree e2e: what snap warned is said beside the score, before the drift under it, and in --json, failing nothing", async () => {
   // A third live push's verify printed none of what its snap warned (values
   // that measured alike, values set through the preview) and its --json
