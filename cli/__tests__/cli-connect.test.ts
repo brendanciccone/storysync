@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { DEFAULT_REQUEST_TIMEOUT_MS, connectFailure, requestLimit } from "../mcp-connect.js";
 import { runSnap } from "../snap.js";
-import { CLI, runCli } from "./run-cli.js";
+import { CLI, CLOSED_PORT, runCli } from "./run-cli.js";
 import { makeTempDir } from "./temp.js";
 
 // Regex-escape a literal, backslashes included.
@@ -98,15 +98,9 @@ test("list and map CLI: a Storybook with no /mcp endpoint reports the 404 and sa
 });
 
 test("list CLI: a Storybook that isn't running is said to be refused, asking whether it is running", async () => {
-  // A port the system handed out and has taken back.
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-
-  const r = await run("list", "--storybook", `http://127.0.0.1:${port}`);
+  const r = await run("list", "--storybook", `http://127.0.0.1:${CLOSED_PORT}`);
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, new RegExp(`Couldn't connect to http://127\\.0\\.0\\.1:${port}/mcp: fetch failed: connect ECONNREFUSED 127\\.0\\.0\\.1:${port}\\. Is Storybook running there\\?`));
+  assert.match(r.out, new RegExp(`Couldn't connect to http://127\\.0\\.0\\.1:${CLOSED_PORT}/mcp: fetch failed: connect ECONNREFUSED 127\\.0\\.0\\.1:${CLOSED_PORT}\\. Is Storybook running there\\?`));
   // Both transports were refused alike, so it is said once.
   assert.doesNotMatch(r.out, /SSE/);
 });
@@ -117,17 +111,12 @@ test("list CLI: localhost refused on both its addresses is said once, with the h
   // ECONNREFUSED", which didn't match the SSE fallback's list of addresses,
   // so the refusal was said twice with the hint between. localhost is the
   // --storybook the README uses throughout.
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-
-  const r = await run("list", "--storybook", `http://localhost:${port}`);
+  const r = await run("list", "--storybook", `http://localhost:${CLOSED_PORT}`);
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, new RegExp(`Couldn't connect to http://localhost:${port}/mcp: fetch failed: (connect ECONNREFUSED \\S+:${port}(, )?)+\\. Is Storybook running there\\?\\n`));
+  assert.match(r.out, new RegExp(`Couldn't connect to http://localhost:${CLOSED_PORT}/mcp: fetch failed: (connect ECONNREFUSED \\S+:${CLOSED_PORT}(, )?)+\\. Is Storybook running there\\?\\n`));
   assert.doesNotMatch(r.out, /SSE/);
 
-  const json = await run("map", "--storybook", `http://localhost:${port}`, "--json");
+  const json = await run("map", "--storybook", `http://localhost:${CLOSED_PORT}`, "--json");
   assert.equal(json.status, 1, json.out);
   assert.match((JSON.parse(json.stdout) as { error: string }).error, /ECONNREFUSED .*\. Is Storybook running there\?$/);
 });

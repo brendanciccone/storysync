@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 /** The compiled CLI's entry point. */
 export const CLI = fileURLToPath(new URL("../index.js", import.meta.url));
 
+/**
+ * A port nothing answers on. One the system handed out and took back won't do:
+ * the test files run at the same time, and another's server may get it next.
+ * The system hands out none this low, and fetch tries it, unlike port 1.
+ */
+export const CLOSED_PORT = 4;
+
 /** `text` without its color codes. */
 export const plain = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, "");
 
