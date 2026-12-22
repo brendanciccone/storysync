@@ -361,18 +361,24 @@ function backgroundSize(value: string, natural: [number, number], box: [number, 
  * it. Independent of the box's scale for `fit`'s keywords and
  * percentages: the 24, 32 and 40px Avatar show the same crop, so share one
  * asset.
+ *
+ * `natural` is the source's own pixels, and `laidOut` the size the page lays
+ * it out at unscaled, which is smaller for a `2x` candidate of a srcset.
+ * Only `none` goes by it: Chromium's `scale-down` goes by the source's own.
  */
-export function imageCrop(natural: [number, number], box: [number, number], fit: string, position: string): ImageCrop {
+export function imageCrop(natural: [number, number], box: [number, number], fit: string, position: string, laidOut: [number, number] = natural): ImageCrop {
   const [W, H] = natural;
   const [bw, bh] = box;
   const full: ImageCrop["dst"] = [0, 0, 1, 1];
   if (!(W > 0 && H > 0 && bw > 0 && bh > 0)) return { src: [0, 0, r2(W), r2(H)], dst: full, key: `0,0,${r2(W)},${r2(H)}` };
+  // One density for both axes, from the longer side: the page reports whole pixels.
+  const unscaled = W >= H ? laidOut[0] / W : laidOut[1] / H;
   let sx: number;
   let sy: number;
   switch (fit.trim()) {
     case "contain": sx = sy = Math.min(bw / W, bh / H); break;
     case "cover": sx = sy = Math.max(bw / W, bh / H); break;
-    case "none": sx = sy = 1; break;
+    case "none": sx = sy = unscaled; break;
     case "scale-down": sx = sy = Math.min(1, bw / W, bh / H); break;
     case "fill": sx = bw / W; sy = bh / H; break;
     default: {

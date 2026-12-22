@@ -122,6 +122,16 @@ test("imageCrop: what of an image its box shows, the same at any size", () => {
   assert.equal(fnv1a32(avatar.key).slice(0, 4), "262b");
 });
 
+test("imageCrop: a picture a srcset gives more pixels than it is laid out at is cropped in its own pixels", () => {
+  // An 80px file drawn as a 40px image, as a 2x candidate is: all of it, as without a srcset.
+  assert.deepEqual(imageCrop([80, 80], [40, 40], "cover", "50% 50%", [40, 40]), imageCrop([80, 80], [40, 40], "cover", "50% 50%"));
+  // `none` draws it at the 40px it is laid out at; `scale-down`, in Chromium, at the file's 80px, where they fit.
+  assert.deepEqual(imageCrop([80, 80], [20, 20], "none", "0% 0%", [40, 40]).src, [0, 0, 40, 40]);
+  assert.deepEqual(imageCrop([80, 80], [60, 60], "scale-down", "50% 50%", [40, 40]), { src: [0, 0, 80, 80], dst: [0, 0, 1, 1], key: "0,0,80,80" });
+  // A `w` candidate's density is a fraction, its reported size whole pixels: 100x50 at 1.5 is 67x33.
+  assert.deepEqual(imageCrop([100, 50], [67, 33.5], "none", "0% 0%", [67, 33]).src, [0, 0, 100, 50]);
+});
+
 test("imageAssetId and imageAssetFile: the source's SHA-256 and the crop's FNV; a file name without the colon, and with the thumbnail's FNV", () => {
   const bytes = new Uint8Array([1, 2, 3]);
   const sha = createHash("sha256").update(bytes).digest("hex").slice(0, 12);

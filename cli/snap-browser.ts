@@ -3049,6 +3049,7 @@ export function captureTreeInPage(root: Element, args: TreeInPageArgs): RawTreeC
     if (tag === "img") {
       const img = el as HTMLImageElement;
       node.img = { src: img.currentSrc || img.src, natural: [img.naturalWidth, img.naturalHeight] };
+      if (img.getAttribute("srcset") || img.parentElement?.tagName === "PICTURE") node.img.picked = true;
       return node;
     }
     if (tag === "canvas" || tag === "video") return node;
@@ -3306,16 +3307,24 @@ export async function captureTree(
     images[id] = { bytes: png, mime: "image/png", natural: size, crop, box: [node.box[2], node.box[3]], raster: true };
   };
 
+  const decodedSize = async (source: { bytes: Buffer; mime: string }) => page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime));
   // An image from its source's bytes, or false to keep a screenshot of it.
   const image = async (pending: PendingImage): Promise<boolean> => {
     const node = byKey.get(pending.key)!;
     const source = await imageBytes(page, pending.src, responses, timeoutMs);
     let natural = pending.natural;
     if (source && !(natural[0] > 0 && natural[1] > 0)) {
-      natural = await page.evaluate(naturalSizeInPage, dataUrl(source.bytes, source.mime)).catch(() => [0, 0] as [number, number]);
+      natural = await decodedSize(source).catch(() => [0, 0] as [number, number]);
     }
     if (!source || !(natural[0] > 0 && natural[1] > 0) || !(pending.content[0] > 0 && pending.content[1] > 0)) return false;
-    const crop = imageCrop(natural, pending.content, pending.fit, pending.position);
+    const laidOut = natural;
+    if (pending.picked) {
+      // The page reports a srcset's `2x` candidate at half its file's
+      // pixels, which are what the thumbnail is cut from.
+      const decoded = await decodedSize(source).catch(() => laidOut);
+      if (decoded[0] > 0 && decoded[1] > 0) natural = decoded;
+    }
+    const crop = imageCrop(natural, pending.content, pending.fit, pending.position, laidOut);
     const id = imageAssetId(source.bytes, crop.key);
     node.img = id;
     const known = images[id];

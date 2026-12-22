@@ -523,6 +523,26 @@ test("captureTree: an image's bytes from the page's own response, its id from th
   assert.deepEqual({ ...tree.images[id], bytes: undefined }, { bytes: undefined, mime: "image/jpeg", natural: [460, 460], crop: { src: [0, 0, 460, 460], dst: [0, 0, 1, 1], key: "0,0,460,460" }, box: [32, 32] });
 });
 
+test("captureTree: an image a srcset picked is cropped by its file's own pixels, or as the page reports it where they can't be read", async () => {
+  const bytes = Buffer.from("ffd8ffe000104a464946", "hex");
+  const capture = {
+    root: {
+      k: "e", tag: "span", box: [0, 0, 40, 40], cs: {}, path: [],
+      kids: [{ k: "e", tag: "img", box: [0, 0, 40, 40], cs: {}, kids: [], path: [0], img: { src: "https://example.test/a@2x.jpg", natural: [40, 40], picked: true } }],
+    },
+    fonts: {},
+  };
+  const target = { evaluate: async () => capture };
+  const responses = { body: () => Promise.resolve(bytes), stop: () => {} };
+  const [tree, undecoded] = [
+    await captureTree({ evaluate: async () => [80, 80] } as unknown as Page, target as never, responses, 1000),
+    await captureTree({} as Page, target as never, responses, 1000),
+  ];
+  const image = tree.images[imageAssetId(bytes, "0,0,80,80")];
+  assert.deepEqual([image.natural, image.crop.src], [[80, 80], [0, 0, 80, 80]]);
+  assert.deepEqual(Object.values(undecoded.images).map((i) => i.crop.src), [[0, 0, 40, 40]]);
+});
+
 test("captureTree: an image whose bytes throw as they are read is a screenshot of it, not a variant that failed", async () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000400000002080600000000", "hex");
   const capture = {
@@ -890,6 +910,13 @@ test("captureTreeInPage: an SVG as structure and computed paint, its painted sha
   assert.deepEqual(icon.shapes, [[2, 2, 8, 0]]);
   const big = readTree({ tag: "div", rect: [0, 0, 36, 36], kids: [svg] }, { maxSvgElements: 2 });
   assert.equal((big.root.kids[0] as RawTreeElement).svgElements, 5);
+});
+
+test("captureTreeInPage: says which images a srcset or a <picture> picked", () => {
+  const image = (attrs: Record<string, string> = {}): FakeElementSpec => ({ tag: "img", attrs: { src: "a.png", ...attrs }, rect: [0, 0, 40, 40], natural: [40, 40] });
+  const raw = readTree({ tag: "div", rect: [0, 0, 120, 40], kids: [image(), image({ srcset: "b.png 2x" }), { tag: "picture", rect: [0, 0, 40, 40], kids: [image()] }] });
+  const [plain, srcset, picture] = raw.root.kids as RawTreeElement[];
+  assert.deepEqual([plain, srcset, picture.kids[0] as RawTreeElement].map((k) => k.img!.picked), [undefined, true, true]);
 });
 
 test("captureTreeInPage: an SVG shape's CSS transform about its origin, which its attributes don't say, as a matrix", () => {

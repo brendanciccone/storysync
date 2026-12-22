@@ -127,7 +127,8 @@ export interface RawTreeElement {
   shapes?: RawBox[];
   /** An `<svg>` too big to read as structure: how many elements it holds. */
   svgElements?: number;
-  img?: { src: string; natural: [number, number] };
+  /** `picked` where a srcset or a `<picture>` chose the source, whose own pixels `natural` may not be. */
+  img?: { src: string; natural: [number, number]; picked?: true };
   /** An input's, a textarea's or a select's: its value (a select's chosen option's label), placeholder, and how wide the one shown draws. */
   input?: { type: string; value: string; placeholder: string; placeholderColor?: string; advance: number };
 }
@@ -201,6 +202,8 @@ export interface PendingImage {
   path: number[];
   src: string;
   natural: [number, number];
+  /** RawTreeElement's `img.picked`. */
+  picked?: true;
   fit: string;
   position: string;
   /** The content box the image is drawn into, in CSS px. */
@@ -1213,7 +1216,7 @@ function factsOf(item: Item, key: string, parent: Item | null, parentBox: Box, c
   } else if (el.tag === "img" && el.img) {
     const content = contentBox(el);
     ctx.images.push({
-      key, path: el.path, src: el.img.src, natural: el.img.natural,
+      key, path: el.path, src: el.img.src, natural: el.img.natural, ...(el.img.picked ? { picked: true as const } : {}),
       fit: css("object-fit"), position: css("object-position"), content: [content[2], content[3]],
     });
   } else if (kind === "F" && backgroundLayers(css("background-image")).some((layer) => layerUrl(layer) !== null)) {
