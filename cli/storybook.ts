@@ -221,9 +221,10 @@ const INDEX_GRACE_MS = 5_000;
 
 /**
  * How long the docs cache waits, once a command, for the manifest it keys
- * by, before doing without. docs-show builds its answer from the manifest,
- * which takes seconds a time on a large Storybook, so one this late isn't
- * coming; waited for as long as a request, 5 minutes, it held up the first
+ * by, before doing without: this, or three times what the docs list took,
+ * whichever is longer. Storybook builds the manifest for each of them, so
+ * they take about as long, over a minute on a large Storybook. Waited for
+ * as long as a request, 5 minutes, one that never answers held up the first
  * component for all of it.
  */
 const CACHE_KEYS_WAIT_MS = 30_000;
@@ -451,6 +452,8 @@ export interface StorybookClientOptions {
   readIndex?: ((signal: AbortSignal) => Promise<unknown>) | null;
   /** How long to wait for the index once the docs list has answered: 5 seconds unless a test says otherwise. */
   indexGraceMs?: number;
+  /** The least the docs cache waits for the manifest: 30 seconds unless a test says otherwise. */
+  cacheKeysWaitMs?: number;
   /** Each MCP request's limit once connected, --request-timeout's value: DEFAULT_REQUEST_TIMEOUT_MS by default. */
   requestTimeoutMs?: number;
   /** The limit on connecting, --connect-timeout's value: requestTimeoutMs unless given. */
@@ -474,6 +477,7 @@ export class StorybookClient {
   private url: string;
   private readIndex: ((signal: AbortSignal) => Promise<unknown>) | null | undefined;
   private indexGraceMs: number;
+  private cacheKeysWaitMs: number;
   // Each request's limit, as --request-timeout gives it. Left to the SDK, a
   // docs-show got 60 seconds whatever the flags said.
   private requestTimeoutMs: number;
@@ -482,6 +486,8 @@ export class StorybookClient {
   private readManifest: ((signal: AbortSignal) => Promise<unknown>) | null | undefined;
   // The index listComponents read, null when it couldn't; undefined before it has run.
   private listedIndex: unknown;
+  // How long the docs list took, in milliseconds; 0 before listComponents has run.
+  private listMs = 0;
   private cacheKeysRead: Promise<{ dir: string; index: string; manifest: Map<string, string> } | null> | null = null;
 
   constructor(url: string, options: StorybookClientOptions = {}) {
@@ -490,6 +496,7 @@ export class StorybookClient {
     this.cacheDir = options.cacheDir;
     this.readManifest = options.readManifest;
     this.indexGraceMs = options.indexGraceMs ?? INDEX_GRACE_MS;
+    this.cacheKeysWaitMs = options.cacheKeysWaitMs ?? CACHE_KEYS_WAIT_MS;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.connectTimeoutMs = options.connectTimeoutMs ?? this.requestTimeoutMs;
   }
@@ -546,7 +553,9 @@ export class StorybookClient {
     const index = Promise.race([this.readIndexOnce(stop.signal), stopped]);
     let grace: ReturnType<typeof setTimeout> | undefined;
     try {
+      const asked = performance.now();
       const text = await this.call(list, { withStoryIds: true });
+      this.listMs = performance.now() - asked;
       grace = setTimeout(() => stop.abort(), this.indexGraceMs);
       const read = await index;
       this.listedIndex = read ?? null;
@@ -620,7 +629,7 @@ export class StorybookClient {
       if (this.listedIndex === null) return null;
       const stop = new AbortController();
       const stopped = new Promise<[null, null]>((resolve) => stop.signal.addEventListener("abort", () => resolve([null, null]), { once: true }));
-      const limit = setTimeout(() => stop.abort(), Math.min(this.requestTimeoutMs, CACHE_KEYS_WAIT_MS));
+      const limit = setTimeout(() => stop.abort(), Math.min(this.requestTimeoutMs, Math.max(this.cacheKeysWaitMs, 3 * this.listMs)));
       const readManifest = this.readManifest === undefined ? (s: AbortSignal) => fetchManifest(this.url, s) : this.readManifest;
       const [index, manifest] = await Promise.race([
         Promise.all([this.listedIndex ?? this.readIndexOnce(stop.signal), readManifest ? readManifest(stop.signal).catch(() => null) : null]),

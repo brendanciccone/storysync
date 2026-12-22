@@ -184,6 +184,7 @@ async function connectToFakeAddon(
   list = EXAMPLE_LIST,
   docs: Record<string, string> = { "forms-button": EXAMPLE_BUTTON_DOC },
   options: StorybookClientOptions = {},
+  listMs = 0,
 ): Promise<StorybookClient> {
   const server = new Server({ name: "fake-addon-mcp", version: "0.0.0" }, { capabilities: { tools: {} } });
   const names = tools ? [tools.list, tools.show] : ["preview-stories"];
@@ -193,7 +194,10 @@ async function connectToFakeAddon(
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
     if (!names.includes(params.name)) return fail(`Tool ${params.name} not found`);
-    if (params.name === tools?.list) return { content: [{ type: "text" as const, text: list }] };
+    if (params.name === tools?.list) {
+      await new Promise((resolve) => setTimeout(resolve, listMs));
+      return { content: [{ type: "text" as const, text: list }] };
+    }
     const doc = docs[String(params.arguments?.id)];
     if (doc === undefined) return fail(`Component or Docs Entry not found: "${params.arguments?.id}".`);
     return { content: [{ type: "text" as const, text: doc }] };
@@ -377,9 +381,9 @@ test("StorybookClient: the docs cache doesn't wait for an index or manifest that
     reads++;
     return storybookIndex({ "forms-button": "Forms/Button" });
   };
-  const read = async (options: StorybookClientOptions, list: boolean) => {
+  const read = async (options: StorybookClientOptions, list: boolean, listMs = 0) => {
     const cacheDir = join(makeTempDir("storysync-docs-cache-"), "docs");
-    const client = await connectToFakeAddon(ADDON_MCP_10_6, undefined, undefined, { cacheDir, ...options });
+    const client = await connectToFakeAddon(ADDON_MCP_10_6, undefined, undefined, { cacheDir, ...options }, listMs);
     try {
       if (list) await client.listComponents();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -396,6 +400,16 @@ test("StorybookClient: the docs cache doesn't wait for an index or manifest that
   // Nor when no listing came first, or it is the manifest that hangs.
   assert.equal(await read({ readIndex: never, readManifest: manifest, requestTimeoutMs: 200 }, false), false);
   assert.equal(await read({ readIndex: countedIndex, readManifest: never, requestTimeoutMs: 200 }, true), false);
+
+  // Storybook builds the manifest to list its docs too, so one slow to list
+  // them gets longer: past the limit, a large one was never cached.
+  const slowly = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return manifest();
+  };
+  assert.equal(await read({ readIndex: countedIndex, readManifest: slowly, cacheKeysWaitMs: 20 }, true, 150), true);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: slowly, cacheKeysWaitMs: 20 }, true), false);
+  assert.equal(await read({ readIndex: countedIndex, readManifest: never, cacheKeysWaitMs: 20 }, true, 150), false);
 
   // With both answering, the docs are cached, under the index the listing read.
   reads = 0;
