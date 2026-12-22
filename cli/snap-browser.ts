@@ -3289,9 +3289,9 @@ async function elementAt(root: ElementHandle<Element>, path: number[]): Promise<
 }
 
 /**
- * A screenshot of the element at `path`, or null when it has no box to take
- * one of: of all of it, or of the part `clip` gives, cut from it in `page`
- * as a PNG, as a JPEG would blur the text it is of.
+ * A screenshot of the element at `path`, or null when it is hidden or has no
+ * box to take one of: of all of it, or of the part `clip` gives, cut from it
+ * in `page` as a PNG, as a JPEG would blur the text it is of.
  */
 async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[], timeoutMs: number, clip?: PendingRaster["clip"]): Promise<Buffer | null> {
   const element = await elementAt(root, path);
@@ -3299,6 +3299,8 @@ async function rasterOf(page: Page, root: ElementHandle<Element>, path: number[]
   try {
     const box = await element.boundingBox();
     if (!box || box.width <= 0 || box.height <= 0) return null;
+    // Playwright waits for a hidden one to show, as in a closed panel, until the timeout.
+    if (!(await element.isVisible())) return null;
     const png = await element.screenshot({ type: "png", timeout: timeoutMs });
     const size = clip ? pngSize(png) : null;
     if (!clip || !size) return png;

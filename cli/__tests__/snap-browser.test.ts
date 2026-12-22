@@ -473,6 +473,7 @@ test("captureTree: what only a picture can keep is a screenshot of its element, 
   const element = (path: number[]) => ({
     // The video, third, has no box to take a picture of by the time it is taken.
     boundingBox: async () => (path[0] === 2 ? null : { x: 0, y: 0, width: 2, height: 1 }),
+    isVisible: async () => true,
     screenshot: async () => { shot.push(path); return png; },
     dispose: async () => {},
   });
@@ -555,7 +556,7 @@ test("captureTree: an image whose position can't be read is a screenshot of it, 
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
       dispose: async () => {},
     }),
   };
@@ -585,7 +586,7 @@ test("captureTree: the text a date input draws itself is the part of the input's
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({ boundingBox: async () => ({ x: 8.5, y: 4, width: 100, height: 20 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
       dispose: async () => {},
     }),
   };
@@ -594,6 +595,37 @@ test("captureTree: the text a date input draws itself is the part of the input's
   assert.deepEqual([value.k, value.t, value.raster, value.box], ["#value", "I", 1, [10, 0, 90, 20]]);
   assert.deepEqual(cut, [[21, 0, 180, 40], [180, 40], "image/png"]);
   assert.equal(value.img, imageAssetId(text, "raster:0,0,180,40"));
+});
+
+test("captureTree: no picture is asked for of an element that is hidden, which Playwright waits for until --timeout", async () => {
+  // A closed panel left on the page, as MUI's Collapse leaves one, holding a date input and a checkbox.
+  const capture = {
+    root: {
+      k: "e", tag: "div", box: [0, 0, 100, 40], cs: { visibility: "hidden" }, path: [],
+      kids: [
+        { k: "e", tag: "input", box: [0, 0, 100, 20], cs: { visibility: "hidden" }, path: [0], kids: [], text: {}, input: { type: "date", value: "2026-01-15", placeholder: "", advance: 70, drawn: true } },
+        { k: "e", tag: "input", box: [0, 20, 13, 13], cs: { visibility: "hidden", appearance: "auto" }, path: [1], kids: [], text: {}, input: { type: "checkbox", value: "on", placeholder: "", advance: 0 } },
+      ],
+    },
+    fonts: {},
+  };
+  const asked: string[] = [];
+  const target = {
+    evaluate: async () => capture,
+    evaluateHandle: async (_fn: unknown, path: number[]) => ({
+      asElement: () => ({
+        boundingBox: async () => ({ x: 0, y: 20 * path[0], width: 100, height: 20 }),
+        isVisible: async () => false,
+        screenshot: async () => { asked.push(`screenshot ${path}`); throw new TimeoutError("elementHandle.screenshot: Timeout 1000ms exceeded."); },
+        dispose: async () => { asked.push(`dispose ${path}`); },
+      }),
+      dispose: async () => {},
+    }),
+  };
+  const tree = await captureTree({} as Page, target as never, null, 1000);
+  assert.deepEqual(asked, ["dispose 0", "dispose 1"]);
+  // A frame its size, hidden as the input is, as when a picture can't be had.
+  assert.deepEqual(tree.nodes.filter((n) => n.approx).map((n) => [n.k, n.t, n.vis, n.approx]), [["input/#value", "F", 0, "raster-unavailable"], ["input:2", "F", 0, "raster-unavailable"]]);
 });
 
 test("captureTree: an image whose bytes throw as they are read is a screenshot of it, not a variant that failed", async () => {
@@ -608,7 +640,7 @@ test("captureTree: an image whose bytes throw as they are read is a screenshot o
   const target = {
     evaluate: async () => capture,
     evaluateHandle: async () => ({
-      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), screenshot: async () => png, dispose: async () => {} }),
+      asElement: () => ({ boundingBox: async () => ({ x: 0, y: 0, width: 4, height: 2 }), isVisible: async () => true, screenshot: async () => png, dispose: async () => {} }),
       dispose: async () => {},
     }),
   };
