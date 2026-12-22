@@ -205,6 +205,18 @@ test("init CLI: a package in a pnpm workspace is offered pnpm, the workspace's p
   });
 });
 
+test("init CLI: at a pnpm workspace's root, the install it runs and the one it prints pass -w", { skip: process.platform === "win32" }, () => {
+  // pnpm refuses to add to a workspace's root without it, so both failed.
+  withProject({ storybook: "10.5.5" }, (root) => {
+    writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n  - packages/*\n");
+    const log = join(root, "pnpm-args.txt");
+    const bin = pathWith(root, { pnpm: `printf '%s\\n' "$@" > '${log}'; exit 1` });
+    const r = init(root, "y\nn\n", { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
+    assert.equal(readFileSync(log, "utf8"), "add\n-D\n-w\n@storybook/addon-mcp@^0.7.0\n");
+    assert.match(r.out, /Run manually: pnpm add -D -w "@storybook\/addon-mcp@\^0\.7\.0"$/m);
+  });
+});
+
 test("init CLI: addon-mcp commented out of the config isn't registered, and is added to the live addons array", () => {
   withProject({ storybook: "10.6.0", addon: "10.6.0" }, (dir) => {
     const main = join(dir, ".storybook", "main.ts");

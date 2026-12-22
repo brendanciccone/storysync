@@ -116,6 +116,7 @@ export function findStorybookConfig(projectPath: string): StorybookConfigFile | 
 interface ProjectPackageJson {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  workspaces?: unknown;
 }
 
 /**
@@ -392,13 +393,30 @@ function closeAnswers(): void {
  * hand. A spec with a range in it is quoted: zsh with extendedglob reads
  * `^0.7.0` as a glob and fails with "no matches found". Double quotes, since
  * cmd.exe, which runs it on Windows, keeps single quotes as part of the name.
+ * `atRoot` is for a workspace's root; see refusesRootInstall.
  */
-export function installCommand(pm: PackageManager, spec: string): string {
+export function installCommand(pm: PackageManager, spec: string, atRoot = false): string {
   const arg = /^[\w@/.:+-]+$/.test(spec) ? spec : `"${spec}"`;
-  if (pm === "pnpm") return `pnpm add -D ${arg}`;
-  if (pm === "yarn") return `yarn add -D ${arg}`;
+  if (pm === "pnpm") return `pnpm add -D ${atRoot ? "-w " : ""}${arg}`;
+  if (pm === "yarn") return `yarn add -D ${atRoot ? "-W " : ""}${arg}`;
   if (pm === "bun") return `bun add -d ${arg}`;
   return `npm install -D ${arg}`;
+}
+
+/**
+ * Whether the project is itself the root of a workspace whose package
+ * manager refuses to add a dependency there without being told to: pnpm
+ * without -w, Yarn 1 without -W. Not a package in one, where -w would add to
+ * the root instead, nor Yarn Berry, which has no -W. The packageManager
+ * field says which Yarn runs, over a lockfile left from before a move.
+ */
+export function refusesRootInstall(pm: PackageManager, projectPath: string): boolean {
+  if (pm === "pnpm") return existsSync(join(projectPath, "pnpm-workspace.yaml"));
+  if (pm !== "yarn" || !readProjectPackageJson(projectPath)?.workspaces) return false;
+  const version = declaredPackageManager(projectPath)?.declared.match(/^yarn@(\d+)/)?.[1];
+  if (version) return version === "1";
+  const lockfile = join(projectPath, "yarn.lock");
+  return existsSync(lockfile) && readFileSync(lockfile, "utf8").includes("yarn lockfile v1");
 }
 
 /**
@@ -446,7 +464,7 @@ export function howItEnded(err: unknown): string {
  */
 async function offerInstall(choice: PackageManagerChoice, spec: string, projectPath: string): Promise<"installed" | "skipped" | "failed"> {
   const { pm } = choice;
-  const command = installCommand(pm, spec);
+  const command = installCommand(pm, spec, refusesRootInstall(pm, projectPath));
   if (!(await confirm(`Install ${spec} via ${pm}?`))) {
     console.log(chalk.dim(`  Skipped. Run manually: ${inProject(command, projectPath)}`));
     return "skipped";
