@@ -7,7 +7,7 @@ import chalk from "chalk";
 import ora from "ora";
 import { StorybookClient, selectComponents, findComponent } from "./storybook.js";
 import { FigmaClient } from "./figma.js";
-import { DEFAULT_REQUEST_TIMEOUT_MS, requestLimit } from "./mcp-connect.js";
+import { DEFAULT_REQUEST_TIMEOUT_MS, loadMcpSdk, requestLimit } from "./mcp-connect.js";
 import { mapComponent, explainProp, parsePropNames, DEFAULT_MAX_COMBINATIONS } from "./mapper.js";
 import { checkPropFlags, describeExclusions, describeUnseenArgTypes, exclusionReason, readSnapProps, snapPropSource } from "./props.js";
 import type { PropExclusion, SnapProps } from "./props.js";
@@ -65,6 +65,8 @@ const requestTimeoutHelp = (servers: string) =>
  * fallback after it waits for its event stream with no limit at all.
  */
 async function connectMcp<T extends { connect(): Promise<void> }>(client: T, server: string, url: string, json: boolean, timeoutMs: number): Promise<T> {
+  // Before the timer starts, which is for the server to answer in.
+  await loadMcpSdk();
   const spinner = json ? null : ora(`Connecting to ${server}...`).start();
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {

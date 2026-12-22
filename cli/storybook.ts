@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { VERSION } from "./version.js";
-import { connectWithFallback, isRequestTimeout, requestTimeoutError, DEFAULT_REQUEST_TIMEOUT_MS } from "./mcp-connect.js";
+import { connectWithFallback, isRequestTimeout, newClient, requestTimeoutError, DEFAULT_REQUEST_TIMEOUT_MS } from "./mcp-connect.js";
 import type { StorybookComponent, StorybookProp, PropType } from "./mapper.js";
 
 export interface ComponentEntry {
@@ -485,7 +484,7 @@ export class StorybookClient {
   // serves HTTP behind one, so there is no index to read unless a test gives
   // one.
   async connect(transport?: Transport): Promise<void> {
-    this.client = new Client({ name: "storysync", version: VERSION }, {});
+    this.client = await newClient();
     this.docsTools = null;
     if (transport) {
       if (this.readIndex === undefined) this.readIndex = null;
@@ -646,7 +645,7 @@ export class StorybookClient {
     try {
       return await send();
     } catch (err) {
-      if (isRequestTimeout(err)) throw requestTimeoutError("Storybook", tool, this.requestTimeoutMs);
+      if (await isRequestTimeout(err)) throw requestTimeoutError("Storybook", tool, this.requestTimeoutMs);
       throw err;
     }
   }
