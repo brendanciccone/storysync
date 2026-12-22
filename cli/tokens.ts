@@ -1316,7 +1316,7 @@ function splitTopLevel(text: string, separator: string): string[] {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === "\\") i++;
+      if (ch === "\\") i += text.startsWith("\r\n", i + 1) ? 2 : 1;
       else if (ch === quote || (ch === "\n" && quote !== "`")) quote = null;
     } else if (ch === "\\") i++;
     else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
