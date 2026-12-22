@@ -2083,16 +2083,17 @@ async function snapComponent(
           tree: opts.rootOnly ? "count" : "tree",
         });
       };
-      // Once more on a timeout loading the story: a busy Storybook times out
-      // stories that render a moment later, and a variant left unmeasured is
-      // built as a placeholder. Given TIMEOUT_RETRY_FACTOR times as long, as
-      // a slow story times out at --timeout again, until such a load times
-      // out too; the component's later loads then get --timeout again, so a
-      // Storybook that stays slow costs twice --timeout a variant, not four
-      // times. Not on one after it loaded, which would only take as long again.
+      // Once more on a timeout loading the story, or on a page that reloaded
+      // itself (retryable): a busy Storybook times out stories that render a
+      // moment later, and a variant left unmeasured is built as a placeholder.
+      // Given TIMEOUT_RETRY_FACTOR times as long, as a slow story times out at
+      // --timeout again, until such a load times out too; the component's
+      // later loads then get --timeout again, so a Storybook that stays slow
+      // costs twice --timeout a variant, not four times. Not on a timeout
+      // after it loaded, which would only take as long again.
       const loadOnce = async (globals = theme.globals): Promise<CaptureResult> => {
         const first = await capture(opts.timeoutMs, globals);
-        if (first.status !== "timeout" || !first.retryable) return first;
+        if (!first.retryable) return first;
         const long = !longTimedOut;
         const again = await capture(long ? opts.timeoutMs * TIMEOUT_RETRY_FACTOR : opts.timeoutMs, globals);
         if (long && again.status === "timeout") longTimedOut = true;

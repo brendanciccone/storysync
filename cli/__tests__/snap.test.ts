@@ -979,33 +979,33 @@ test("runSnap: a browser that goes away twice fails the run rather than failing 
   assert.equal(existsSync(join(dir, "styles.json")), false);
 });
 
-test("runSnap: a story that times out is tried once more before it is recorded", async () => {
+test("runSnap: a story that times out, or whose page reloads itself, is tried once more before it is recorded", async () => {
   // A busy Storybook times out stories that render a moment later, and the
   // push builds an unmeasured variant from source.
-  const dir = tempDir();
-  let navigations = 0;
-  const waits: number[] = [];
   const timeout = Object.assign(new Error("page.goto: Timeout 1000ms exceeded."), { name: "TimeoutError" });
-  const result = await runSnap(options(dir), {
-    storybook: {
-      listComponents: async () => [{ id: "forms-button", name: "Button" }],
-      getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
-    } as never,
-    launch: async () => ({
-      via: "stub",
-      browser: {
-        newContext: async () => ({
-          newPage: async () => ({ on: () => {}, off: () => {}, goto: async (_url: string, o: { timeout: number }) => { navigations++; waits.push(o.timeout); throw timeout; } }),
+  const reloaded = new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
+  for (const [error, status] of [[timeout, "timeout"], [reloaded, "render_error"]] as const) {
+    const waits: number[] = [];
+    const result = await runSnap(options(tempDir()), {
+      storybook: {
+        listComponents: async () => [{ id: "forms-button", name: "Button" }],
+        getComponent: async () => ({ name: "Button", props: [], stories: [{ id: "forms-button--default", name: "Default" }] }),
+      } as never,
+      launch: async () => ({
+        via: "stub",
+        browser: {
+          newContext: async () => ({
+            newPage: async () => ({ on: () => {}, off: () => {}, evaluate: async () => null, goto: async (_url: string, o: { timeout: number }) => { waits.push(o.timeout); throw error; } }),
+            close: async () => {},
+          }),
           close: async () => {},
-        }),
-        close: async () => {},
-      },
-    }) as never,
-  });
-  assert.equal(navigations, 2);
-  // The second time with longer to load: a slow story times out at --timeout again.
-  assert.deepEqual(waits, [1000, 1000 * TIMEOUT_RETRY_FACTOR]);
-  assert.equal(result.components[0].variants[0].status, "timeout");
+        },
+      }) as never,
+    });
+    // The second time with longer to load: a slow story times out at --timeout again.
+    assert.deepEqual(waits, [1000, 1000 * TIMEOUT_RETRY_FACTOR]);
+    assert.equal(result.components[0].variants[0].status, status);
+  }
 });
 
 test("runSnap: a story that times out after it loaded is not tried again", async () => {

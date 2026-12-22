@@ -204,8 +204,9 @@ export interface CaptureResult {
   error: string | null;
   /**
    * Whether trying again may succeed: a timeout while the story loaded, as a
-   * busy Storybook's are. One later on, as a screenshot's of an element that
-   * never becomes visible, would only time out again.
+   * busy Storybook's are, or a page that reloaded itself meanwhile. A timeout
+   * later on, as a screenshot's of an element that never becomes visible,
+   * would only come again.
    */
   retryable: boolean;
   /**
@@ -544,10 +545,13 @@ export async function captureStory(page: Page, url: string, opts: CaptureOptions
     // a refused connection into a timeout. Its TimeoutError names itself, and
     // this file imports only playwright's types, so the class isn't to hand.
     const isTimeout = err instanceof Error && err.name === "TimeoutError";
+    // As Vite reloads a page once it has bundled what a story imports. The new page is let in first: it would interrupt another try.
+    const reloaded = err instanceof Error && err.message.includes("Execution context was destroyed");
+    if (reloaded) await page.evaluate(() => null).catch(() => { /* the next try says */ });
     // One before the page loaded that isn't a timeout is a refused
     // connection, a reset, a lookup that failed: Storybook wasn't there.
     return {
-      status: isTimeout ? "timeout" : "render_error", error: firstLine(err), ...empty, retryable: isTimeout && !loaded,
+      status: isTimeout ? "timeout" : "render_error", error: firstLine(err), ...empty, retryable: reloaded || (isTimeout && !loaded),
       ...(!loaded ? { rendered: false as const } : {}),
     };
   } finally {
