@@ -82,7 +82,7 @@ test("resolveProps: what snap measured as behavior, and --exclude-props, are lef
     stories: [],
   };
   const measured = [{ name: "loop", reason: "no-op" as const, markup: "same" as const }, { name: "shouldFilter", reason: "no-op" as const }];
-  const source = resolveProps(command, { measured, exclude: ["SIZE"] });
+  const source = resolveProps(command, { measured, exclude: ["SIZE", "nope"] });
   assert.deepEqual(source.excluded, [
     { name: "shouldFilter", reason: "no-op" },
     { name: "loop", reason: "no-op", markup: "same" },

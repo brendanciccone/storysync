@@ -56,7 +56,17 @@ export interface PropSourceOptions {
    * seen (no snap, or the snap doesn't have the component).
    */
   argTypes?: Record<string, StoryArgType>;
-  /** `--exclude-props`: names left out of every component, ignoring case. */
+  /**
+   * `--exclude-props`: names left out of every component, ignoring case.
+   *
+   * Every boolean a component's docs list becomes a variant property, though
+   * many only change behavior: vaul's Drawer has 15 (`modal`, `dismissible`,
+   * `snapToSequentialPoint`...), 131072 combinations of what looks like one
+   * closed trigger, so its push stopped at the cap with no way to go on. Which
+   * props are visual is the project's call, not a list of names here to keep
+   * up, so the user names the ones to leave out. A prop left out is not passed
+   * to the story at all, so the story's own args decide it.
+   */
   exclude?: readonly string[];
   /** `--keep-props`: names never left out automatically, ignoring case. */
   keep?: readonly string[];
