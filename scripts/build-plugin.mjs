@@ -15,7 +15,7 @@
 // plugin/README.md is written by hand, and plugin/.claude-plugin/icon.png is
 // assets/logo.svg at 1024 px.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,9 +68,11 @@ for (const file of readdirSync(join(root, "commands")).filter((f) => f.endsWith(
 }
 
 const stale = Object.entries(files).filter(([path, text]) => !existsSync(join(root, path)) || read(path) !== text).map(([path]) => path);
+const built = "plugin/commands";
+const removed = (existsSync(join(root, built)) ? readdirSync(join(root, built)) : []).map((file) => `${built}/${file}`).filter((path) => !(path in files));
 if (process.argv.includes("--check")) {
-  if (stale.length) {
-    console.error(`Out of date: ${stale.join(", ")}. Run \`pnpm build:plugin\`.`);
+  if (stale.length || removed.length) {
+    console.error(`Out of date: ${[...stale, ...removed].join(", ")}. Run \`pnpm build:plugin\`.`);
     process.exitCode = 1;
   }
 } else {
@@ -78,5 +80,9 @@ if (process.argv.includes("--check")) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), files[path]);
     console.log(`wrote ${path}`);
+  }
+  for (const path of removed) {
+    rmSync(join(root, path));
+    console.log(`removed ${path}, which commands/ no longer has`);
   }
 }

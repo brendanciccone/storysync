@@ -44,7 +44,7 @@ The repo has its own gate as well, with or without Safe Chain:
 - Run `pnpm verify` before opening a pull request.
 - Follow the existing code style (TypeScript, ESM), and leave semicolon debates out of reviews.
 - `skills/claude-code.md` holds the only copy of the procedure the Claude and Codex skills share: `storysync setup` writes the Codex skill as `skills/codex-head.md`, its own setup, followed by `skills/claude-code.md` from `## Tokens` down. `skills/cursor.mdc` is kept by hand. It follows the same steps, but gives the root-only build and readback and the audit's reads in prose, without the plugin code the Claude and Codex skills carry, and says so: a change to those templates is a change to its prose.
-- `plugin/` is the Claude Code plugin, and `.claude-plugin/marketplace.json` lists it. After a change to `skills/claude-code.md`, `commands/`, `LICENSE` or the version, run `pnpm build:plugin`, which writes everything in `plugin/` but its README and icon. A test fails if you forget. People who have the plugin get a change only when the version goes up.
+- `plugin/` is the Claude Code plugin, and `.claude-plugin/marketplace.json` lists it. After a change to `skills/claude-code.md`, `commands/`, `LICENSE` or `package.json`'s version, author, license, keywords or links, run `pnpm build:plugin`, which writes everything in `plugin/` but its README and icon. A test fails if you forget. People who have the plugin get a change only when the version goes up.
 
 ## Releasing
 

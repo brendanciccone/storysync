@@ -41,7 +41,13 @@ npx storysync setup --client claude     # or: --client cursor, --client codex
 
 `setup` writes the skill file (the instructions your AI app follows), plus slash commands for Claude Code. It then prints the connection steps below.
 
-In Claude Code you can install the same skill and commands as a [plugin](https://github.com/brendanciccone/storysync/tree/main/plugin) instead, for every project at once. Skip `setup` and run this in Claude Code:
+In Claude Code you can install the same skill and commands as a [plugin](https://github.com/brendanciccone/storysync/tree/main/plugin) instead, for every project at once. Skip `setup` and install the npm package, which the plugin runs but doesn't include:
+
+```bash
+npm install -g storysync@latest
+```
+
+Then run this in Claude Code:
 
 ```
 /plugin install storysync --marketplace brendanciccone/storysync
