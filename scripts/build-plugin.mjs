@@ -4,11 +4,13 @@
 //   node scripts/build-plugin.mjs           write it
 //   node scripts/build-plugin.mjs --check   fail if it is out of date
 //
-// It differs from what setup installs in three ways:
+// It differs from what setup installs in four ways:
 // - paths point into the plugin's own folder, not the project's .claude/;
 // - commands run with `npx --no-install`, so the plugin never downloads code:
 //   people install the `storysync` package themselves, as its README says;
-// - the skill says what to do when that package is missing.
+// - the skill says what to do when that package is missing or older than the
+//   plugin, since the two update separately;
+// - commands are named as a plugin's are, `/storysync:storysync-diff`.
 //
 // plugin/README.md is written by hand, and plugin/.claude-plugin/icon.png is
 // assets/logo.svg at 1024 px.
@@ -34,12 +36,14 @@ function skill() {
   const line = read(path).split("\n").find((l) => /^- storysync \S+ or later, run as `npx storysync`/.test(l));
   if (!line) throw new Error(`${path} no longer says which storysync it needs: update scripts/build-plugin.mjs`);
   const missing = "- The `storysync` npm package is not part of this plugin. If npx says it is missing (`npx canceled due to missing packages`), ask the user to install it, in the project or globally, and go on once they have.";
-  return local(swap(read(path), line, `${line}\n${missing}`, path), path);
+  const older = `- This plugin is written for storysync ${pkg.version}, and updates separately from the package. Before the first command, run \`npx --no-install storysync --version\`. If it prints an older version, tell the user and suggest updating it (the plugin's README says how). If they would rather not, go on with any version the line above allows.`;
+  return local(swap(read(path), line, `${line}\n${missing}\n${older}`, path), path);
 }
 
 const command = (file) => {
   const path = `commands/${file}`;
-  return local(swap(read(path), ".claude/skills/storysync/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/skills/storysync/SKILL.md", path), path);
+  const text = swap(read(path), ".claude/skills/storysync/SKILL.md", "${CLAUDE_PLUGIN_ROOT}/skills/storysync/SKILL.md", path);
+  return local(text.replace(/(?<![\w/:])\/(?=storysync-(?:push|diff)\b)/g, `/${pkg.name}:`), path);
 };
 
 const manifest = {

@@ -6,13 +6,14 @@ This plugin gives Claude Code the Storysync skill and two commands. They read yo
 
 ## Before you start
 
-- **The `storysync` package.** The plugin runs it but never installs it. Add it yourself, with Node.js 22 or later:
+- **Claude Code, on the computer that runs your Storybook.** The plugin runs commands there and reads Storybook at a local address, so it can't work in a chat on claude.ai.
+- **The `storysync` package.** The plugin runs it but never installs or updates it. Add it yourself, with Node.js 22 or later, and run this again when the plugin updates:
 
   ```bash
-  npm install -g storysync
+  npm install -g storysync@latest
   ```
 
-- **Storybook,** 10.1 or later with a Vite-based framework, with its dev server running and `@storybook/addon-mcp` added. `npx storysync init` adds it.
+- **Storybook,** 10.1 or later with a Vite-based framework, with its dev server running and `@storybook/addon-mcp` added. `storysync init`, run in your project, adds it.
 - **A Chromium-based browser** such as Chrome, which measures the components.
 - **Figma,** with a Full seat on a paid plan.
 
@@ -41,6 +42,7 @@ The file key is the part of a Figma URL between `/design/` and the next `/`. A p
 ## What it runs and sends
 
 - **On your computer:** the `storysync` command. It reads your project's token files and your running Storybook, opens a browser in the background to measure components, and writes its results to `.storysync/` in your project.
+- **Only if you run it:** `storysync init` installs `@storybook/addon-mcp` with your package manager and adds it to your Storybook config. It asks before each.
 - **To Figma:** your tokens, and your components' structure, text, styles, icons and image thumbnails. They go through your own Figma connection, or to upload addresses that Figma gives for the images.
 - **Nowhere else.** Storysync has no account, server or tracking of its own.
 

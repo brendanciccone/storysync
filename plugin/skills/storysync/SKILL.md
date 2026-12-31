@@ -14,6 +14,7 @@ Read components from Storybook MCP and recreate them in Figma MCP as a visually 
 - Figma Full seat (Dev seats are read-only)
 - storysync 0.4.0 or later, run as `npx --no-install storysync`: 0.3.0 has no token `px`, component `id`, `--exclude-props` or `--merge`, and 0.2.0 and earlier have no `snap` or `verify`
 - The `storysync` npm package is not part of this plugin. If npx says it is missing (`npx canceled due to missing packages`), ask the user to install it, in the project or globally, and go on once they have.
+- This plugin is written for storysync 0.5.0, and updates separately from the package. Before the first command, run `npx --no-install storysync --version`. If it prints an older version, tell the user and suggest updating it (the plugin's README says how). If they would rather not, go on with any version the line above allows.
 - If storysync says Storybook has no MCP endpoint (`answered HTTP 404`, with ``Run `storysync init`, then restart Storybook``), ask the user to run `npx --no-install storysync init`, which asks before each change it makes, and then to restart Storybook. If its install fails, it prints the command to run by hand after `Run manually:`: pass that line on rather than retrying.
 - The CLI's own `storysync diff` can't sign in to Figma, so against `https://mcp.figma.com/mcp` it fails with HTTP 401 by design. Audit with the Audit section below instead, through your client's `use_figma`, and don't retry it.
 

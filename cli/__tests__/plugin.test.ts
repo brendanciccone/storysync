@@ -35,6 +35,7 @@ test("the plugin never has npx download code, and points only into its own folde
     const text = read(path);
     assert.doesNotMatch(text, /npx (?!--no-install )(?:-\S+ )*storysync/, path);
     assert.doesNotMatch(text, /\.claude\/skills\//, path);
+    assert.doesNotMatch(text, /(?<![\w/:])\/storysync-(?:push|diff)\b/, `${path} names a command without the plugin's prefix`);
     for (const [, file] of text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^`\s]+)/g)) {
       assert.ok(existsSync(join(ROOT, "plugin", file)), `${path} points at ${file}, which the plugin doesn't have`);
     }
