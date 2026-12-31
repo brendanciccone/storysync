@@ -14,7 +14,7 @@ const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const inDir = (dir: string, pattern: RegExp) => readdirSync(join(ROOT, dir)).filter((n) => pattern.test(n)).map((n) => `${dir}/${n}`);
 
 const DOCS = [
-  "README.md", "CONTRIBUTING.md", "examples/storybook-vite/README.md",
+  "README.md", "CONTRIBUTING.md", "plugin/README.md", "examples/storybook-vite/README.md",
   ...inDir("skills", /\.(md|mdc)$/), ...inDir("commands", /\.md$/), ...inDir("docs", /\.md$/),
 ];
 

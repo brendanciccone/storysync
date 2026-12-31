@@ -41,6 +41,14 @@ npx storysync setup --client claude     # or: --client cursor, --client codex
 
 `setup` writes the skill file (the instructions your AI app follows), plus slash commands for Claude Code. It then prints the connection steps below.
 
+In Claude Code you can install the same skill and commands as a [plugin](https://github.com/brendanciccone/storysync/tree/main/plugin) instead, for every project at once. Skip `setup` and run this in Claude Code:
+
+```
+/plugin install storysync --marketplace brendanciccone/storysync
+```
+
+The plugin's commands are `/storysync:storysync-push` and `/storysync:storysync-diff`.
+
 No Storybook of your own? Try the [example project](https://github.com/brendanciccone/storysync/tree/main/examples/storybook-vite). It has one component that measures cleanly and one that is broken on purpose, so you can see the warning.
 
 ## Connect your AI app

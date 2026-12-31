@@ -1,0 +1,20 @@
+{
+  "name": "storysync",
+  "displayName": "Storysync",
+  "version": "0.5.0",
+  "description": "Sync your design system from code to Figma, then check that the two still match.",
+  "author": {
+    "name": "Brendan Ciccone"
+  },
+  "homepage": "https://github.com/brendanciccone/storysync#readme",
+  "repository": "https://github.com/brendanciccone/storysync",
+  "license": "MIT",
+  "keywords": [
+    "storybook",
+    "figma",
+    "mcp",
+    "design-system",
+    "component-library",
+    "sync"
+  ]
+}

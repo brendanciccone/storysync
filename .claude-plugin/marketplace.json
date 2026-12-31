@@ -1,0 +1,14 @@
+{
+  "name": "storysync",
+  "owner": {
+    "name": "Brendan Ciccone"
+  },
+  "description": "Storysync, which syncs a design system from code to Figma and checks that the two still match.",
+  "plugins": [
+    {
+      "name": "storysync",
+      "source": "./plugin",
+      "description": "Sync your design system from code to Figma, then check that the two still match."
+    }
+  ]
+}

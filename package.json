@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "tsc && node scripts/build-templates.mjs && node scripts/bin-executable.mjs",
+    "build:plugin": "node scripts/build-plugin.mjs",
     "dev": "tsc --watch",
     "start": "node dist/cli/index.js",
     "check": "tsc --noEmit",
