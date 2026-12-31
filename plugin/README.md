@@ -1,8 +1,8 @@
 # Storysync for Claude Code
 
-Sync your design system from code to Figma, then check that the two still match.
+Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match.
 
-This plugin gives Claude Code the Storysync skill and two commands. They read your design tokens and your Storybook components, create matching variables and component sets in Figma, and score the result against what your browser drew. More in the [main README](https://github.com/brendanciccone/storysync#readme).
+This plugin gives Claude Code the Storysync skill and two commands. Storysync measures what your browser draws and writes the calls that build it in Figma, so Claude sends them rather than guessing styles from your code. It then reads Figma back and scores each element against what it measured. More in the [main README](https://github.com/brendanciccone/storysync#readme).
 
 ## Before you start
 
@@ -39,12 +39,35 @@ If you ran `storysync setup --client claude` in a project, it has its own copy o
 
 The file key is the part of a Figma URL between `/design/` and the next `/`. A push updates variables and component sets that have the same names, so try the first one on an empty file or a copy.
 
+## Examples
+
+1. **Push a whole library:** `/storysync:storysync-push <figma-file-key>`
+2. **Push a few components:** "Push only Button and Badge from my Storybook to Figma (file key `<key>`)"
+3. **Look for drift:** `/storysync:storysync-diff <figma-file-key>`
+4. **Check styling too:** "Diff Figma against code (file key `<key>`), and tell me whether the components still look like the code"
+
+No Storybook to try it on? Use the [example project](https://github.com/brendanciccone/storysync/tree/main/examples/storybook-vite).
+
 ## What it runs and sends
 
 - **On your computer:** the `storysync` command. It reads your project's token files and your running Storybook, opens a browser in the background to measure components, and writes its results to `.storysync/` in your project.
 - **Only if you run it:** `storysync init` installs `@storybook/addon-mcp` with your package manager and adds it to your Storybook config. It asks before each.
 - **To Figma:** your tokens, and your components' structure, text, styles, icons and image thumbnails. They go through your own Figma connection, or to upload addresses that Figma gives for the images.
-- **Nowhere else.** Storysync has no account, server or tracking of its own.
+- **Nowhere else.** Storysync has no account, server or tracking of its own. While it measures, the browser loads whatever your Storybook does, such as web fonts and images from other sites.
+
+## Privacy
+
+- **What the developer collects:** nothing. No data from your project reaches the developer of Storysync, so there is nothing to keep, share or sell.
+- **What stays with you:** the results in `.storysync/`, until you delete them.
+- **What others receive:** Figma gets what a push sends, under [Figma's privacy policy](https://www.figma.com/legal/privacy/). Claude reads your project and these results as it works, under [Anthropic's](https://www.anthropic.com/legal/privacy).
+
+## Help
+
+- **`npx canceled due to missing packages`:** the `storysync` package isn't installed. Run `npm install -g storysync@latest`.
+- **`There's no MCP endpoint there`:** run `storysync init` in your project, then restart Storybook.
+- **Claude has no `use_figma` tool:** type `/mcp` in Claude Code, pick Figma and sign in.
+
+See [more fixes](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#troubleshooting), or [open an issue](https://github.com/brendanciccone/storysync/issues). Report a security problem [privately](https://github.com/brendanciccone/storysync/security).
 
 ## License
 

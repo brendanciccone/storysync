@@ -2,7 +2,7 @@
   "name": "storysync",
   "displayName": "Storysync",
   "version": "0.5.0",
-  "description": "Sync your design system from code to Figma, then check that the two still match.",
+  "description": "Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match.",
   "author": {
     "name": "Brendan Ciccone"
   },

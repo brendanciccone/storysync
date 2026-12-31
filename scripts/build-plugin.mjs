@@ -50,7 +50,7 @@ const manifest = {
   name: pkg.name,
   displayName: "Storysync",
   version: pkg.version,
-  description: "Sync your design system from code to Figma, then check that the two still match.",
+  description: "Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match.",
   author: { name: pkg.author },
   homepage: pkg.homepage,
   repository: pkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, ""),
