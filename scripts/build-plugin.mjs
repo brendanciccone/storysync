@@ -69,7 +69,7 @@ for (const file of readdirSync(join(root, "commands")).filter((f) => f.endsWith(
 
 const stale = Object.entries(files).filter(([path, text]) => !existsSync(join(root, path)) || read(path) !== text).map(([path]) => path);
 const built = "plugin/commands";
-const removed = (existsSync(join(root, built)) ? readdirSync(join(root, built)) : []).map((file) => `${built}/${file}`).filter((path) => !(path in files));
+const removed = (existsSync(join(root, built)) ? readdirSync(join(root, built)) : []).filter((f) => f.endsWith(".md")).map((file) => `${built}/${file}`).filter((path) => !(path in files));
 if (process.argv.includes("--check")) {
   if (stale.length || removed.length) {
     console.error(`Out of date: ${[...stale, ...removed].join(", ")}. Run \`pnpm build:plugin\`.`);
