@@ -25,7 +25,7 @@ This page covers the common path. The [reference](https://github.com/brendancicc
 - Its dev server running (`storybook dev`), not a static build.
 - Node.js 22 or later, and a Chromium-based browser such as Chrome.
 
-**To write to Figma:** Claude Code, Cursor or Codex, and a Full seat on a paid Figma plan. Dev seats are [read-only](https://developers.figma.com/docs/figma-mcp-server/write-to-canvas). Figma also [limits calls](https://developers.figma.com/docs/figma-mcp-server/rate-limits-access/) by plan and seat.
+**To write to Figma:** Claude Code, Cursor or Codex, and a Full seat on a paid Figma plan. A Dev seat can write [only to files in your drafts](https://help.figma.com/hc/en-us/articles/39252411778583-Figma-MCP-server-FAQs). Figma also [limits calls](https://developers.figma.com/docs/figma-mcp-server/rate-limits-access/) by plan and seat.
 
 **To read tokens only:** Node.js 22 or later. `storysync tokens` reads local files, so it needs no Storybook and no sign-in.
 
@@ -40,6 +40,20 @@ npx storysync setup --client claude     # or: --client cursor, --client codex
 ```
 
 `setup` writes the skill file (the instructions your AI app follows), plus slash commands for Claude Code. It then prints the connection steps below.
+
+In Claude Code you can install the same skill and commands as a [plugin](https://github.com/brendanciccone/storysync/tree/main/plugin) instead, for every project at once. Skip `setup` and install the npm package, which the plugin runs but doesn't include:
+
+```bash
+npm install -g storysync@latest
+```
+
+Then run this in Claude Code:
+
+```
+/plugin install storysync --marketplace brendanciccone/storysync
+```
+
+The plugin's commands are `/storysync:storysync-push` and `/storysync:storysync-diff`.
 
 No Storybook of your own? Try the [example project](https://github.com/brendanciccone/storysync/tree/main/examples/storybook-vite). It has one component that measures cleanly and one that is broken on purpose, so you can see the warning.
 
@@ -83,7 +97,7 @@ See [Codex details](https://github.com/brendanciccone/storysync/blob/main/docs/r
 
 A push copies your tokens and components into a Figma file. Start Storybook, then ask your AI app:
 
-- **Claude Code:** `/storysync-push <figma-file-key>`
+- **Claude Code:** `/storysync-push <figma-file-key>`, or `/storysync:storysync-push <figma-file-key>` with the plugin
 - **Cursor or Codex:** "Push my Storybook to Figma (file key `<key>`)"
 
 The file key is the part of a Figma URL between `/design/` and the next `/`. Your AI app then works through these steps, and [asks you](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#what-the-agent-asks-you) when a choice is yours:
@@ -118,7 +132,7 @@ To score the last push again, say "Verify the Figma file against the measured st
 
 ## Find drift
 
-Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code, or say "Diff Figma against code (file key `<key>`)" in Cursor or Codex. It compares token values and each component's variant properties, and changes nothing. To check styling too, such as a recolored label, also ask whether the sets still look like the code. The differences are listed like this:
+Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code (`/storysync:storysync-diff` with the plugin), or say "Diff Figma against code (file key `<key>`)" in Cursor or Codex. It compares token values and each component's variant properties, and changes nothing. To check styling too, such as a recolored label, also ask whether the sets still look like the code. The differences are listed like this:
 
 ```text
 + missing from Figma     in code, not in Figma

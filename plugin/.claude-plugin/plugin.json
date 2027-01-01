@@ -1,0 +1,20 @@
+{
+  "name": "storysync",
+  "displayName": "Storysync",
+  "version": "0.5.0",
+  "description": "Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match.",
+  "author": {
+    "name": "Brendan Ciccone"
+  },
+  "homepage": "https://github.com/brendanciccone/storysync#readme",
+  "repository": "https://github.com/brendanciccone/storysync",
+  "license": "MIT",
+  "keywords": [
+    "storybook",
+    "figma",
+    "mcp",
+    "design-system",
+    "component-library",
+    "sync"
+  ]
+}

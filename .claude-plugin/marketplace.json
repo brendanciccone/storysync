@@ -1,0 +1,14 @@
+{
+  "name": "storysync",
+  "owner": {
+    "name": "Brendan Ciccone"
+  },
+  "description": "Storysync, which syncs a design system from code to Figma and checks that the two still match.",
+  "plugins": [
+    {
+      "name": "storysync",
+      "source": "./plugin",
+      "description": "Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match."
+    }
+  ]
+}

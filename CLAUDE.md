@@ -1,6 +1,6 @@
 # Storysync
 
-A TypeScript CLI, published to npm as `storysync`, that measures Storybook components in a browser and writes them to Figma through Storybook MCP and Figma MCP. The repo also ships a composite GitHub Action (`action/`), agent skills (`skills/`) and slash commands (`commands/`). Releases are staged on npm by `.github/workflows/release.yml` from a `v*` tag, and go live when the owner approves them with 2FA.
+A TypeScript CLI, published to npm as `storysync`, that measures Storybook components in a browser and writes them to Figma through Storybook MCP and Figma MCP. The repo also ships a composite GitHub Action (`action/`), agent skills (`skills/`), slash commands (`commands/`) and a Claude Code plugin made from them (`plugin/`: never edit it by hand but for its README and icon, run `pnpm build:plugin`). Releases are staged on npm by `.github/workflows/release.yml` from a `v*` tag, and go live when the owner approves them with 2FA.
 
 Setup, scripts, the skills rule and the release process: @CONTRIBUTING.md
 
