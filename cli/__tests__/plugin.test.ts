@@ -31,6 +31,18 @@ test("the marketplace lists the plugin under its own name and description", () =
   assert.equal(plugins[0].description, description);
 });
 
+test("the plugin's listing names its own icon, docs and privacy section", () => {
+  const plugin = JSON.parse(read("plugin/.claude-plugin/plugin.json")) as Record<"icon" | "repository" | "documentationUrl" | "privacyPolicyUrl", string>;
+  assert.ok(existsSync(join(ROOT, "plugin", plugin.icon)), plugin.icon);
+  const main = `${plugin.repository}/blob/main/`;
+  for (const url of [plugin.documentationUrl, plugin.privacyPolicyUrl]) {
+    assert.ok(url.startsWith(main), url);
+    const [path, heading] = url.slice(main.length).split("#");
+    assert.ok(existsSync(join(ROOT, path)), url);
+    if (heading) assert.match(read(path), new RegExp(`^## ${heading}$`, "im"), url);
+  }
+});
+
 test("the plugin never has npx download code, and points only into its own folder", () => {
   // Anthropic's directory can't check code a plugin fetches as it runs, and
   // the project's .claude/ has the skill only where `setup` put it.

@@ -46,6 +46,7 @@ const command = (file) => {
   return local(text.replace(/(?<![\w/:])\/(?=storysync-(?:push|diff)\b)/g, `/${pkg.name}:`), path);
 };
 
+const repository = pkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, "");
 const manifest = {
   name: pkg.name,
   displayName: "Storysync",
@@ -53,9 +54,15 @@ const manifest = {
   description: "Measure your Storybook components in a real browser, build them in Figma with your design tokens, and score how closely the two match.",
   author: { name: pkg.author },
   homepage: pkg.homepage,
-  repository: pkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, ""),
+  repository,
   license: pkg.license,
   keywords: pkg.keywords,
+  // What Claude's directory lists. Without these it takes the first links it
+  // finds in the README, and showed Figma's privacy policy as the plugin's.
+  icon: "./.claude-plugin/icon.png",
+  documentationUrl: `${repository}/blob/main/docs/reference.md`,
+  supportUrl: pkg.bugs.url,
+  privacyPolicyUrl: `${repository}/blob/main/plugin/README.md#privacy`,
 };
 
 const files = {
