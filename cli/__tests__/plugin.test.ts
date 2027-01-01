@@ -23,11 +23,12 @@ test("the plugin has every command and no other", () => {
   assert.deepEqual(commandsIn("plugin/commands"), commandsIn("commands"));
 });
 
-test("the marketplace lists the plugin under its own name", () => {
-  const { plugins } = JSON.parse(read(".claude-plugin/marketplace.json")) as { plugins: { name: string; source: string }[] };
+test("the marketplace lists the plugin under its own name and description", () => {
+  const { plugins } = JSON.parse(read(".claude-plugin/marketplace.json")) as { plugins: { name: string; source: string; description: string }[] };
   assert.equal(plugins.length, 1);
-  const { name } = JSON.parse(read(join(plugins[0].source, ".claude-plugin", "plugin.json"))) as { name: string };
+  const { name, description } = JSON.parse(read(join(plugins[0].source, ".claude-plugin", "plugin.json"))) as { name: string; description: string };
   assert.equal(plugins[0].name, name);
+  assert.equal(plugins[0].description, description);
 });
 
 test("the plugin never has npx download code, and points only into its own folder", () => {

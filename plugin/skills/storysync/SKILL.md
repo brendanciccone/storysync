@@ -11,7 +11,7 @@ Read components from Storybook MCP and recreate them in Figma MCP as a visually 
 - Storybook dev server running with `@storybook/addon-mcp` (Vite-based Storybook 10.1+, Node 22+)
 - Storybook MCP: `claude mcp add --transport http storybook http://localhost:6006/mcp`
 - Figma MCP: `claude plugin install figma@claude-plugins-official` (or `claude mcp add --transport http figma https://mcp.figma.com/mcp`)
-- Figma Full seat (Dev seats are read-only)
+- Figma Full seat (a Dev seat can write only to files in the user's drafts)
 - storysync 0.4.0 or later, run as `npx --no-install storysync`: 0.3.0 has no token `px`, component `id`, `--exclude-props` or `--merge`, and 0.2.0 and earlier have no `snap` or `verify`
 - The `storysync` npm package is not part of this plugin. If npx says it is missing (`npx canceled due to missing packages`), ask the user to install it, in the project or globally, and go on once they have.
 - This plugin is written for storysync 0.5.0, and updates separately from the package. Before the first command, run `npx --no-install storysync --version`. If it prints an older version, tell the user and suggest updating it (the plugin's README says how). If they would rather not, go on with any version the line above allows.

@@ -15,7 +15,7 @@ This plugin gives Claude Code the Storysync skill and two commands. Storysync me
 
 - **Storybook,** 10.1 or later with a Vite-based framework, with its dev server running and `@storybook/addon-mcp` added. `storysync init`, run in your project, adds it.
 - **A Chromium-based browser** such as Chrome, which measures the components.
-- **Figma,** with a Full seat on a paid plan.
+- **Figma,** with a Full seat on a paid plan. A Dev seat can write [only to files in your drafts](https://help.figma.com/hc/en-us/articles/39252411778583-Figma-MCP-server-FAQs).
 
 ## Install
 

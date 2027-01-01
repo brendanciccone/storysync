@@ -25,7 +25,7 @@ This page covers the common path. The [reference](https://github.com/brendancicc
 - Its dev server running (`storybook dev`), not a static build.
 - Node.js 22 or later, and a Chromium-based browser such as Chrome.
 
-**To write to Figma:** Claude Code, Cursor or Codex, and a Full seat on a paid Figma plan. Dev seats are [read-only](https://developers.figma.com/docs/figma-mcp-server/write-to-canvas). Figma also [limits calls](https://developers.figma.com/docs/figma-mcp-server/rate-limits-access/) by plan and seat.
+**To write to Figma:** Claude Code, Cursor or Codex, and a Full seat on a paid Figma plan. A Dev seat can write [only to files in your drafts](https://help.figma.com/hc/en-us/articles/39252411778583-Figma-MCP-server-FAQs). Figma also [limits calls](https://developers.figma.com/docs/figma-mcp-server/rate-limits-access/) by plan and seat.
 
 **To read tokens only:** Node.js 22 or later. `storysync tokens` reads local files, so it needs no Storybook and no sign-in.
 
