@@ -97,7 +97,7 @@ See [Codex details](https://github.com/brendanciccone/storysync/blob/main/docs/r
 
 A push copies your tokens and components into a Figma file. Start Storybook, then ask your AI app:
 
-- **Claude Code:** `/storysync-push <figma-file-key>`
+- **Claude Code:** `/storysync-push <figma-file-key>`, or `/storysync:storysync-push <figma-file-key>` with the plugin
 - **Cursor or Codex:** "Push my Storybook to Figma (file key `<key>`)"
 
 The file key is the part of a Figma URL between `/design/` and the next `/`. Your AI app then works through these steps, and [asks you](https://github.com/brendanciccone/storysync/blob/main/docs/reference.md#what-the-agent-asks-you) when a choice is yours:
@@ -132,7 +132,7 @@ To score the last push again, say "Verify the Figma file against the measured st
 
 ## Find drift
 
-Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code, or say "Diff Figma against code (file key `<key>`)" in Cursor or Codex. It compares token values and each component's variant properties, and changes nothing. To check styling too, such as a recolored label, also ask whether the sets still look like the code. The differences are listed like this:
+Drift is any difference between your code and Figma. To look for it, run `/storysync-diff <figma-file-key>` in Claude Code (`/storysync:storysync-diff` with the plugin), or say "Diff Figma against code (file key `<key>`)" in Cursor or Codex. It compares token values and each component's variant properties, and changes nothing. To check styling too, such as a recolored label, also ask whether the sets still look like the code. The differences are listed like this:
 
 ```text
 + missing from Figma     in code, not in Figma

@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 // Compiled to dist/cli/__tests__/, so the repo is three levels up.
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
-const INSTRUCTIONS = ["plugin/skills/storysync/SKILL.md", ...readdirSync(join(ROOT, "plugin", "commands")).map((name) => `plugin/commands/${name}`)];
+// Only .md files, as build-plugin.mjs reads: macOS leaves a .DS_Store in folders.
+const commandsIn = (dir: string) => readdirSync(join(ROOT, dir)).filter((name) => name.endsWith(".md")).sort();
+const INSTRUCTIONS = ["plugin/skills/storysync/SKILL.md", ...commandsIn("plugin/commands").map((name) => `plugin/commands/${name}`)];
 
 test("the plugin is up to date with the skill, the commands and package.json", () => {
   const { status, stderr } = spawnSync(process.execPath, [join(ROOT, "scripts", "build-plugin.mjs"), "--check"], { encoding: "utf8" });
@@ -18,7 +20,7 @@ test("the plugin is up to date with the skill, the commands and package.json", (
 });
 
 test("the plugin has every command and no other", () => {
-  assert.deepEqual(readdirSync(join(ROOT, "plugin", "commands")).sort(), readdirSync(join(ROOT, "commands")).sort());
+  assert.deepEqual(commandsIn("plugin/commands"), commandsIn("commands"));
 });
 
 test("the marketplace lists the plugin under its own name", () => {
