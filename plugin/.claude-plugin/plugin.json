@@ -16,5 +16,9 @@
     "design-system",
     "component-library",
     "sync"
-  ]
+  ],
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/brendanciccone/storysync/blob/main/docs/reference.md",
+  "supportUrl": "https://github.com/brendanciccone/storysync/issues",
+  "privacyPolicyUrl": "https://github.com/brendanciccone/storysync/blob/main/plugin/README.md#privacy"
 }
